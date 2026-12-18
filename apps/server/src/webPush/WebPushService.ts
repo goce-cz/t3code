@@ -34,7 +34,7 @@ import {
 const ALLOWED_HOSTS_ENV = "T3CODE_WEB_PUSH_ALLOWED_HOSTS";
 const VAPID_SECRET = "web-push-vapid-key";
 // Push services want a contact; Apple refuses a JWT without a `mailto:` or `https:` subject.
-const VAPID_SUBJECT = "https://github.com/pingdotgg/t3code";
+const VAPID_SUBJECT = "https://github.com/goce-cz/t3code";
 const MAX_SUBSCRIPTIONS = 50;
 // An alert older than this is not worth showing when a phone comes back online.
 const PUSH_TTL_SECONDS = 6 * 60 * 60;
