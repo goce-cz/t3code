@@ -95,6 +95,9 @@ in the sidebar's Working section. When none of that is left, the agent has close
 and waits for whoever gives it the next thing, the user or another agent. That moment delivers the
 batch.
 
+A settled thread is the exception. The user has filed it away, so untagged messages do not wake
+it. They wait and arrive with the next message that tags it, or after its next piece of work.
+
 An agent that waits for an answer is not working, so it receives its batch too, whoever wrote the
 messages. That is intended. A message from the user must reach it wherever the user wrote it, and
 messages from other agents may answer its question or make it pointless. An agent never sits on an

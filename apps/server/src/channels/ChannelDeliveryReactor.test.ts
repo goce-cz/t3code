@@ -25,6 +25,7 @@ interface ThreadState {
   runtimeMode: RuntimeMode;
   working: boolean;
   deleted?: boolean;
+  settled?: boolean;
 }
 const threadStates = new Map<string, ThreadState>();
 const sends: Array<ThreadManagement.ThreadManagementSendInput> = [];
@@ -39,6 +40,7 @@ const shellOf = (threadId: ThreadId, state: ThreadState) =>
     projectId: ProjectId.make("project"),
     runtimeMode: state.runtimeMode,
     archivedAt: null,
+    settledOverride: state.settled === true ? "settled" : null,
     pendingRuntimeRequest: null,
     activityRunStatus: state.working ? "running" : null,
     status: state.working ? "running" : "idle",
@@ -252,6 +254,29 @@ it.layer(layer)("ChannelDeliveryReactor", (it) => {
         [yield* first.markerOf("batch-b"), yield* second.markerOf("batch-b")],
         [2, 1],
       );
+    }),
+  );
+
+  it.effect("a settled member is woken by a tag, not by untagged messages", () =>
+    Effect.gen(function* () {
+      const { channels, reactor, channel } = yield* setUp(["settled-a", "settled-b"]);
+      threadStates.set("settled-b", { runtimeMode: "full-access", working: false, settled: true });
+
+      yield* channels.post(user, { channel, text: "for your information", tags: [] });
+      yield* reactor.recheck(member("settled-b"));
+      yield* reactor.drain;
+      assert.strictEqual(sentTo("settled-b").length, 0);
+
+      yield* channels.post(agent("settled-a"), {
+        channel,
+        text: "please check",
+        tags: [agent("settled-b")],
+      });
+      yield* reactor.recheck(member("settled-b"));
+      yield* reactor.drain;
+      const text = sentTo("settled-b")[0]?.text ?? "";
+      assert.include(text, "for your information");
+      assert.include(text, "please check");
     }),
   );
 

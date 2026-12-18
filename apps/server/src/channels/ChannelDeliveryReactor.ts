@@ -65,6 +65,18 @@ export function memberThreadIsWorking(
   );
 }
 
+/**
+ * Untagged messages wait while the thread works, and also while it is settled: a thread the user
+ * filed away is woken by a tag, not by channel chatter. It gets the rest with that tag or after
+ * its next piece of work.
+ */
+export function memberHoldsUntagged(
+  shell: Parameters<typeof memberThreadIsWorking>[0] &
+    Pick<OrchestrationV2ThreadShell, "settledOverride">,
+): boolean {
+  return memberThreadIsWorking(shell) || shell.settledOverride === "settled";
+}
+
 const isMember = (participant: ChannelParticipant | UnknownUnionMember, member: ChannelMemberRef) =>
   !(participant instanceof UnknownUnionMember) &&
   participant.kind === "agent" &&
@@ -233,7 +245,7 @@ export const make = Effect.gen(function* () {
     }
     if (shell.archivedAt !== null) return false;
     const current = memberships.filter((entry) => entry.permissionLevel === shell.runtimeMode);
-    const plan = planChannelDelivery(member, current, memberThreadIsWorking(shell));
+    const plan = planChannelDelivery(member, current, memberHoldsUntagged(shell));
     if (plan.channels.length === 0) return false;
     const silent = plan.channels.every((entry) => entry.messages.length === 0 && !entry.invite);
     if (silent) {
