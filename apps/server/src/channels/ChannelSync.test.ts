@@ -266,6 +266,22 @@ const topologies = [
         worker: ["Title of worker", 4],
         busy: ["Title of busy", 4],
       });
+
+      // A member that leaves keeps its name on the mirror too.
+      yield* owner.channels.removeMember(user, {
+        channel,
+        member: { environmentId: mirror.environmentId, threadId: ThreadId.make("worker") },
+      });
+      yield* link.settle;
+      const onMirror = yield* mirror.channels.subscribeChannel(channel).pipe(Stream.runHead);
+      assert(onMirror._tag === "Some" && onMirror.value.type === "snapshot");
+      assert.deepStrictEqual(
+        [
+          onMirror.value.members.map((member) => member.threadId).toSorted(),
+          (onMirror.value.formerMembers ?? []).map((former) => [former.threadId, former.title]),
+        ],
+        [["busy", "lead"], [["worker", "Title of worker"]]],
+      );
     }),
   );
 
@@ -433,15 +449,18 @@ const topologies = [
           environment.channels
             .history(channel, Number.MAX_SAFE_INTEGER)
             .pipe(Effect.map((page) => page.messages.map((message) => message.reactions ?? [])));
-        const expected = [
-          [{ kind: "check" as const, by: [worker] }],
-          [{ kind: "thumbs_up" as const, by: [user] }],
+        // Whether a reaction reached its author is known only where the author runs.
+        const shown = (lead: object, worker: object) => [
+          [{ kind: "check" as const, by: [{ ...mirror.agent("worker"), ...lead }] }],
+          [{ kind: "thumbs_up" as const, by: [{ ...user, ...worker }] }],
         ];
-        assert.deepStrictEqual(yield* reactions(owner), expected);
-        assert.deepStrictEqual(yield* reactions(mirror), expected);
+        assert.deepStrictEqual(yield* reactions(owner), shown({ delivered: false }, {}));
+        assert.deepStrictEqual(yield* reactions(mirror), shown({}, { delivered: false }));
 
         yield* owner.deliver;
         yield* mirror.deliver;
+        assert.deepStrictEqual(yield* reactions(owner), shown({ delivered: true }, {}));
+        assert.deepStrictEqual(yield* reactions(mirror), shown({}, { delivered: true }));
         assert.include(
           owner.sentTo("lead")[0]?.text ?? "",
           `"Title of worker" <@worker> reacted check to your message (${asked.message.id})`,

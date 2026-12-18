@@ -245,6 +245,13 @@ it.layer(layer)("channel toolkit", (it) => {
       // A non-member reads nothing and cannot post.
       const outsider = yield* call(asThread(narrow), "t3_channel_read", { channel });
       expect(outsider.error?.message).toContain("Only members");
+
+      // What a member wrote keeps its name after it leaves; the members are those still in.
+      yield* call(asThread(peer), "t3_channel_members", { channel, action: "leave" });
+      expect((yield* call(asThread(lead), "t3_channel_read", { channel })).ok).toMatchObject({
+        members: [{ threadId: lead, you: true }],
+        left: [{ threadId: peer, title: peer }],
+      });
     }),
   );
 

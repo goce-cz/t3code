@@ -12292,6 +12292,8 @@
   "d5d2b6c41bfcb4d8": "Withdrawn",
   "44f6f5b93bea31c2": "you",
   "b94bbeff9f376b79": "former member",
+  "eb060e9b2d24d129": "Reached the author",
+  "bfbbd9686e4c6c30": "Not delivered to the author yet",
   "1de9e57a846dbb73": [
     ["names"],
     " reacted with ",
@@ -19169,6 +19171,8 @@
   "204b3bdea37df660": "Only agents that run with this permission level can be members.",
   "77778bad196b035f": "Members",
   "eeed83a8707a6423": "No agents yet.",
+  "772c748b032efeb0": "Left the channel",
+  "c06d0f2da91e8855": "Invite again",
   "83f6962a80b77729": "Invite a thread",
   "76ef8a13053d23d5": "No threads to invite.",
   "8717fd44f61c0995": "You",

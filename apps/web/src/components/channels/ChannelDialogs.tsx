@@ -5,6 +5,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import type {
+  ChannelFormerMember,
   ChannelId,
   ChannelMember,
   EnvironmentId,
@@ -161,6 +162,7 @@ export function ChannelMembersDialog(props: {
   readonly environmentId: EnvironmentId;
   readonly channelId: ChannelId;
   readonly members: ReadonlyArray<ChannelMember>;
+  readonly formerMembers: ReadonlyArray<ChannelFormerMember>;
   readonly permissionLevel: RuntimeMode;
   readonly canEdit: boolean;
   readonly onOpenMember: (member: ChannelMember) => void;
@@ -200,9 +202,19 @@ export function ChannelMembersDialog(props: {
       );
     }
   };
-  const inviteThread = (threadId: ThreadId) =>
+  const inviteThread = (threadId: ThreadId, threadEnvironmentId = environmentId) =>
     void run(`invite:${threadId}`, () =>
-      invite({ environmentId, input: { channel, member: { environmentId, threadId } } }),
+      invite({
+        environmentId,
+        input: { channel, member: { environmentId: threadEnvironmentId, threadId } },
+      }),
+    );
+  const invitable = (former: ChannelFormerMember) =>
+    threads.some(
+      (thread) =>
+        thread.environmentId === former.environmentId &&
+        thread.id === former.threadId &&
+        thread.archivedAt === null,
     );
   const removeMember = (member: ChannelMember) =>
     void run(`remove:${channelMemberKey(member)}`, () =>
@@ -271,6 +283,37 @@ export function ChannelMembersDialog(props: {
               );
             })}
           </ul>
+          {props.formerMembers.length > 0 ? (
+            <div className="mt-4 flex flex-col gap-1">
+              <span className="text-xs font-medium text-muted-foreground">
+                <T>Left the channel</T>
+              </span>
+              <ul className="flex flex-col gap-1">
+                {props.formerMembers.map((former) => (
+                  <li
+                    key={channelMemberKey(former)}
+                    className="flex items-center gap-2 rounded-md px-1 py-1 text-sm text-muted-foreground"
+                  >
+                    <ChannelAgentAvatar threadId={former.threadId} size="message" />
+                    <span dir="auto" className="min-w-0 flex-1 truncate">
+                      {former.title}
+                    </span>
+                    {props.canEdit && invitable(former) ? (
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="ghost"
+                        disabled={busyKey !== null}
+                        onClick={() => inviteThread(former.threadId, former.environmentId)}
+                      >
+                        <T>Invite again</T>
+                      </Button>
+                    ) : null}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
           {props.canEdit ? (
             <div className="mt-4 flex flex-col gap-2">
               <span className="text-sm font-medium">

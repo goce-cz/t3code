@@ -3,6 +3,7 @@ import {
   isUnknownUnionMember,
   ThreadId,
   WS_METHODS,
+  type ChannelFormerMember,
   type ChannelId,
   type ChannelMember,
   type ChannelMemberRef,
@@ -117,6 +118,8 @@ export interface ChannelViewState {
   /** Cursor for `channels.history`; null when the snapshot reached the first message. */
   readonly before: number | null;
   readonly members: ReadonlyArray<ChannelMember>;
+  /** Threads that left, under the titles they had; what they wrote keeps those names. */
+  readonly formerMembers: ReadonlyArray<ChannelFormerMember>;
   readonly userLastReadSeq: number;
   /** Null until the stream says; the channel's shell carries it meanwhile. */
   readonly deliveryHeld: boolean | null;
@@ -157,6 +160,7 @@ export function reduceChannelStream(
       messages: event.messages,
       before: event.before,
       members: event.members,
+      formerMembers: event.formerMembers ?? [],
       userLastReadSeq: event.userLastReadSeq,
       deliveryHeld: null,
       amendments: state?.amendments ?? new Map(),
@@ -209,13 +213,22 @@ export function reduceChannelStream(
       const members = [...state.members];
       if (index < 0) members.push(event.member);
       else members[index] = event.member;
-      return { ...state, members };
+      return {
+        ...state,
+        members,
+        formerMembers: state.formerMembers.filter((former) => channelMemberKey(former) !== key),
+      };
     }
     case "member.removed": {
       const key = channelMemberKey(event.member);
+      const formerMembers = state.formerMembers.filter(
+        (former) => channelMemberKey(former) !== key,
+      );
       return {
         ...state,
         members: state.members.filter((member) => channelMemberKey(member) !== key),
+        formerMembers:
+          event.former === undefined ? formerMembers : [...formerMembers, event.former],
       };
     }
     case "readMarker.moved": {
@@ -270,6 +283,20 @@ export function mergeChannelMessages(
 
 export function messageTagsUser(message: Pick<ChannelMessage, "tags">) {
   return message.tags.some((tag) => tag.kind === "user");
+}
+
+/**
+ * A thread's name in a channel: its title as a member, else the title it left with; null when the
+ * channel never knew it. Without `environmentId` (a mention token) the thread id alone matches.
+ */
+export function channelMemberTitle(
+  state: Pick<ChannelViewState, "members" | "formerMembers">,
+  ref: { readonly environmentId?: EnvironmentId; readonly threadId: ThreadId },
+): string | null {
+  const matches = (candidate: ChannelMemberRef) =>
+    candidate.threadId === ref.threadId &&
+    (ref.environmentId === undefined || candidate.environmentId === ref.environmentId);
+  return state.members.find(matches)?.title ?? state.formerMembers.find(matches)?.title ?? null;
 }
 
 /** Whether the user is among a reaction's reactors. */

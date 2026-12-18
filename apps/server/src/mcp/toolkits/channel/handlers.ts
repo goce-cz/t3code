@@ -101,6 +101,25 @@ const toolMembers = (reader: ChannelMemberRef, members: ReadonlyArray<ChannelMem
     ...(threadId === reader.threadId ? { you: true as const } : {}),
   }));
 
+/** Former members who wrote or reacted in `messages`, so their ids still have names. */
+const toolFormerMembers = (page: Pick<Channels.MemberReadPage, "messages" | "formerMembers">) => {
+  const named = new Set<string>();
+  for (const message of page.messages) {
+    for (const participant of [
+      message.author,
+      ...(message.reactions ?? []).flatMap((reaction) => reaction.by),
+    ]) {
+      if (!(participant instanceof UnknownUnionMember) && participant.kind === "agent") {
+        named.add(participant.threadId);
+      }
+    }
+  }
+  const left = page.formerMembers
+    .filter((former) => named.has(former.threadId))
+    .map(({ threadId, title }) => ({ threadId, title }));
+  return left.length === 0 ? {} : { left };
+};
+
 const postNote = (text: string, deliveryHeld: boolean, pending = false) => {
   const notes = [
     ...(pending
@@ -205,6 +224,7 @@ const handlers = {
         name: page.name,
         description: page.description,
         members: toolMembers(member, page.members),
+        ...toolFormerMembers(page),
         messages: page.messages.map(toolMessage(member)),
         ...(page.before === null || unread ? {} : { older: page.before }),
         ...(unread && page.more ? { more: true } : {}),

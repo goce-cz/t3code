@@ -371,6 +371,7 @@ export function ChannelConversation({
           messages={view.messages}
           pendingPosts={view.pendingPosts}
           members={members}
+          formerMembers={state.formerMembers}
           timestampFormat={timestampFormat}
           deliveryHeld={deliveryHeld}
           canReact={canOperate}
@@ -415,6 +416,7 @@ export function ChannelConversation({
           environmentId={environmentId}
           channelId={channelId}
           members={members}
+          formerMembers={state?.formerMembers ?? []}
           permissionLevel={channel.permissionLevel}
           canEdit={canOperate}
           onOpenMember={(member) => {

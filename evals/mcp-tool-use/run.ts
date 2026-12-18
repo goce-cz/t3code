@@ -1408,6 +1408,7 @@ const channelDeliveryPrompt = (
           title: member.title,
           lastReadSeq: 0,
         })),
+        formerMembers: [],
         messages,
         more: false,
         reactionsDeliveredId: 0,

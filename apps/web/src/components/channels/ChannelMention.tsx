@@ -4,9 +4,11 @@ import {
   CHANNEL_MENTION_CONTEXT_KIND,
   splitChannelMentions,
   type ChannelMentionTarget,
+  type ChannelViewState,
 } from "@t3tools/client-runtime/state/channels";
 import {
   isUnknownUnionMember,
+  type ChannelFormerMember,
   type ChannelMember,
   type ChannelMemberRef,
   type ChannelMessage,
@@ -80,7 +82,7 @@ export function ChannelMentionChip(props: { readonly label: string }) {
 function ChannelMention(props: {
   readonly target: ChannelMentionTarget;
   readonly environmentId: EnvironmentId;
-  readonly members: ReadonlyArray<ChannelMember>;
+  readonly names: Pick<ChannelViewState, "members" | "formerMembers">;
   readonly tags: ChannelMessage["tags"];
   readonly onOpenMember: (member: ChannelMemberRef, intent: SideThreadOpenIntent) => void;
 }) {
@@ -97,7 +99,7 @@ function ChannelMention(props: {
       </span>
     );
   }
-  const member = props.members.find((candidate) => candidate.threadId === target.threadId);
+  const member = props.names.members.find((candidate) => candidate.threadId === target.threadId);
   if (member !== undefined) {
     return (
       <ChannelMemberMention
@@ -110,6 +112,18 @@ function ChannelMention(props: {
   const wasTagged = props.tags.some(
     (tag) => !isUnknownUnionMember(tag) && tag.kind === "agent" && tag.threadId === target.threadId,
   );
+  const former = wasTagged
+    ? props.names.formerMembers.find((candidate) => candidate.threadId === target.threadId)
+    : undefined;
+  if (former !== undefined) {
+    return (
+      <ChannelFormerMemberMention
+        former={former}
+        environmentId={props.environmentId}
+        onOpenMember={props.onOpenMember}
+      />
+    );
+  }
   if (wasTagged) {
     return (
       <span className={cn(pillClassName, "bg-muted text-muted-foreground")}>
@@ -122,8 +136,32 @@ function ChannelMention(props: {
   );
 }
 
+/** A member that left: named in the member tone, and opened only while this client has its thread. */
+function ChannelFormerMemberMention(props: {
+  readonly former: ChannelFormerMember;
+  readonly environmentId: EnvironmentId;
+  readonly onOpenMember: (member: ChannelMemberRef, intent: SideThreadOpenIntent) => void;
+}) {
+  const { former } = props;
+  const shell = useQuietThreadShell(scopeThreadRef(former.environmentId, former.threadId));
+  if (shell !== null) {
+    return (
+      <ChannelMemberMention
+        member={former}
+        environmentId={props.environmentId}
+        onOpenMember={props.onOpenMember}
+      />
+    );
+  }
+  return (
+    <span dir="auto" className={cn(pillClassName, "bg-info/12 text-info-foreground")}>
+      @{former.title}
+    </span>
+  );
+}
+
 function ChannelMemberMention(props: {
-  readonly member: ChannelMember;
+  readonly member: Pick<ChannelMember, "environmentId" | "threadId" | "title">;
   readonly environmentId: EnvironmentId;
   readonly onOpenMember: (member: ChannelMemberRef, intent: SideThreadOpenIntent) => void;
 }) {

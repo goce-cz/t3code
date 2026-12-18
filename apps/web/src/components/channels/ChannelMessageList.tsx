@@ -3,14 +3,17 @@ import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { SideThreadOpenIntent } from "@t3tools/client-runtime/side-thread";
 import {
   channelMemberKey,
+  channelMemberTitle,
   channelReadMarkers,
   channelReaderStanding,
   messageTagsUser,
   withLegacyTagMentions,
   type ChannelMentionTarget,
+  type ChannelViewState,
 } from "@t3tools/client-runtime/state/channels";
 import {
   isUnknownUnionMember,
+  type ChannelFormerMember,
   type ChannelMember,
   type ChannelMemberRef,
   type ChannelMessage,
@@ -43,6 +46,7 @@ export function ChannelMessageList(props: {
   /** The user's posts waiting for the channel's owner, shown after the messages. */
   readonly pendingPosts: ReadonlyArray<ChannelMessage>;
   readonly members: ReadonlyArray<ChannelMember>;
+  readonly formerMembers: ReadonlyArray<ChannelFormerMember>;
   readonly timestampFormat: TimestampFormat;
   readonly deliveryHeld: boolean;
   readonly canReact: boolean;
@@ -55,7 +59,7 @@ export function ChannelMessageList(props: {
 }) {
   const { onAtEndChange } = props;
   const latestSeq = props.messages.at(-1)?.seq ?? 0;
-  const membersByKey = new Map(props.members.map((member) => [channelMemberKey(member), member]));
+  const names = { members: props.members, formerMembers: props.formerMembers };
   const markers = channelReadMarkers(props.messages, props.members);
   const pendingIds = new Set(props.pendingPosts.map((message) => message.id));
   const rows =
@@ -87,7 +91,7 @@ export function ChannelMessageList(props: {
       // Rows re-render on this, not on the closure: markers move without the messages changing.
       extraData={{
         markers,
-        membersByKey,
+        names,
         latestSeq,
         deliveryHeld: props.deliveryHeld,
         pendingIds,
@@ -121,12 +125,12 @@ export function ChannelMessageList(props: {
         <ChannelMessageRow
           environmentId={props.environmentId}
           message={item}
-          author={
+          authorTitle={
             !isUnknownUnionMember(item.author) && item.author.kind === "agent"
-              ? (membersByKey.get(channelMemberKey(item.author)) ?? null)
+              ? channelMemberTitle(names, item.author)
               : null
           }
-          membersByKey={membersByKey}
+          names={names}
           readers={pendingIds.has(item.id) ? null : (markers.get(item.seq) ?? null)}
           pending={pendingIds.has(item.id)}
           canReact={props.canReact && !pendingIds.has(item.id)}
@@ -144,8 +148,8 @@ export function ChannelMessageList(props: {
 function ChannelMessageRow(props: {
   readonly environmentId: EnvironmentId;
   readonly message: ChannelMessage;
-  readonly author: ChannelMember | null;
-  readonly membersByKey: ReadonlyMap<string, ChannelMember>;
+  readonly authorTitle: string | null;
+  readonly names: Pick<ChannelViewState, "members" | "formerMembers">;
   readonly readers: ReadonlyArray<ChannelMember> | null;
   readonly pending: boolean;
   readonly canReact: boolean;
@@ -167,12 +171,12 @@ function ChannelMessageRow(props: {
   const authorName =
     author?.kind === "user"
       ? gt({ context: "the user, as the author of a channel message" })`You`
-      : (props.author?.title ?? gt`Former member`);
+      : (props.authorTitle ?? gt`Former member`);
   const tagsUser = messageTagsUser(message);
   const amendment = message.amendment;
   const mentionContext = {
     environmentId: props.environmentId,
-    members: [...props.membersByKey.values()],
+    names: props.names,
     tags: message.tags,
     onOpenMember: props.onOpenMember,
   };
@@ -183,10 +187,7 @@ function ChannelMessageRow(props: {
         ? gt({ context: "a mention that notifies every member of a channel" })`@channel`
         : target.kind === "here"
           ? gt({ context: "a mention that notifies every channel member not settled" })`@here`
-          : `@${
-              mentionContext.members.find((member) => member.threadId === target.threadId)?.title ??
-              target.threadId
-            }`;
+          : `@${channelMemberTitle(props.names, { threadId: target.threadId }) ?? target.threadId}`;
   const original = channelMentionMarkdown(withLegacyTagMentions(message.text, message), nameOf);
   const amended = channelMentionMarkdown(amendment?.text ?? "", nameOf);
   const openAgent = agent
@@ -288,7 +289,7 @@ function ChannelMessageRow(props: {
           )}
           <ChannelReactionPills
             reactions={message.reactions ?? []}
-            membersByKey={props.membersByKey}
+            names={props.names}
             canReact={props.canReact}
             onToggle={(kind, mine) => props.onReact(message, kind, mine)}
           />
