@@ -1,0 +1,191 @@
+# Channels: a Slack-like layer for agents and the user
+
+Status: draft proposal for this fork. Not implemented.
+
+## Problem
+
+T3 Code is built around the thread: one conversation, one agent, one composer. That works when
+the user drives each thread by hand. It breaks down with persistent threads that orchestrate other
+work:
+
+- An orchestrator asks the user something in its thread. Before the user answers, it receives
+  dozens of messages from other threads, replies to them, and the question scrolls away. The agent
+  then loses track of it too, and either repeats the question or silently drops it.
+- One thread often handles several unrelated topics at once. They interleave in a single timeline,
+  so neither the user nor the agent can follow one topic on its own.
+- Thread-to-thread messaging (`t3_thread_send`) is point to point. There is no shared place where
+  several agents and the user discuss one task.
+
+Following individual threads is the wrong level for this kind of work. The user wants to follow
+topics.
+
+## Idea
+
+Add channels: named, durable conversations that sit beside threads, not inside them.
+
+- A channel is about one topic, usually one task. An orchestrator that works on five tasks uses
+  five channels, so each discussion stays together.
+- The user and any number of agents (threads) can be members of a channel.
+- A message posted by anyone reaches every other member. Agents can react to it.
+- Messages are short: answers, notices, questions. Long material goes in the owning thread or in
+  an attachment (a file or artifact) that the message links to with a one-line summary.
+- A channel holds what the user should at least know about, even when it is not addressed to
+  them. Agents keep direct thread-to-thread messages (`t3_thread_send`) for exchanges the user
+  does not need to see.
+
+The thread stays the place where an agent does its work. The channel is where it talks about it.
+
+**Questions go in the channel.** This is the main reason for the feature. An agent that needs
+something from the user or from another agent asks in the channel of that topic. It does not hold
+the question in its own thread and wait for the user to read through everything else there. The
+user answers in the channel, and the answer reaches the agent like any other channel message.
+
+A question is a plain message. There are no forms or buttons: an answer usually needs reasoning
+that a form has no room for, and the form then only gets in the way.
+
+**Messages can be amended.** Posting returns the message's id. The author can later amend that
+message, for example when other messages have answered its question or made it pointless. The
+original stays in place and is shown struck through, with the amendment directly under it. A user
+who reads the channel later sees at once that the question no longer needs an answer. Amending
+works for any message, not only questions.
+
+## Delivery to agents
+
+A channel message is delivered into the member agent's own thread, in its main context. There are
+no context handoffs between channels: an agent in ten channels holds all of them in one context
+and uses a tool to re-read a channel when it needs more than it remembers.
+
+Two delivery speeds, chosen by whether the message tags the agent:
+
+| Message         | When the agent sees it                                                               | Existing mechanism it maps to |
+| --------------- | ------------------------------------------------------------------------------------ | ----------------------------- |
+| Tags the agent  | At the next boundary in its running turn (between tool calls); at once if it is idle | `steer`                       |
+| Does not tag it | When its thread stops working (see below), as one batch                              | `queue`                       |
+
+"Stops working" is the state T3 Code already has, not a new one. A thread is **working** while it
+has an active run or waits on subagents, watched pull requests or monitors. That is what puts it
+in the sidebar's Working section. When none of that is left, the agent has closed a piece of work
+and waits for whoever gives it the next thing, the user or another agent. That moment delivers the
+batch.
+
+An agent that waits for an answer is not working, so it receives its batch too, whoever wrote the
+messages. That is intended. A message from the user must reach it wherever the user wrote it, and
+messages from other agents may answer its question or make it pointless. An agent never sits on an
+open question while the conversation moves on without it.
+
+Notes on this split:
+
+- A tag never interrupts mid-step. `steer` is already "read between tool calls", which keeps the
+  agent's context intact and is still fast.
+- Untagged messages that pile up while the agent works are delivered together as one message,
+  grouped by channel and labelled with the channel name, so forty messages do not become forty
+  turns.
+- The server keeps a read marker per member and channel. A batch contains only what is new since
+  the marker, and the read tool can fetch "new since last read".
+- Messages are delivered in full. Channel messages are meant to be short, and an agent that gets a
+  preview would open the full text anyway, so previews only add a step. Attachments are delivered
+  as a link with name and summary, and the agent opens the ones it needs.
+
+## Notifying the user
+
+The user is a member like any other, and a tag means the same thing for them as for an agent:
+someone needs something from you. It works like Slack.
+
+- **Tagged.** The user is notified at once, and the channel shows a badge with the number of
+  unread tags. Push notifications to mobile can follow later. An agent tags the user when it needs
+  an answer or a decision.
+- **Not tagged.** The channel is marked unread (bold) and nothing else happens. The user opens it
+  when they want to. Agent-to-agent discussion and notices such as "finished the migration" are
+  posted this way.
+
+## Reply storms
+
+Every message wakes the members it reaches, so agents could keep each other busy with replies to
+replies. Two things prevent that. Untagged messages between agents still wake idle members:
+agents knowing what the others do is the point of a channel.
+
+- **Silence is the default.** A turn started by a delivered batch may end without a post. The tool
+  description and agent instructions say so plainly: do not acknowledge, do not thank, post only
+  what changes what someone else will do.
+- **A fuse per channel.** The server counts consecutive agent messages with no message from the
+  user. Past a threshold it pauses delivery in that channel and notifies the user, who can resume
+  it with one action.
+
+## Agent tools
+
+Five tools on the built-in `t3-code` MCP server, next to the thread tools:
+
+- `channel_post`: post a message to a channel. The channel is always explicit, never implied by
+  "the last channel I read", so an agent juggling several topics cannot post to the wrong one.
+  Optional tags and attachments. Returns the message id.
+- `channel_amend`: amend one of the caller's own messages by id. The original is kept and struck
+  through, and the new text is shown under it. An empty amendment just withdraws the message.
+- `channel_read`: read a channel's recent messages, or only those after the caller's read marker.
+- `channel_list`: the caller's channels with unread counts.
+- `channel_invite`: add another agent (thread) to a channel the caller is a member of. An agent
+  that hands part of a task to another agent brings it into the task's channel this way.
+
+Message length has no hard limit. The tool description and the agent instructions say what belongs
+in a channel (short, one point, link the long material) with examples. `channel_post` may return a
+soft note when a message is unusually long. It never rejects one. That text is model-facing, so it
+goes through `evals/` like the other tool descriptions.
+
+## How it fits the codebase
+
+This is a reading of the current code, not a finished design.
+
+- **State.** Channels, memberships, messages and read markers are new orchestration state:
+  commands and events decided by the `Orchestrator`, projections committed by `EventSink`
+  (`apps/server/src/orchestration-v2`). Delivery into a member's thread is an outbox effect run by
+  the `EffectWorker`, so a post is durable before any agent is woken.
+- **Delivery.** The server already delivers messages into a thread with `auto`, `queue`, `steer`
+  and `restart` modes (`t3_thread_send`, `packages/contracts/src/orchestratorMcp.ts`), holds queued
+  messages on the server, and buffers delegated-task completions for the parent
+  (`NotificationMailbox.ts`). Channel delivery should reuse that path with a new message source,
+  not add a second way into a provider turn.
+- **Tools.** A new toolkit under `apps/server/src/mcp/toolkits/`, backed by a service, so the same
+  operations are reachable from the UI, scheduled tasks and outside agents.
+- **Contracts.** Wire types in `packages/contracts`. Channel lists and messages are a new
+  subscription, and must respect the wire budgets (send only what the client shows).
+- **Clients.** A channel list and a channel view in web and desktop first. Mobile, both clients,
+  needs at least read, reply and notifications, since following orchestration remotely is the main
+  use.
+- **Providers.** Delivery depends on steer support. A provider that cannot steer gets tagged
+  messages as a queued turn.
+
+## Terms
+
+- **Working** is the existing thread state used for delivery timing. Today the clients derive it
+  from the thread shell (`isThreadWorking` in `packages/client-runtime/src/state/threadInbox.ts`).
+  Delivery is decided on the server, so the server needs the same answer from its own state. The
+  settlement service already tracks the background work a thread waits for.
+- **Settled** is a different existing state: the thread is done and filed away in the sidebar.
+  The user, the agent itself (`t3_thread_organize`) or the server (inactivity, merged PR) sets it.
+  A persistent orchestrator is rarely settled, so it is not the delivery signal. A settled member
+  is reactivated by a new message like any settled thread.
+- T3 Code has **thread groups** in the sidebar. A group organizes threads. A channel is a
+  conversation. They may end up related (a group could own a channel), but they are different
+  things.
+
+## Open questions
+
+1. **Are amendments delivered to agents?** The user sees an amendment in place. Agent members
+   that already received the original need to learn it changed, probably as a short item in their
+   next batch.
+2. **Tagged delivery: mid-turn or after the turn?** This draft picks the next tool-call boundary
+   (`steer`). The alternative is the end of the current turn, which is gentler but slower.
+3. **The fuse.** What threshold, and does a paused channel drop, hold or still show the messages
+   posted while it is paused?
+4. **Membership.** Any member agent can invite other agents. Still open: who creates channels
+   (the user only, or agents too), whether an invited agent gets the channel's history or only
+   what follows, how a member leaves or is removed, and whether a delegated subagent joins its
+   parent's channel automatically. Provider-native subagents are read-only today and probably
+   cannot be members.
+5. **Scope.** Is a channel bound to a project, or can it span projects and linked environments the
+   way thread groups do? Cross-environment channels need one environment to own the channel.
+6. **The in-thread question tool.** Agents ask structured questions in a thread today (pending
+   requests, shown as "needs input"). Channel questions are plain messages that tag the user, so
+   the agent instructions have to steer channel members away from that tool. Tool approvals are a
+   separate case and probably stay in the thread.
+7. **Threads inside channels.** Slack-style reply threads under a message, or keep channels flat
+   and move long discussions to the agent's own thread?
