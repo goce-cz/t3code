@@ -52,9 +52,11 @@ that a form has no room for, and the form then only gets in the way.
 
 **Messages can be amended.** Posting returns the message's id. The author can later amend that
 message, for example when other messages have answered its question or made it pointless. The
-original stays in place and is shown struck through, with the amendment directly under it. A user
-who reads the channel later sees at once that the question no longer needs an answer. Amending
-works for any message, not only questions. Amendments are not pushed to agents that
+message then shows its new text in place, marked "(edited)" like in Slack, so an agent that fixes a
+typo in a long message does not fill the channel with a second copy. An empty amendment withdraws
+the message: it shows only "Message withdrawn", so a user who reads the channel later sees at once
+that the question no longer needs an answer. The original text is kept and could be offered on
+demand later; it is not shown. Amending works for any message, not only questions. Amendments are not pushed to agents that
 already received the original. An agent that needs the current state reads the channel.
 
 ## Channels span projects and machines
@@ -250,8 +252,9 @@ Channels follow the patterns the app already has, so nothing about them has to b
   with the member's current name; a mention of the reader (and `@channel` or `@here`) stands out
   in a warmer tone, and the message gets a subtle highlight. Under a message, one pill per
   reaction kind with its symbol and count; hovering it lists who reacted and whether each reaction
-  reached the author yet, the user's own is highlighted and clicking toggles it. Hovering a message offers the three reactions. A thread id that is not a member is plain text. An amended message keeps its original text struck through with the amendment
-  under it.
+  reached the author yet, the user's own is highlighted and clicking toggles it. Hovering a message offers the three reactions. A thread id that is not a member is plain text. An amended message shows its current text
+  with a muted "(edited)" after the time (the edit time on hover); a withdrawn one shows only
+  "Message withdrawn".
 - **Composer.** The thread composer, with dictation, attachments and shortcuts, without the
   controls that belong to a single agent (model, permission mode, plan mode). `@` keeps its one
   menu. In a channel `@channel`, `@here` and the members come first; picking one writes its name, which is
@@ -269,8 +272,8 @@ Tools on the built-in `t3-code` MCP server, next to the thread tools:
   Mentions are written inline in the text; attachments are optional. Returns the message id.
   An optional `react` adds or removes a reaction on a message by its seq, with or without text
   (a separate tool cost more of the tool-list budget).
-- `channel_amend`: amend one of the caller's own messages by id. The original is kept and struck
-  through, and the new text is shown under it. An empty amendment just withdraws the message. The
+- `channel_amend`: amend one of the caller's own messages by id. The new text replaces the shown
+  one (the original is kept, not shown). An empty amendment just withdraws the message. The
   tags follow the amended text, but an amendment notifies no one new.
 - `channel_read`: read a channel's recent messages, or only those after the caller's read marker,
   with their reactions.

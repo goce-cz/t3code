@@ -6,6 +6,7 @@ import {
   channelMemberTitle,
   channelReadMarkers,
   channelReaderStanding,
+  channelMessageDisplay,
   messageTagsUser,
   withLegacyTagMentions,
   type ChannelMentionTarget,
@@ -187,7 +188,6 @@ function ChannelMessageRow(props: {
       ? gt({ context: "the user, as the author of a channel message" })`You`
       : (props.authorTitle ?? gt`Former member`);
   const tagsUser = messageTagsUser(message);
-  const amendment = message.amendment;
   const mentionContext = {
     environmentId: props.environmentId,
     names: props.names,
@@ -202,8 +202,18 @@ function ChannelMessageRow(props: {
         : target.kind === "here"
           ? gt({ context: "a mention that notifies every channel member not settled" })`@here`
           : `@${channelMemberTitle(props.names, { threadId: target.threadId }) ?? target.threadId}`;
-  const original = channelMentionMarkdown(withLegacyTagMentions(message.text, message), nameOf);
-  const amended = channelMentionMarkdown(amendment?.text ?? "", nameOf);
+  const display = channelMessageDisplay(message);
+  const body = channelMentionMarkdown(withLegacyTagMentions(display.text, message), nameOf);
+  const editedAt =
+    display.editedAt === null
+      ? null
+      : formatChatTimestampTooltip(display.editedAt, props.timestampFormat, m);
+  const editedLabel =
+    editedAt === null
+      ? null
+      : display.withdrawn
+        ? gt`Withdrawn ${{ time: editedAt }}`
+        : gt`Edited ${{ time: editedAt }}`;
   const openAgent = agent
     ? trigger((intent) => props.onOpenMember(agent, intent), {
         panel: agent.environmentId === props.environmentId,
@@ -266,39 +276,40 @@ function ChannelMessageRow(props: {
                 m,
               )}
             </time>
+            {editedLabel === null || display.withdrawn ? null : (
+              <SharedTooltipTrigger
+                label={editedLabel}
+                side="top"
+                render={
+                  <span
+                    aria-label={editedLabel}
+                    className="shrink-0 text-xs text-muted-foreground"
+                  />
+                }
+              >
+                <T context="marks a channel message its author changed after posting it">
+                  (edited)
+                </T>
+              </SharedTooltipTrigger>
+            )}
           </div>
-          {amendment ? (
-            <>
-              <div className="text-muted-foreground line-through decoration-muted-foreground/60">
-                <ChatMarkdown
-                  text={original.markdown}
-                  cwd={undefined}
-                  environmentId={props.environmentId}
-                  lineBreaks
-                  renderContextReference={renderChannelMention(original.targets, mentionContext)}
-                />
-              </div>
-              {amendment.text.length > 0 ? (
-                <ChatMarkdown
-                  text={amended.markdown}
-                  cwd={undefined}
-                  environmentId={props.environmentId}
-                  lineBreaks
-                  renderContextReference={renderChannelMention(amended.targets, mentionContext)}
-                />
-              ) : (
-                <p className="text-xs text-muted-foreground italic">
-                  <T>Withdrawn</T>
-                </p>
-              )}
-            </>
+          {display.withdrawn ? (
+            <p className="text-sm text-muted-foreground italic">
+              <SharedTooltipTrigger
+                label={editedLabel}
+                side="top"
+                render={<span aria-label={editedLabel ?? undefined} />}
+              >
+                <T context="a channel message its author took back">Message withdrawn</T>
+              </SharedTooltipTrigger>
+            </p>
           ) : (
             <ChatMarkdown
-              text={original.markdown}
+              text={body.markdown}
               cwd={undefined}
               environmentId={props.environmentId}
               lineBreaks
-              renderContextReference={renderChannelMention(original.targets, mentionContext)}
+              renderContextReference={renderChannelMention(body.targets, mentionContext)}
             />
           )}
           <ChannelMessageAttachments

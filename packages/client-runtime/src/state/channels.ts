@@ -294,6 +294,24 @@ export function mergeChannelMessages(
   return { messages: [...earlier, ...live.messages], before: older.before };
 }
 
+/**
+ * What a message shows: its current text (the amendment once amended), when it was last edited,
+ * and whether an empty amendment withdrew it. The original text stays in the message unshown.
+ */
+export function channelMessageDisplay(message: Pick<ChannelMessage, "text" | "amendment">): {
+  readonly text: string;
+  readonly editedAt: string | null;
+  readonly withdrawn: boolean;
+} {
+  const amendment = message.amendment;
+  if (amendment === undefined) return { text: message.text, editedAt: null, withdrawn: false };
+  return {
+    text: amendment.text,
+    editedAt: amendment.amendedAt,
+    withdrawn: amendment.text === "",
+  };
+}
+
 export function messageTagsUser(message: Pick<ChannelMessage, "tags">) {
   return message.tags.some((tag) => tag.kind === "user");
 }

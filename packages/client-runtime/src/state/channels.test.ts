@@ -17,6 +17,7 @@ import {
   channelDraftMessage,
   channelMentionChip,
   channelMemberTitle,
+  channelMessageDisplay,
   EMPTY_CHANNEL_DRAFT_MENTIONS,
   inviteChannelReference,
   withChannelMentionChip,
@@ -276,6 +277,25 @@ describe("reduceChannelStream", () => {
     expect(state?.messages[0]?.reactions?.[0]?.by[0]).toMatchObject({ delivered: false });
     state = reacted(true);
     expect(state?.messages[0]?.reactions?.[0]?.by[0]).toMatchObject({ delivered: true });
+  });
+});
+
+describe("channelMessageDisplay", () => {
+  it("shows the current text and when it was edited, or that it was withdrawn", () => {
+    expect(channelMessageDisplay(message(1))).toEqual({
+      text: "message 1",
+      editedAt: null,
+      withdrawn: false,
+    });
+    const at = "2026-12-02T00:00:00.000Z";
+    expect(
+      channelMessageDisplay(message(1, { amendment: { text: "fixed", amendedAt: at } })),
+    ).toEqual({ text: "fixed", editedAt: at, withdrawn: false });
+    expect(channelMessageDisplay(message(1, { amendment: { text: "", amendedAt: at } }))).toEqual({
+      text: "",
+      editedAt: at,
+      withdrawn: true,
+    });
   });
 });
 
