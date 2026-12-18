@@ -19,8 +19,10 @@ import {
   resolveUserMessagePresentation,
   splitUserMessageFileQuotes,
 } from "@t3tools/client-runtime/user-message";
-import { Link } from "@tanstack/react-router";
-import { channelRouteParams, useListedChannels } from "../../state/channels";
+import { Link, useNavigate } from "@tanstack/react-router";
+import { useListedChannels } from "../../state/channels";
+import { useSideThreadTrigger } from "../../hooks/useSideThreadTrigger";
+import { openChannel } from "../channels/channelNavigation";
 import { useQuietThreadShellSelector } from "../../state/entities";
 import { useEnvironment, useEnvironmentMachines } from "../../state/environments";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
@@ -590,6 +592,8 @@ function ChannelDeliveryRow({
   const ctx = use(TimelineRowCtx);
   const gt = useGT();
   const listed = useListedChannels();
+  const navigate = useNavigate();
+  const trigger = useSideThreadTrigger();
   const [expanded, setExpanded] = useState(false);
   const revealRef = findRevealRef(() => setExpanded(true));
   const bodyMounted = expanded || ctx.findActive;
@@ -628,15 +632,19 @@ function ChannelDeliveryRow({
                   {gt`a channel`}
                 </span>
               ) : (
-                <Link
+                <button
                   key={key}
-                  to="/channels/$environmentId/$channelId"
-                  params={channelRouteParams(channel)}
+                  type="button"
                   dir="auto"
-                  className="max-w-full truncate rounded-sm font-medium hover:underline focus-visible:outline-2 focus-visible:outline-ring"
+                  className="max-w-full cursor-pointer truncate rounded-sm font-medium hover:underline focus-visible:outline-2 focus-visible:outline-ring"
+                  onClick={() => openChannel({ navigate, channel, panelRef: null, intent: "main" })}
+                  {...trigger(
+                    (intent) => openChannel({ navigate, channel, panelRef: ctx.threadRef, intent }),
+                    { panel: ctx.threadRef !== null },
+                  )}
                 >
                   #{channel.name}
-                </Link>
+                </button>
               ),
             )}
           </span>

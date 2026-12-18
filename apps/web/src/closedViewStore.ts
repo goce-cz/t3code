@@ -9,6 +9,7 @@ import * as Schema from "effect/Schema";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 
+import { decodeChannelSurface } from "./channelSurface";
 import { decodeLinkedThreadSurface } from "./linkedThreadSurface";
 import { createMemoryStorage, resolveStorage } from "./lib/storage";
 import { randomUUID } from "./lib/utils";
@@ -88,6 +89,8 @@ const isClosedViewEntry = (entry: unknown): entry is ClosedViewEntry => {
       );
     case "thread":
       return typeof surface.threadId === "string" && surface.id === `thread:${surface.threadId}`;
+    case "channel":
+      return decodeChannelSurface(surface)?.id === surface.id;
     case "linked-thread":
       return (
         (surface.title === null || typeof surface.title === "string") &&

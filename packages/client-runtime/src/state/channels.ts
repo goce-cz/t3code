@@ -16,8 +16,19 @@ import {
   type EnvironmentId,
 } from "@t3tools/contracts";
 import * as Stream from "effect/Stream";
+import {
+  formatComposerContextReference,
+  replaceComposerContextReferences,
+  toComposerContextId,
+} from "@t3tools/shared/composerContextReferences";
+import type { M } from "gt-i18n";
 import { type AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
 
+import {
+  type ComposerThreadCandidate,
+  type ComposerThreadItem,
+  matchComposerThreadItems,
+} from "../composerThreadItems.ts";
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import { subscribe } from "../rpc/client.ts";
 import type { EnvironmentThreadShell } from "./models.ts";
@@ -293,13 +304,105 @@ export type ChannelMentionTarget =
 
 export type ChannelTextSegment =
   | { readonly kind: "text"; readonly text: string }
-  | { readonly kind: "mention"; readonly target: ChannelMentionTarget };
+  | {
+      readonly kind: "mention";
+      readonly target: ChannelMentionTarget;
+      /** Written inside a Markdown link's text, where it cannot become a link of its own. */
+      readonly inLink: boolean;
+    };
 
-/** A message's text as plain runs and the mention tokens between them. */
+const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})/;
+
+/**
+ * The ranges of `text` Markdown shows as code: fenced blocks (to the end when unclosed) and
+ * inline code spans, which end at a blank line.
+ */
+function markdownCodeRanges(text: string): ReadonlyArray<readonly [number, number]> {
+  const ranges: Array<readonly [number, number]> = [];
+  const prose: Array<readonly [number, number]> = [];
+  let fence: { readonly char: string; readonly length: number; readonly start: number } | null =
+    null;
+  let proseStart = 0;
+  let at = 0;
+  while (at <= text.length) {
+    const newline = text.indexOf("\n", at);
+    const end = newline === -1 ? text.length : newline;
+    const line = text.slice(at, end);
+    if (fence === null) {
+      const open = FENCE_OPEN.exec(line);
+      if (open !== null && !(open[1]![0] === "`" && line.slice(open[0].length).includes("`"))) {
+        if (at > proseStart) prose.push([proseStart, at]);
+        fence = { char: open[1]![0]!, length: open[1]!.length, start: at };
+      }
+    } else {
+      const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
+      if (close !== null && close[1]![0] === fence.char && close[1]!.length >= fence.length) {
+        ranges.push([fence.start, end]);
+        fence = null;
+        proseStart = end;
+      }
+    }
+    if (newline === -1) break;
+    at = newline + 1;
+  }
+  if (fence !== null) ranges.push([fence.start, text.length]);
+  else if (proseStart < text.length) prose.push([proseStart, text.length]);
+
+  for (const [start, end] of prose) {
+    let index = start;
+    while (index < end) {
+      const char = text[index];
+      if (char === "\\") {
+        index += 2;
+        continue;
+      }
+      if (char !== "`") {
+        index += 1;
+        continue;
+      }
+      let run = 1;
+      while (text[index + run] === "`") run += 1;
+      const paragraphEnd = /\n[ \t]*\n/.exec(text.slice(index, end));
+      const limit = paragraphEnd === null ? end : index + paragraphEnd.index;
+      let close = -1;
+      for (let search = index + run; search < limit;) {
+        if (text[search] !== "`") {
+          search += 1;
+          continue;
+        }
+        let length = 1;
+        while (text[search + length] === "`") length += 1;
+        if (length === run) {
+          close = search;
+          break;
+        }
+        search += length;
+      }
+      if (close === -1) {
+        index += run;
+        continue;
+      }
+      ranges.push([index, close + run]);
+      index = close + run;
+    }
+  }
+  return ranges.sort((left, right) => left[0] - right[0]);
+}
+
+/**
+ * A message's text as plain runs and the mention tokens between them. Code is left as the author
+ * wrote it, tokens included; a token inside a link's text is marked, since it cannot be a link.
+ */
 export function splitChannelMentions(text: string): ReadonlyArray<ChannelTextSegment> {
+  const code = markdownCodeRanges(text);
+  const inCode = (index: number) => code.some(([start, end]) => index >= start && index < end);
+  const linkTexts = [...text.matchAll(/\[[^[\]]*\]\(/g)]
+    .filter((match) => !inCode(match.index))
+    .map((match) => [match.index, match.index + match[0].length] as const);
   const segments: Array<ChannelTextSegment> = [];
   let at = 0;
   for (const match of text.matchAll(channelMentionPattern())) {
+    if (inCode(match.index)) continue;
     if (match.index > at) segments.push({ kind: "text", text: text.slice(at, match.index) });
     const target = match[1]!;
     segments.push({
@@ -308,6 +411,7 @@ export function splitChannelMentions(text: string): ReadonlyArray<ChannelTextSeg
         target === "user" || target === "channel"
           ? { kind: target }
           : { kind: "thread", threadId: ThreadId.make(target) },
+      inLink: linkTexts.some(([start, end]) => match.index > start && match.index < end),
     });
     at = match.index + match[0].length;
   }
@@ -331,23 +435,136 @@ export function withLegacyTagMentions(
   return tokens.length === 0 ? text : `${tokens.join(" ")} ${text}`;
 }
 
+/** The context kind of a mention, as a chip in the composer and a link in rendered messages. */
+export const CHANNEL_MENTION_CONTEXT_KIND = "channel-mention";
+
+/** A mention as the composer holds it: an atomic chip whose id names the token it sends. */
+export function channelMentionChip(token: string, label: string) {
+  const contextId = toComposerContextId(`${CHANNEL_MENTION_CONTEXT_KIND}:${token}`);
+  return {
+    contextId,
+    token,
+    markdown: formatComposerContextReference({
+      kind: CHANNEL_MENTION_CONTEXT_KIND,
+      contextId,
+      label,
+    }),
+  };
+}
+
+/** `name` written as a whole word, outside a longer name, a token or a chip's label. */
+function writtenName(name: string) {
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?<![\\p{L}\\p{N}_<\\[])${escaped}(?![\\p{L}\\p{N}_-])`, "u");
+}
+
+interface ChannelDraftReference {
+  readonly name: string;
+  readonly threadId: ThreadId;
+}
+
 /**
- * Names the composer inserted from its `@` menu, replaced by their tokens where the exact name is
- * still written. Each pick claims the first occurrence left, so a name typed by hand stays text.
+ * What a channel draft knows beyond its text: the tokens its mention chips send, and threads that
+ * are not members, written as plain references that tag nobody.
  */
-export function channelMentionsToTokens(
+export interface ChannelDraftMentions {
+  readonly tokens: ReadonlyArray<{ readonly contextId: string; readonly token: string }>;
+  readonly references: ReadonlyArray<ChannelDraftReference>;
+  /** Threads whose invite the user turned down in this draft. */
+  readonly dismissed: ReadonlyArray<ThreadId>;
+}
+
+export const EMPTY_CHANNEL_DRAFT_MENTIONS: ChannelDraftMentions = {
+  tokens: [],
+  references: [],
+  dismissed: [],
+};
+
+export function withChannelMentionChip(
+  draft: ChannelDraftMentions,
+  chip: { readonly contextId: string; readonly token: string },
+): ChannelDraftMentions {
+  return draft.tokens.some((entry) => entry.contextId === chip.contextId)
+    ? draft
+    : { ...draft, tokens: [...draft.tokens, { contextId: chip.contextId, token: chip.token }] };
+}
+
+/** The text to post: each mention chip becomes its token, a chip this draft cannot name its label. */
+export function channelDraftMessage(text: string, draft: ChannelDraftMentions): string {
+  return replaceComposerContextReferences(text, (reference) =>
+    reference.kind === CHANNEL_MENTION_CONTEXT_KIND
+      ? (draft.tokens.find((entry) => entry.contextId === reference.contextId)?.token ??
+        reference.label)
+      : reference.source,
+  );
+}
+
+/** The latest reference still written in `text` whose invite the user has not turned down. */
+export function channelInvitePrompt(
+  draft: ChannelDraftMentions,
   text: string,
-  picked: ReadonlyArray<{ readonly name: string; readonly token: string }>,
-): string {
-  let next = text;
-  for (const { name, token } of picked) {
-    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    next = next.replace(
-      new RegExp(`(?<![\\p{L}\\p{N}_<])${escaped}(?![\\p{L}\\p{N}_-])`, "u"),
-      () => token,
-    );
-  }
-  return next;
+): ChannelDraftReference | null {
+  return (
+    draft.references.findLast(
+      (reference) =>
+        !draft.dismissed.includes(reference.threadId) && writtenName(reference.name).test(text),
+    ) ?? null
+  );
+}
+
+/**
+ * After `threadId` joined: its first written reference becomes a mention chip, so sending tags it,
+ * and its references are forgotten.
+ */
+export function inviteChannelReference(
+  draft: ChannelDraftMentions,
+  text: string,
+  threadId: ThreadId,
+): { readonly draft: ChannelDraftMentions; readonly text: string } {
+  const reference = draft.references.find((entry) => entry.threadId === threadId);
+  const forgotten = {
+    ...draft,
+    references: draft.references.filter((entry) => entry.threadId !== threadId),
+  };
+  if (reference === undefined) return { draft: forgotten, text };
+  const chip = channelMentionChip(`<@${threadId}>`, reference.name);
+  const next = text.replace(writtenName(reference.name), () => chip.markdown);
+  return next === text
+    ? { draft: forgotten, text }
+    : { draft: withChannelMentionChip(forgotten, chip), text: next };
+}
+
+/**
+ * Threads of the channel's environment that are not members, for the `@` menu below the members:
+ * the composer's own thread matches, which need a query.
+ */
+export function channelInviteCandidates(
+  input: {
+    readonly shells: ReadonlyArray<ComposerThreadCandidate>;
+    readonly environmentId: EnvironmentId;
+    readonly members: ReadonlyArray<ChannelMemberRef>;
+    readonly query: string;
+    readonly now: number;
+  },
+  resolve?: M,
+): ReadonlyArray<ComposerThreadItem> {
+  const memberKeys = new Set(input.members.map(channelMemberKey));
+  return matchComposerThreadItems(
+    {
+      shells: input.shells.filter(
+        (shell) =>
+          !memberKeys.has(
+            channelMemberKey({ environmentId: shell.environmentId, threadId: shell.id }),
+          ),
+      ),
+      environmentId: input.environmentId,
+      linkedEnvironments: new Map(),
+      excludeThreadId: null,
+      query: input.query,
+      now: input.now,
+    },
+    resolve,
+  );
 }
 
 const CHANNEL_MARK_READ_THROTTLE_MS = 2_000;

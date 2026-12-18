@@ -13,6 +13,7 @@ import type {
 } from "@t3tools/contracts";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { lazy, Suspense } from "react";
+import { ChannelConversation } from "../channels/ChannelConversation";
 import { LinkedThreadPane } from "./LinkedThreadPane";
 import SideThreadPane from "./SideThreadPane";
 import { ThreadSubagentsPanel } from "./ThreadSubagentsPanel";
@@ -104,7 +105,9 @@ export function RightPanelSurfaceContent(props: {
   readonly sideChatParentPanel: SideChatParentPanel;
   readonly onBackToSubagents?: (() => void) | undefined;
   readonly onOpenInMainView?:
-    | ((surface: Extract<RightPanelSurface, { kind: "thread" | "linked-thread" }>) => void)
+    | ((
+        surface: Extract<RightPanelSurface, { kind: "thread" | "linked-thread" | "channel" }>,
+      ) => void)
     | undefined;
 }) {
   const { surface, threadRef, visible, onCloseSurface } = props;
@@ -293,6 +296,16 @@ export function RightPanelSurfaceContent(props: {
             props.onOpenInMainView ? () => props.onOpenInMainView?.(surface) : undefined
           }
           onClose={() => onCloseSurface(surface)}
+        />
+      );
+    case "channel":
+      return (
+        <ChannelConversation
+          key={surface.id}
+          environmentId={surface.environmentId}
+          channelId={surface.channelId}
+          memberPanelRef={threadRef}
+          placement={{ kind: "panel", onClose: () => onCloseSurface(surface) }}
         />
       );
     case "device":

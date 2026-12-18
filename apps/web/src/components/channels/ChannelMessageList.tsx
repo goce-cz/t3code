@@ -7,6 +7,7 @@ import {
   channelReaderStanding,
   messageTagsUser,
   withLegacyTagMentions,
+  type ChannelMentionTarget,
 } from "@t3tools/client-runtime/state/channels";
 import {
   isUnknownUnionMember,
@@ -140,8 +141,17 @@ function ChannelMessageRow(props: {
     tags: message.tags,
     onOpenMember: props.onOpenMember,
   };
-  const original = channelMentionMarkdown(withLegacyTagMentions(message.text, message));
-  const amended = channelMentionMarkdown(amendment?.text ?? "");
+  const nameOf = (target: ChannelMentionTarget) =>
+    target.kind === "user"
+      ? gt({ context: "a tag of the user in a channel message" })`@you`
+      : target.kind === "channel"
+        ? gt({ context: "a mention that notifies every member of a channel" })`@channel`
+        : `@${
+            mentionContext.members.find((member) => member.threadId === target.threadId)?.title ??
+            target.threadId
+          }`;
+  const original = channelMentionMarkdown(withLegacyTagMentions(message.text, message), nameOf);
+  const amended = channelMentionMarkdown(amendment?.text ?? "", nameOf);
   const openAgent = agent
     ? trigger((intent) => props.onOpenMember(agent, intent), {
         panel: agent.environmentId === props.environmentId,

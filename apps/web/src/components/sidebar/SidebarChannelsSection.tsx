@@ -4,14 +4,18 @@ import {
   channelShowsUnread,
   sidebarChannels,
 } from "@t3tools/client-runtime/state/channels";
-import { useMatches, useNavigate } from "@tanstack/react-router";
+import { useMatches, useNavigate, useRouter } from "@tanstack/react-router";
 import * as Schema from "effect/Schema";
 import { part, plural, T, useGT } from "gt-react";
 import { BellOffIcon, HashIcon, PlusIcon } from "lucide-react";
-import { lazy, Suspense, useState } from "react";
+import { lazy, Suspense, useState, type MouseEvent } from "react";
+
+import { contextMenuSourceOf } from "../../contextMenuSource";
 
 import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { attachSidebarTree } from "../../lib/sidebarTree";
+import { isMacPlatform } from "../../lib/utils";
+import { readLocalApi } from "../../localApi";
 import {
   channelCreateEnvironmentIdsAtom,
   type ListedChannel,
@@ -19,6 +23,7 @@ import {
   useListedChannels,
 } from "../../state/channels";
 import { textDirection } from "../../textDirection";
+import { mainViewPanelRef, openChannel } from "../channels/channelNavigation";
 import { CollapsibleSectionHeader } from "../ui/collapsible-section-header";
 import { SidebarMenuButton, useSidebarMobile } from "../ui/sidebar";
 
@@ -44,6 +49,7 @@ export function SidebarChannelsSection() {
 function ChannelsSection() {
   const gt = useGT();
   const navigate = useNavigate();
+  const router = useRouter();
   const { isMobile, setOpenMobile } = useSidebarMobile();
   const channels = sidebarChannels(useListedChannels());
   const canCreate = useAtomValue(channelCreateEnvironmentIdsAtom).length > 0;
@@ -54,12 +60,35 @@ function ChannelsSection() {
     Schema.Boolean,
   );
   const [creating, setCreating] = useState(false);
-  const open = (channel: ListedChannel) => {
+  const open = (channel: ListedChannel, place: "main" | "panel" = "main") => {
     if (isMobile) setOpenMobile(false);
-    void navigate({
-      to: "/channels/$environmentId/$channelId",
-      params: { environmentId: channel.environmentId, channelId: channel.channelId },
+    openChannel({
+      navigate,
+      channel,
+      panelRef: place === "panel" ? mainViewPanelRef(router.state.matches.at(-1)?.params) : null,
+      intent: place,
     });
+  };
+  const openFromClick = (event: MouseEvent, channel: ListedChannel) => {
+    const modifier = isMacPlatform(navigator.platform) ? event.metaKey : event.ctrlKey;
+    open(channel, modifier ? "panel" : "main");
+  };
+  const showMenu = (event: MouseEvent, channel: ListedChannel) => {
+    const api = readLocalApi();
+    if (!api || mainViewPanelRef(router.state.matches.at(-1)?.params) === null) return;
+    event.preventDefault();
+    void api.contextMenu
+      .show(
+        [{ id: "panel", label: gt`Open in side panel` }] as const,
+        { x: event.clientX, y: event.clientY },
+        contextMenuSourceOf(event),
+      )
+      .then(
+        (clicked) => {
+          if (clicked === "panel") open(channel, "panel");
+        },
+        () => undefined,
+      );
   };
   return (
     <div className="mb-2 flex flex-col">
@@ -85,7 +114,16 @@ function ChannelsSection() {
                     data-sidebar-row={`channel:${key}`}
                     isActive={activeKey === key}
                     aria-current={activeKey === key ? "page" : undefined}
-                    onClick={() => open(channel)}
+                    onClick={(event) => openFromClick(event, channel)}
+                    onMouseDown={(event) => {
+                      if (event.button === 1) event.preventDefault();
+                    }}
+                    onAuxClick={(event) => {
+                      if (event.button !== 1) return;
+                      event.preventDefault();
+                      open(channel, "panel");
+                    }}
+                    onContextMenu={(event) => showMenu(event, channel)}
                   >
                     <HashIcon aria-hidden />
                     <span

@@ -69,8 +69,12 @@ const listedChannelFamily = Atom.family((key: string) => {
 type ChannelStatus = "ready" | "loading" | "missing" | "unavailable";
 
 /** One channel's listing, and why there is none: still loading, gone, or not served. */
+export function listedChannelAtom(environmentId: EnvironmentId, channelId: ChannelId) {
+  return listedChannelFamily(JSON.stringify([environmentId, channelId]));
+}
+
 export function useListedChannel(environmentId: EnvironmentId, channelId: ChannelId) {
-  return useAtomValue(listedChannelFamily(JSON.stringify([environmentId, channelId])));
+  return useAtomValue(listedChannelAtom(environmentId, channelId));
 }
 
 export function useChannelEnvironmentIds() {

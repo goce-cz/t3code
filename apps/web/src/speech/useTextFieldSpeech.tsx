@@ -16,6 +16,18 @@ import {
   type VoiceInputPersistentDraft,
 } from "./useEnvironmentSpeechInput";
 
+interface SpeechTextEditor {
+  readonly targetRef: RefObject<HTMLElement | null>;
+  readonly readDraft: () => {
+    readonly text: string;
+    readonly selection: { readonly start: number; readonly end: number };
+  };
+  readonly commitDraft: (
+    text: string,
+    selection: { readonly start: number; readonly end: number },
+  ) => void;
+}
+
 /** Binds dictation to a plain textarea draft; the shortcut targets it only while it has focus. */
 export function useTextFieldSpeech(input: {
   readonly environmentId: EnvironmentId;
@@ -27,6 +39,8 @@ export function useTextFieldSpeech(input: {
   readonly textareaRef: RefObject<HTMLTextAreaElement | null>;
   readonly onTextChange: (text: string) => void;
   readonly disabled?: boolean | undefined;
+  /** A rich editor instead of the textarea: how its text and selection are read and written. */
+  readonly editor?: SpeechTextEditor | undefined;
 }) {
   const latest = useRef(input);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes committed field callbacks to the asynchronous recording controller
@@ -44,6 +58,7 @@ export function useTextFieldSpeech(input: {
     offerSetup: false,
     readsActivity: false,
     readDraft: () => {
+      if (latest.current.editor) return latest.current.editor.readDraft();
       const field = latest.current.textareaRef.current;
       const cursor = field?.selectionStart ?? latest.current.text.length;
       return {
@@ -52,6 +67,10 @@ export function useTextFieldSpeech(input: {
       };
     },
     commitDraft: (text, selection) => {
+      if (latest.current.editor) {
+        latest.current.editor.commitDraft(text, selection);
+        return;
+      }
       latest.current.onTextChange(text);
       window.requestAnimationFrame(() => {
         const field = latest.current.textareaRef.current;
@@ -67,7 +86,7 @@ export function useTextFieldSpeech(input: {
     disabled: input.disabled ?? false,
     terminalOpen: false,
     modelPickerOpen: false,
-    targetRef: input.textareaRef,
+    targetRef: input.editor?.targetRef ?? input.textareaRef,
   });
   return { ...speech, ownerKey: input.ownerKey, shortcutLabel };
 }
@@ -141,7 +160,7 @@ export function TextFieldDictationCover({
       className={cn(
         "relative",
         covers &&
-          "[&_textarea]:text-transparent [&_textarea]:caret-transparent [&_textarea]:placeholder:text-transparent",
+          "[&_textarea]:text-transparent [&_textarea]:caret-transparent [&_textarea]:placeholder:text-transparent [&_[contenteditable]]:text-transparent [&_[contenteditable]]:caret-transparent",
       )}
     >
       {children}

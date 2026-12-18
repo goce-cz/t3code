@@ -11,8 +11,14 @@ import {
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  channelInviteCandidates,
+  channelInvitePrompt,
   channelMentionQuery,
-  channelMentionsToTokens,
+  channelDraftMessage,
+  channelMentionChip,
+  EMPTY_CHANNEL_DRAFT_MENTIONS,
+  inviteChannelReference,
+  withChannelMentionChip,
   channelReadMarkers,
   channelReaderStanding,
   channelShowsUnread,
@@ -274,29 +280,53 @@ describe("mentions", () => {
     expect(channelMentionQuery("@", 1)).toEqual({ start: 0, query: "" });
   });
 
-  it("turns only the picked names still written in full into tokens", () => {
-    const picked = [
-      { name: "@Review", token: "<@thread:1>" },
-      { name: "@Review", token: "<@thread:2>" },
-      { name: "@channel", token: "<@channel>" },
-      { name: "@Release", token: "<@thread:3>" },
-    ];
-    expect(channelMentionsToTokens("@Review, @Reviewer and @Review. @channel @Relea", picked)).toBe(
-      "<@thread:1>, @Reviewer and <@thread:2>. <@channel> @Relea",
+  it("posts mention chips as their tokens and other chips as written", () => {
+    const docs = channelMentionChip("<@thread:docs>", "@Docs [team]");
+    const everyone = channelMentionChip("<@channel>", "@channel");
+    const draft = withChannelMentionChip(
+      withChannelMentionChip(EMPTY_CHANNEL_DRAFT_MENTIONS, docs),
+      everyone,
     );
-    expect(channelMentionsToTokens("@channel", [picked[2]!, picked[2]!])).toBe("<@channel>");
+    expect(withChannelMentionChip(draft, docs)).toBe(draft);
+    const stranger = channelMentionChip("<@thread:x>", "@Stranger");
+    const file = "[a.ts](t3-context://v1/file/abc)";
+    expect(
+      channelDraftMessage(
+        `${docs.markdown} and ${everyone.markdown}, ${stranger.markdown} ${file}`,
+        draft,
+      ),
+    ).toBe(`<@thread:docs> and <@channel>, @Stranger ${file}`);
   });
 
   it("splits text into runs and mentions", () => {
     expect(splitChannelMentions("<@user> ask <@thread:a:b>, <@channel>!")).toEqual([
-      { kind: "mention", target: { kind: "user" } },
+      { kind: "mention", target: { kind: "user" }, inLink: false },
       { kind: "text", text: " ask " },
-      { kind: "mention", target: { kind: "thread", threadId: "thread:a:b" } },
+      { kind: "mention", target: { kind: "thread", threadId: "thread:a:b" }, inLink: false },
       { kind: "text", text: ", " },
-      { kind: "mention", target: { kind: "channel" } },
+      { kind: "mention", target: { kind: "channel" }, inLink: false },
       { kind: "text", text: "!" },
     ]);
     expect(splitChannelMentions("a <@ b> c")).toEqual([{ kind: "text", text: "a <@ b> c" }]);
+  });
+
+  it("leaves mentions in code as written and marks those in a link's text", () => {
+    const mentions = (text: string) =>
+      splitChannelMentions(text).flatMap((segment) =>
+        segment.kind === "mention" ? [segment.inLink] : [],
+      );
+    expect(splitChannelMentions("run `<@user>` now")).toEqual([
+      { kind: "text", text: "run `<@user>` now" },
+    ]);
+    expect(mentions("``a ` <@user> `` <@channel>")).toEqual([false]);
+    expect(mentions("```ts\n<@user>\n```\n<@channel>")).toEqual([false]);
+    expect(mentions("~~~~\n<@user>\n~~~\n<@channel>")).toEqual([]);
+    expect(mentions("  ```\n<@user>")).toEqual([]);
+    expect(mentions("an unclosed ` <@user>")).toEqual([false]);
+    expect(mentions("`spans stop\n\nat a blank line <@user>`")).toEqual([false]);
+    expect(mentions("\\`<@user>`")).toEqual([false]);
+    expect(mentions("[ask <@user>](https://example.com) <@channel>")).toEqual([true, false]);
+    expect(mentions("`[x <@user>](y)`")).toEqual([]);
   });
 
   it("writes old tags in front only when the text has no mention", () => {
@@ -322,5 +352,66 @@ describe("planChannelMarkRead", () => {
     });
     expect(planChannelMarkRead({ ...base, userLastReadSeq: 5 })).toEqual({ kind: "none" });
     expect(planChannelMarkRead({ ...base, sentSeq: 5 })).toEqual({ kind: "none" });
+  });
+
+  it("offers threads that are not members, matched by the query", () => {
+    const thread = (id: string, title: string, environment = environmentId) => ({
+      environmentId: environment,
+      id: ThreadId.make(id),
+      title,
+      branch: null,
+      createdAt: "2026-10-01T00:00:00.000Z",
+      updatedAt: "2026-10-01T00:00:00.000Z",
+      latestUserMessageAt: null,
+      opens: null,
+      archivedAt: null,
+      lineage: {
+        rootThreadId: ThreadId.make(id),
+        parentThreadId: null,
+        relationshipToParent: null,
+      },
+    });
+    const items = channelInviteCandidates({
+      shells: [
+        thread("member", "Review bot"),
+        thread("other", "Review docs"),
+        thread("far", "Review far", EnvironmentId.make("elsewhere")),
+        thread("unrelated", "Deploy"),
+      ],
+      environmentId,
+      members: [{ environmentId, threadId: ThreadId.make("member") }],
+      query: "review",
+      now: Date.parse("2026-10-02T00:00:00.000Z"),
+    });
+    expect(items.map((item) => item.thread.threadId)).toEqual(["other"]);
+    expect(
+      channelInviteCandidates({
+        shells: [thread("other", "Review docs")],
+        environmentId,
+        members: [],
+        query: "",
+        now: 0,
+      }),
+    ).toEqual([]);
+  });
+
+  it("prompts to invite a written reference until it joins, is deleted or turned down", () => {
+    const threadId = ThreadId.make("thread:docs");
+    const draft = {
+      ...EMPTY_CHANNEL_DRAFT_MENTIONS,
+      references: [{ name: "@Docs", threadId }],
+    };
+    expect(channelInvitePrompt(draft, "ask @Docs please")).toEqual({ name: "@Docs", threadId });
+    expect(channelInvitePrompt(draft, "ask @Docsy please")).toBeNull();
+    expect(channelInvitePrompt({ ...draft, dismissed: [threadId] }, "@Docs")).toBeNull();
+
+    const joined = inviteChannelReference(draft, "ask @Docs, @Docsy and @Docs", threadId);
+    expect(joined.draft.references).toEqual([]);
+    expect(channelInvitePrompt(joined.draft, joined.text)).toBeNull();
+    expect(channelDraftMessage(joined.text, joined.draft)).toBe(
+      "ask <@thread:docs>, @Docsy and @Docs",
+    );
+    const deleted = inviteChannelReference(draft, "ask nobody", threadId);
+    expect(deleted).toEqual({ draft: { ...draft, references: [] }, text: "ask nobody" });
   });
 });

@@ -1,6 +1,7 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { SideThreadOpenIntent } from "@t3tools/client-runtime/side-thread";
 import {
+  CHANNEL_MENTION_CONTEXT_KIND,
   splitChannelMentions,
   type ChannelMentionTarget,
 } from "@t3tools/client-runtime/state/channels";
@@ -24,13 +25,17 @@ import { cn } from "~/lib/utils";
 import { useQuietThreadShell } from "~/state/entities";
 import type { ChatMarkdownContextReference } from "../ChatMarkdown";
 
-const MENTION_KIND = "channel-mention";
+const MENTION_KIND = CHANNEL_MENTION_CONTEXT_KIND;
 
 /**
  * Raw `<@…>` would parse as HTML, so each mention becomes a context link ChatMarkdown hands back
- * to `renderContextReference`; its id is the mention's index in `targets`.
+ * to `renderContextReference`; its id is the mention's index in `targets`. Code keeps the token as
+ * written, and a mention in a link's text, which cannot hold a link, is written as `nameOf` says.
  */
-export function channelMentionMarkdown(text: string): {
+export function channelMentionMarkdown(
+  text: string,
+  nameOf: (target: ChannelMentionTarget) => string,
+): {
   readonly markdown: string;
   readonly targets: ReadonlyArray<ChannelMentionTarget>;
 } {
@@ -38,6 +43,7 @@ export function channelMentionMarkdown(text: string): {
   const markdown = splitChannelMentions(text)
     .map((segment) => {
       if (segment.kind === "text") return segment.text;
+      if (segment.inLink) return nameOf(segment.target).replace(/[\\`*_[\]<>]/g, "\\$&");
       const href = formatComposerContextHref(
         MENTION_KIND,
         toComposerContextId(`m${targets.length}`),
@@ -61,6 +67,15 @@ export function renderChannelMention(
 }
 
 const pillClassName = "rounded-sm px-0.5 font-medium box-decoration-clone";
+
+/** A mention chip in the channel composer, in the tone the message shows a member's mention. */
+export function ChannelMentionChip(props: { readonly label: string }) {
+  return (
+    <span dir="auto" className={cn(pillClassName, "bg-info/12 text-info-foreground")}>
+      {props.label}
+    </span>
+  );
+}
 
 function ChannelMention(props: {
   readonly target: ChannelMentionTarget;

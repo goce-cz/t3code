@@ -24,7 +24,9 @@ import { MessageCircleIcon, MousePointerClickIcon, QuoteIcon } from "lucide-reac
 import { createContext, type ReactElement, type ReactNode, use } from "react";
 import { msg, T, useGT, useMessages, plural, part } from "gt-react";
 import type { MessageResolver } from "../i18n/messages";
+import { CHANNEL_MENTION_CONTEXT_KIND } from "@t3tools/client-runtime/state/channels";
 import { ComposerContextActionsContext } from "./composerContextActions";
+import { ChannelMentionChip } from "./channels/ChannelMention";
 
 import type { ComposerFileAttachment, ComposerImageAttachment } from "~/composerDraftStore";
 import { composerFileNeedsReattach } from "~/composerDraftStore";
@@ -713,6 +715,8 @@ export function ComposerContextReferenceChip(props: {
   label: string;
 }): ReactElement {
   const records = use(ComposerContextRecordsContext);
+  if (props.kind === CHANNEL_MENTION_CONTEXT_KIND)
+    return <ChannelMentionChip label={props.label} />;
   return composerContextPresentationRegistry.render(props.kind, records.get(props.contextId), {
     label: props.label,
     onRemove: props.onRemove,

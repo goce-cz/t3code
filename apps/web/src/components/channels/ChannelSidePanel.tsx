@@ -7,23 +7,23 @@ import { useEffect, useEffectEvent } from "react";
 import { isCommandPaletteOpen } from "../../commandPaletteBus";
 import { isElectron } from "../../env";
 import { useOpenSurfaceInMainView } from "../../hooks/useOpenSurfaceInMainView";
-import { resolveShortcutCommand, shortcutLabelForCommand } from "../../keybindings";
+import { resolveShortcutCommand } from "../../keybindings";
 import type { SideChatParentPanel } from "../../lib/sideChatPane";
 import { isTerminalFocused } from "../../lib/terminalFocus";
 import { usePanelAnimationSettings, usePanelPresence } from "../../panelAnimations";
-import {
-  selectThreadRightPanelState,
-  type RightPanelSurface,
-  type ThreadSurface,
-  useRightPanelStore,
-} from "../../rightPanelStore";
+import { useRightPanelStore } from "../../rightPanelStore";
 import { isRightPanelShortcutBlockedByContextMenu } from "../../shortcuts/rightPanelShortcuts";
 import { primaryServerKeybindingsAtom } from "../../state/server";
-import { PanelLayoutControls } from "../chat/PanelLayoutControls";
 import { TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR } from "../chat/composerFocusRedirect";
 import SideThreadPane from "../chat/SideThreadPane";
 import { RightPanelTabs } from "../RightPanelTabs";
 import { openThreadInMainView } from "./channelNavigation";
+import { ChannelConversation } from "./ChannelConversation";
+import {
+  ChannelPanelToggle,
+  type ChannelPanelSurface,
+  useChannelPanel,
+} from "./ChannelPanelToggle";
 
 const EMPTY_SET: ReadonlySet<string> = new Set();
 const EMPTY_RECORD = {} as const;
@@ -41,64 +41,16 @@ function getShortcutContext() {
   };
 }
 
-const isThreadSurface = (surface: RightPanelSurface): surface is ThreadSurface =>
-  surface.kind === "thread";
-
-/**
- * The channel's right panel holds agent threads only. Other tabs a thread in it opens land in the
- * same panel state and wait there, unseen, as they would in a thread pop-out.
- */
-export function useChannelPanel(panelRef: ScopedThreadRef) {
-  const state = useRightPanelStore((store) =>
-    selectThreadRightPanelState(store.byThreadKey, panelRef),
-  );
-  const surfaces = state.surfaces.filter(isThreadSurface);
-  const selected =
-    surfaces.find((surface) => surface.id === state.activeSurfaceId) ?? surfaces.at(-1) ?? null;
-  const open = state.isOpen && selected !== null;
-  const toggle = () => {
-    const store = useRightPanelStore.getState();
-    if (open) {
-      store.close(panelRef);
-      return;
-    }
-    if (selected === null) return;
-    store.activateSurface(panelRef, selected.id);
-    store.show(panelRef);
+// The diff panel and the terminal drawer belong to the full thread view, so both lead there.
+function memberThreadPanel(
+  navigate: ReturnType<typeof useNavigate>,
+  memberRef: ScopedThreadRef,
+): SideChatParentPanel {
+  return {
+    hostRef: memberRef,
+    openToolDiff: () => openThreadInMainView(navigate, memberRef),
+    runShellCommand: () => openThreadInMainView(navigate, memberRef),
   };
-  const closeSurfaces = (closing: readonly RightPanelSurface[]) =>
-    useRightPanelStore.getState().closeSurfaces(
-      panelRef,
-      closing.map((surface) => surface.id),
-    );
-  return { surfaces, selected, open, toggle, closeSurfaces };
-}
-
-export function ChannelPanelToggle(props: {
-  readonly panelRef: ScopedThreadRef;
-  readonly unavailableLabel: string;
-}) {
-  const keybindings = useAtomValue(primaryServerKeybindingsAtom);
-  const panel = useChannelPanel(props.panelRef);
-  return (
-    <PanelLayoutControls
-      showTerminalControl={false}
-      showThreadPanelControl={false}
-      terminalAvailable={false}
-      terminalOpen={false}
-      terminalShortcutLabel={null}
-      threadPanelOpen={false}
-      threadPanelPresentation="inline"
-      threadPanelShortcutLabel={null}
-      onToggleThreadPanel={() => undefined}
-      rightPanelAvailable={panel.selected !== null}
-      rightPanelOpen={panel.open}
-      rightPanelShortcutLabel={shortcutLabelForCommand(keybindings, "rightPanel.toggle")}
-      rightPanelUnavailableLabel={props.unavailableLabel}
-      onToggleTerminal={() => undefined}
-      onToggleRightPanel={panel.toggle}
-    />
-  );
 }
 
 export function ChannelSidePanel(props: {
@@ -137,13 +89,6 @@ export function ChannelSidePanel(props: {
   }, []);
 
   if (!presence.present || rendered === null) return null;
-  const memberRef = scopeThreadRef(panelRef.environmentId, rendered.threadId);
-  // The diff panel and the terminal drawer belong to the full thread view, so both lead there.
-  const parentPanel: SideChatParentPanel = {
-    hostRef: memberRef,
-    openToolDiff: () => openThreadInMainView(navigate, memberRef),
-    runShellCommand: () => openThreadInMainView(navigate, memberRef),
-  };
   return (
     <RightPanelTabs
       mode="inline"
@@ -178,7 +123,7 @@ export function ChannelSidePanel(props: {
       }
       onCloseSurfacesToRight={(surface) =>
         panel.closeSurfaces(
-          panel.surfaces.slice(panel.surfaces.indexOf(surface as ThreadSurface) + 1),
+          panel.surfaces.slice(panel.surfaces.indexOf(surface as ChannelPanelSurface) + 1),
         )
       }
       onCloseAllSurfaces={() => panel.closeSurfaces(panel.surfaces)}
@@ -202,15 +147,28 @@ export function ChannelSidePanel(props: {
       pullRequestsAvailable={false}
       deviceAvailable={false}
     >
-      <SideThreadPane
-        key={rendered.id}
-        parentRef={panelRef}
-        parentIsThread={false}
-        surface={rendered}
-        parentPanel={parentPanel}
-        onClose={() => panel.closeSurfaces([rendered])}
-        onOpenInMainView={() => openSurfaceInMainView(rendered)}
-      />
+      {rendered.kind === "channel" ? (
+        <ChannelConversation
+          key={rendered.id}
+          environmentId={rendered.environmentId}
+          channelId={rendered.channelId}
+          memberPanelRef={panelRef}
+          placement={{ kind: "panel", onClose: () => panel.closeSurfaces([rendered]) }}
+        />
+      ) : (
+        <SideThreadPane
+          key={rendered.id}
+          parentRef={panelRef}
+          parentIsThread={false}
+          surface={rendered}
+          parentPanel={memberThreadPanel(
+            navigate,
+            scopeThreadRef(panelRef.environmentId, rendered.threadId),
+          )}
+          onClose={() => panel.closeSurfaces([rendered])}
+          onOpenInMainView={() => openSurfaceInMainView(rendered)}
+        />
+      )}
     </RightPanelTabs>
   );
 }

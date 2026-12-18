@@ -1,15 +1,24 @@
+import { useAtomValue } from "@effect/atom-react";
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
+  channelDraftMessage,
+  channelInviteCandidates,
+  channelInvitePrompt,
   channelMemberKey,
+  channelMentionChip,
   channelMentionQuery,
-  channelMentionsToTokens,
+  EMPTY_CHANNEL_DRAFT_MENTIONS,
+  inviteChannelReference,
+  withChannelMentionChip,
 } from "@t3tools/client-runtime/state/channels";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import type { ChannelId, ChannelMember, EnvironmentId } from "@t3tools/contracts";
+import type { ChannelId, ChannelMember, EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { useGT, useMessages } from "gt-react";
-import { ArrowUpIcon, AtSignIcon, PauseCircleIcon } from "lucide-react";
+import { ArrowUpIcon, AtSignIcon, PauseCircleIcon, UserPlusIcon } from "lucide-react";
 import { useRef, useState, type ReactNode } from "react";
 
+import { collapseExpandedComposerCursor } from "~/composer-logic";
+import { useClientSettings } from "~/hooks/useSettings";
 import { cn } from "~/lib/utils";
 import {
   TextFieldDictationCover,
@@ -17,33 +26,43 @@ import {
   useTextFieldSpeech,
 } from "~/speech/useTextFieldSpeech";
 import { channelEnvironment } from "~/state/channels";
+import { useVisibleThreadShells } from "~/state/entities";
 import { useAtomCommand } from "~/state/use-atom-command";
-import { markdownProseDirection } from "~/textDirection";
 
 import { ComposerBanner } from "../chat/ComposerBanner";
 import { ComposerSurface, composerMainSurfaceClassName } from "../chat/ComposerSurface";
+import { EMPTY_COMPOSER_CONTEXT_RECORDS } from "../composerContextPresentation";
+import {
+  ComposerPromptEditorTiptap,
+  type ComposerPromptEditorHandle,
+} from "../ComposerPromptEditorTiptap";
 import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
 import { ChannelAgentAvatar } from "./ChannelAvatar";
 
-interface PickedMention {
-  readonly name: string;
-  readonly token: string;
-}
-
 type MentionCandidate =
   | { readonly kind: "channel"; readonly key: string }
-  | { readonly kind: "member"; readonly key: string; readonly member: ChannelMember };
+  | { readonly kind: "member"; readonly key: string; readonly member: ChannelMember }
+  | {
+      readonly kind: "thread";
+      readonly key: string;
+      readonly threadId: ThreadId;
+      readonly title: string;
+    };
 
 const CHANNEL_MENTION = "@channel";
+const NO_SKILLS: never[] = [];
 
-const mentionNameOf = (member: ChannelMember) =>
-  `@${member.title.replace(/\s+/g, " ").trim() || member.threadId}`;
+const mentionNameOf = (title: string, fallback: string) =>
+  `@${title.replace(/\s+/g, " ").trim() || fallback}`;
+
+function noop() {}
 
 /**
- * A plain composer for one channel: Enter sends. A member picked from the `@` menu shows as its
- * name and is sent as a mention token while that name stays written in full.
+ * A channel's composer: Enter sends. A member picked from the `@` menu becomes a chip that is sent
+ * as its mention token; a thread that is not a member is written as plain text, with an offer to
+ * invite it.
  */
 export function ChannelComposer(props: {
   readonly environmentId: EnvironmentId;
@@ -56,15 +75,37 @@ export function ChannelComposer(props: {
   const gt = useGT();
   const m = useMessages();
   const { environmentId, channelId } = props;
+  const editorRef = useRef<ComposerPromptEditorHandle>(null);
+  const fieldRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const [text, setText] = useState("");
-  const [caret, setCaret] = useState(0);
-  const [picked, setPicked] = useState<ReadonlyArray<PickedMention>>([]);
+  const [cursor, setCursor] = useState(0);
+  const [expandedCursor, setExpandedCursor] = useState(0);
+  const [draft, setDraft] = useState(EMPTY_CHANNEL_DRAFT_MENTIONS);
   const [highlight, setHighlight] = useState(0);
   const [dismissedAt, setDismissedAt] = useState<number | null>(null);
   const [posting, setPosting] = useState(false);
+  const [inviting, setInviting] = useState(false);
+  const [inviteError, setInviteError] = useState<{
+    readonly threadId: ThreadId;
+    readonly message: string;
+  } | null>(null);
+  const [now] = useState(() => Date.now());
+  const richText = useClientSettings((settings) => settings.composerRichTextEnabled);
   const post = useAtomCommand(channelEnvironment.post, { reportFailure: false });
+  const invite = useAtomCommand(channelEnvironment.inviteMember, { reportFailure: false });
+  const canInvite = useAtomValue(channelEnvironment.inviteMember.permissionAtom(environmentId));
   const locked = props.blocked !== null || posting;
+
+  const replaceText = (next: string, nextExpandedCursor: number, focus: boolean) => {
+    const nextCursor = collapseExpandedComposerCursor(next, nextExpandedCursor);
+    setText(next);
+    setCursor(nextCursor);
+    setExpandedCursor(nextExpandedCursor);
+    if (!focus) return;
+    window.requestAnimationFrame(() => editorRef.current?.focusAt(nextCursor));
+  };
+
   const speech = useTextFieldSpeech({
     environmentId,
     ownerKey: JSON.stringify(["channel", environmentId, channelId]),
@@ -72,43 +113,111 @@ export function ChannelComposer(props: {
     textareaRef,
     onTextChange: setText,
     disabled: locked,
+    editor: {
+      targetRef: fieldRef,
+      readDraft: () => {
+        const snapshot = editorRef.current?.readSnapshot();
+        const value = snapshot?.value ?? text;
+        const at = snapshot?.expandedCursor ?? expandedCursor;
+        return {
+          text: value,
+          selection: editorRef.current?.readSelectionRange() ?? { start: at, end: at },
+        };
+      },
+      commitDraft: (next, selection) => {
+        editorRef.current?.requestSelectionRange(next, selection);
+        replaceText(next, selection.start, false);
+      },
+    },
   });
 
-  const mention = channelMentionQuery(text, caret);
+  const mention = channelMentionQuery(text, expandedCursor);
+  const query = mention !== null && dismissedAt !== mention.start ? mention.query : null;
+  const shells = useVisibleThreadShells(query !== null && query.length > 0);
   const candidates: ReadonlyArray<MentionCandidate> =
-    mention === null || dismissedAt === mention.start
+    query === null
       ? []
       : [
-          ...("channel".startsWith(mention.query)
-            ? [{ kind: "channel" as const, key: "channel" }]
-            : []),
+          ...("channel".startsWith(query) ? [{ kind: "channel" as const, key: "channel" }] : []),
           ...props.members
-            .filter((member) => member.title.toLowerCase().includes(mention.query))
+            .filter((member) => member.title.toLowerCase().includes(query))
             .map((member) => ({
               kind: "member" as const,
               key: channelMemberKey(member),
               member,
             })),
+          ...channelInviteCandidates(
+            {
+              shells,
+              environmentId,
+              members: props.members,
+              query,
+              now,
+            },
+            m,
+          ).map((item) => ({
+            kind: "thread" as const,
+            key: item.id,
+            threadId: item.thread.threadId,
+            title: item.label,
+          })),
         ];
   const active = Math.min(highlight, Math.max(candidates.length - 1, 0));
+  const firstThread = candidates.findIndex((candidate) => candidate.kind === "thread");
+  const prompt = channelInvitePrompt(draft, text);
 
   const pick = (candidate: MentionCandidate) => {
     if (mention === null) return;
-    const name = candidate.kind === "channel" ? CHANNEL_MENTION : mentionNameOf(candidate.member);
-    const token = candidate.kind === "channel" ? "<@channel>" : `<@${candidate.member.threadId}>`;
-    const inserted = `${name} `;
-    const next = text.slice(0, mention.start) + inserted + text.slice(caret);
-    const nextCaret = mention.start + inserted.length;
-    setText(next);
-    setCaret(nextCaret);
+    let inserted: string;
+    if (candidate.kind === "thread") {
+      const name = mentionNameOf(candidate.title, candidate.threadId);
+      inserted = `${name} `;
+      setDraft({
+        ...draft,
+        references: [...draft.references, { name, threadId: candidate.threadId }],
+      });
+    } else {
+      const chip =
+        candidate.kind === "channel"
+          ? channelMentionChip("<@channel>", CHANNEL_MENTION)
+          : channelMentionChip(
+              `<@${candidate.member.threadId}>`,
+              mentionNameOf(candidate.member.title, candidate.member.threadId),
+            );
+      inserted = `${chip.markdown} `;
+      setDraft(withChannelMentionChip(draft, chip));
+    }
+    const next = text.slice(0, mention.start) + inserted + text.slice(expandedCursor);
     setHighlight(0);
-    setPicked([...picked, { name, token }]);
-    window.requestAnimationFrame(() => {
-      const field = textareaRef.current;
-      if (!field) return;
-      field.focus({ preventScroll: true });
-      field.setSelectionRange(nextCaret, nextCaret);
+    replaceText(next, mention.start + inserted.length, true);
+  };
+
+  const inviteReference = async (threadId: ThreadId) => {
+    setInviting(true);
+    setInviteError(null);
+    const result = await invite({
+      environmentId,
+      input: {
+        channel: { ownerEnvironmentId: environmentId, channelId },
+        member: { environmentId, threadId },
+      },
     });
+    setInviting(false);
+    if (result._tag === "Failure") {
+      setInviteError({
+        threadId,
+        message:
+          thrownErrorMessage(squashAtomCommandFailure(result), m) ??
+          gt`The thread could not be invited.`,
+      });
+      return;
+    }
+    const current = editorRef.current?.readSnapshot();
+    const joined = inviteChannelReference(draft, current?.value ?? text, threadId);
+    setDraft(joined.draft);
+    if (joined.text !== (current?.value ?? text)) {
+      replaceText(joined.text, joined.text.length, true);
+    }
   };
 
   const submit = async (value: string) => {
@@ -118,15 +227,17 @@ export function ChannelComposer(props: {
       environmentId,
       input: {
         channel: { ownerEnvironmentId: environmentId, channelId },
-        text: channelMentionsToTokens(value, picked),
+        text: channelDraftMessage(value, draft),
       },
     });
     setPosting(false);
     if (result._tag === "Success") {
       setText("");
-      setCaret(0);
-      setPicked([]);
-      window.requestAnimationFrame(() => textareaRef.current?.focus({ preventScroll: true }));
+      setCursor(0);
+      setExpandedCursor(0);
+      setDraft(EMPTY_CHANNEL_DRAFT_MENTIONS);
+      setInviteError(null);
+      window.requestAnimationFrame(() => editorRef.current?.focus());
       return;
     }
     toastManager.add({
@@ -138,7 +249,59 @@ export function ChannelComposer(props: {
   const submitAfterDictation = () => speech.submitAfterDictation((value) => void submit(value));
   const submitDisabled =
     speech.preparing || (text.trim().length === 0 && !speech.blocksSubmission) || locked;
-  const syncCaret = (field: HTMLTextAreaElement) => setCaret(field.selectionStart);
+
+  const onCommandKeyDown = (key: string, event: KeyboardEvent) => {
+    if (event.isComposing || event.keyCode === 229) return false;
+    if (candidates.length > 0) {
+      if (key === "ArrowDown" || key === "ArrowUp") {
+        const step = key === "ArrowDown" ? 1 : -1;
+        setHighlight((active + step + candidates.length) % candidates.length);
+        return true;
+      }
+      if (key === "Enter" || key === "Tab") {
+        const candidate = candidates[active];
+        if (candidate) pick(candidate);
+        return true;
+      }
+      if (key === "Escape" && mention !== null) {
+        setDismissedAt(mention.start);
+        return true;
+      }
+    }
+    if (key === "Enter" && !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey) {
+      if (!event.repeat) submitAfterDictation();
+      return true;
+    }
+    return false;
+  };
+
+  const banner =
+    props.banner || prompt !== null ? (
+      <ComposerBanner.Dock>
+        <ComposerBanner.Column>
+          {props.banner}
+          {prompt !== null ? (
+            <ChannelInviteBanner
+              text={
+                inviteError?.threadId === prompt.threadId
+                  ? inviteError.message
+                  : gt`${{ name: prompt.name }} isn't in this channel.`
+              }
+              failed={inviteError?.threadId === prompt.threadId}
+              inviteLabel={gt({ context: "verb, adds a thread to a channel" })`Invite`}
+              dismissLabel={gt`Dismiss`}
+              inviting={inviting}
+              canInvite={canInvite && props.blocked === null}
+              onInvite={() => void inviteReference(prompt.threadId)}
+              onDismiss={() => {
+                setDraft({ ...draft, dismissed: [...draft.dismissed, prompt.threadId] });
+                if (inviteError?.threadId === prompt.threadId) setInviteError(null);
+              }}
+            />
+          ) : null}
+        </ComposerBanner.Column>
+      </ComposerBanner.Dock>
+    ) : null;
 
   return (
     <div className="shrink-0 px-3">
@@ -152,20 +315,24 @@ export function ChannelComposer(props: {
               submitAfterDictation();
             }}
           >
-            {props.banner ? (
-              <ComposerBanner.Dock>
-                <ComposerBanner.Column>{props.banner}</ComposerBanner.Column>
-              </ComposerBanner.Dock>
-            ) : null}
+            {banner}
             <div className="relative">
               {candidates.length > 0 ? (
                 <ul
                   role="listbox"
-                  aria-label={gt`Channel members`}
+                  aria-label={gt`Mention`}
                   className="absolute inset-x-2 bottom-full z-20 mb-2 max-h-64 overflow-y-auto rounded-xl border bg-popover p-1 text-popover-foreground shadow-lg"
                 >
                   {candidates.map((candidate, index) => (
                     <li key={candidate.key} role="presentation">
+                      {index === firstThread ? (
+                        <div
+                          role="presentation"
+                          className="px-2 pt-2 pb-1 text-xs font-medium text-muted-foreground"
+                        >
+                          {gt`Not in this channel`}
+                        </div>
+                      ) : null}
                       <button
                         type="button"
                         role="option"
@@ -192,11 +359,23 @@ export function ChannelComposer(props: {
                         ) : (
                           <>
                             <ChannelAgentAvatar
-                              threadId={candidate.member.threadId}
+                              threadId={
+                                candidate.kind === "member"
+                                  ? candidate.member.threadId
+                                  : candidate.threadId
+                              }
                               size="message"
                             />
-                            <span dir="auto" className="min-w-0 flex-1 truncate">
-                              {candidate.member.title}
+                            <span
+                              dir="auto"
+                              className={cn(
+                                "min-w-0 flex-1 truncate",
+                                candidate.kind === "thread" && "text-muted-foreground",
+                              )}
+                            >
+                              {candidate.kind === "member"
+                                ? candidate.member.title
+                                : candidate.title}
                             </span>
                           </>
                         )}
@@ -207,55 +386,36 @@ export function ChannelComposer(props: {
               ) : null}
               <div className={composerMainSurfaceClassName()}>
                 <TextFieldDictationCover speech={speech}>
-                  <textarea
-                    ref={textareaRef}
-                    dir={markdownProseDirection(text)}
-                    rows={2}
-                    className="field-sizing-content max-h-64 min-h-[2lh] w-full resize-none bg-transparent px-3.5 pt-3 pb-1 text-base text-foreground outline-none wrap-anywhere placeholder:text-muted-foreground/70 disabled:opacity-64 sm:text-sm"
-                    aria-label={gt`Message ${{ channel: props.channelName }}`}
-                    placeholder={props.blocked ?? gt`Message #${{ channel: props.channelName }}`}
-                    value={text}
-                    disabled={locked}
-                    readOnly={speech.freezesEditor}
-                    onChange={(event) => {
-                      setText(event.target.value);
-                      syncCaret(event.target);
-                      setDismissedAt(null);
-                    }}
-                    onSelect={(event) => syncCaret(event.currentTarget)}
-                    onKeyDown={(event) => {
-                      if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-                      if (candidates.length > 0) {
-                        if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-                          event.preventDefault();
-                          const step = event.key === "ArrowDown" ? 1 : -1;
-                          setHighlight((active + step + candidates.length) % candidates.length);
-                          return;
-                        }
-                        if (event.key === "Enter" || event.key === "Tab") {
-                          event.preventDefault();
-                          const candidate = candidates[active];
-                          if (candidate) pick(candidate);
-                          return;
-                        }
-                        if (event.key === "Escape" && mention !== null) {
-                          event.preventDefault();
-                          setDismissedAt(mention.start);
-                          return;
-                        }
-                      }
-                      if (
-                        event.key === "Enter" &&
-                        !event.shiftKey &&
-                        !event.altKey &&
-                        !event.metaKey &&
-                        !event.ctrlKey
-                      ) {
-                        event.preventDefault();
-                        if (!event.repeat) submitAfterDictation();
-                      }
-                    }}
-                  />
+                  <div ref={fieldRef} className="px-3.5 pt-3 pb-1">
+                    <ComposerPromptEditorTiptap
+                      ariaLabel={gt`Message ${{ channel: props.channelName }}`}
+                      editorRef={editorRef}
+                      value={text}
+                      cursor={cursor}
+                      richTextEnabled={richText}
+                      fileMentions={false}
+                      contextRecords={EMPTY_COMPOSER_CONTEXT_RECORDS}
+                      skills={NO_SKILLS}
+                      disabled={locked || speech.freezesEditor}
+                      placeholder={props.blocked ?? gt`Message #${{ channel: props.channelName }}`}
+                      className="max-h-64 min-h-[2lh]"
+                      onChange={(
+                        nextValue,
+                        nextCursor,
+                        nextExpandedCursor,
+                        _adjacent,
+                        _ids,
+                        changed,
+                      ) => {
+                        setText(nextValue);
+                        setCursor(nextCursor);
+                        setExpandedCursor(nextExpandedCursor);
+                        if (changed) setDismissedAt(null);
+                      }}
+                      onCommandKeyDown={onCommandKeyDown}
+                      onPaste={noop}
+                    />
+                  </div>
                 </TextFieldDictationCover>
                 <div className="flex items-center justify-end gap-2 px-2.5 pb-2.5">
                   <TextFieldSpeechControls speech={speech} disabled={locked} />
@@ -283,6 +443,54 @@ export function ChannelComposer(props: {
         className="h-[calc(env(safe-area-inset-bottom)+1rem)] sm:h-[calc(env(safe-area-inset-bottom)+1.25rem)]"
       />
     </div>
+  );
+}
+
+/** Offers to invite a thread the draft names but that is not a member, so sending tags it. */
+function ChannelInviteBanner(props: {
+  readonly text: string;
+  readonly failed: boolean;
+  readonly inviteLabel: string;
+  readonly dismissLabel: string;
+  readonly inviting: boolean;
+  readonly canInvite: boolean;
+  readonly onInvite: () => void;
+  readonly onDismiss: () => void;
+}) {
+  return (
+    <ComposerBanner.Attachment>
+      <ComposerBanner.Root variant={props.failed ? "error" : "info"} density="comfortable">
+        <ComposerBanner.Row>
+          <ComposerBanner.Icon>
+            <UserPlusIcon />
+          </ComposerBanner.Icon>
+          <ComposerBanner.Content>
+            <span role={props.failed ? "alert" : undefined} dir="auto" className="min-w-0">
+              {props.text}
+            </span>
+          </ComposerBanner.Content>
+          <ComposerBanner.Actions>
+            {props.canInvite ? (
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                disabled={props.inviting}
+                onClick={props.onInvite}
+              >
+                {props.inviting ? <Spinner size="sm" aria-hidden /> : null}
+                {props.inviteLabel}
+              </Button>
+            ) : null}
+            <ComposerBanner.Dismiss
+              type="button"
+              aria-label={props.dismissLabel}
+              onClick={props.onDismiss}
+            />
+          </ComposerBanner.Actions>
+        </ComposerBanner.Row>
+      </ComposerBanner.Root>
+    </ComposerBanner.Attachment>
   );
 }
 

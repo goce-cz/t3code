@@ -62,6 +62,8 @@ export type IsKnownModel = (instanceId: string, model: string) => boolean;
 interface ChipResolver {
   skill: (name: string) => SkillMeta | null;
   model: IsKnownModel;
+  /** False where `@word` is not a file, so it stays text. */
+  mention?: boolean;
 }
 
 const NO_MODELS: IsKnownModel = () => false;
@@ -836,6 +838,7 @@ function atomJsonForSegment(
   chips: ChipResolver,
 ): AtomJson | null {
   if (segment.type === "mention") {
+    if (chips.mention === false) return null;
     return {
       type: "composer-mention",
       attrs: { path: segment.path, source: segment.source },
@@ -947,9 +950,14 @@ export function buildTiptapContent(
     literalText?: boolean;
     literalLength?: number;
     isKnownModel?: IsKnownModel;
+    fileMentions?: boolean;
   },
 ): Record<string, unknown>[] {
-  const chips = { skill: skillLabelFor, model: options?.isKnownModel ?? NO_MODELS };
+  const chips = {
+    skill: skillLabelFor,
+    model: options?.isKnownModel ?? NO_MODELS,
+    mention: options?.fileMentions ?? true,
+  };
   if (options?.literalText) {
     return value.split("\n").map((line) => ({
       type: "paragraph",
@@ -1221,7 +1229,12 @@ export function buildTiptapContent(
 export function buildDocJson(
   value: string,
   skillLabelFor: (name: string) => SkillMeta | null,
-  options?: { styling?: boolean; literalText?: boolean; isKnownModel?: IsKnownModel },
+  options?: {
+    styling?: boolean;
+    literalText?: boolean;
+    isKnownModel?: IsKnownModel;
+    fileMentions?: boolean;
+  },
 ) {
   const content = buildTiptapContent(value, skillLabelFor, options);
   if (content.at(-1)?.type === "horizontalRule") content.push({ type: "paragraph" });
