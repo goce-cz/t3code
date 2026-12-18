@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 
 import { cn } from "~/lib/utils";
+import { projectIconColorClassName } from "~/projectIconColors";
 import {
   AlarmClockFilledIcon,
   CircleAlertFilledIcon,
@@ -63,8 +64,8 @@ const AVATAR_SIZES = {
   row: {
     avatar: "size-5",
     glyph: "size-3",
-    badge: "-right-1 -bottom-0.5 size-3",
-    icon: "size-2.5",
+    badge: "-right-1 -bottom-1 size-2.5",
+    icon: "size-2",
   },
   marker: { avatar: "size-4 ring-2", glyph: "size-2.5", badge: "", icon: "" },
 } as const;
@@ -81,15 +82,19 @@ export function ThreadAvatar(props: {
   surface?: "background" | "sidebar" | undefined;
 }) {
   const sizes = AVATAR_SIZES[props.size];
+  const icon = defaultThreadAvatar(props.threadId);
   const avatar = (
     <span
       aria-hidden
       className={cn(
-        "flex shrink-0 items-center justify-center rounded-full bg-muted ring-background",
+        "relative flex shrink-0 items-center justify-center rounded-full ring-background",
+        props.surface === "sidebar" ? "bg-sidebar" : "bg-background",
+        projectIconColorClassName(icon.color),
         sizes.avatar,
       )}
     >
-      <ProjectIconGlyph icon={defaultThreadAvatar(props.threadId)} className={sizes.glyph} />
+      <span className="absolute inset-0 rounded-full bg-current opacity-20" />
+      <ProjectIconGlyph icon={icon} className={cn("relative", sizes.glyph)} />
     </span>
   );
   const { status } = props;
