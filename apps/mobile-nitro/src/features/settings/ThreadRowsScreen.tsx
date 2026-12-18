@@ -205,7 +205,8 @@ export function ThreadRowsScreen() {
     },
   ] as const;
   const layout = resolveSidebarRowLayout(preferences.threadRowLayout, MOBILE_DEFAULT_STORED_LAYOUT);
-  const rowLayout = withoutSidebarRowItem(layout, "terminals");
+  // The thread list draws no avatars, so they stay hidden like terminals.
+  const rowLayout = withoutSidebarRowItem(withoutSidebarRowItem(layout, "terminals"), "avatar");
   const isDefault = isDefaultSidebarRowLayout(layout, MOBILE_DEFAULT_STORED_LAYOUT);
   const sameHeight = layout.keepLines.length > 0;
 

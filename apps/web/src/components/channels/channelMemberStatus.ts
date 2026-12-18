@@ -17,8 +17,8 @@ import { resolveThreadLastVisitedAt } from "../Sidebar.logic";
 import {
   resolveSidebarThreadStatus,
   resolveShelvedThreadStatusPresentation,
-  type TopStatusIconName,
 } from "../sidebar/SidebarThreadRow";
+import type { ThreadAvatarStatus } from "../ThreadAvatar";
 
 interface MemberShell {
   readonly shell: EnvironmentThreadShell;
@@ -69,12 +69,6 @@ const memberShellsAtom = Atom.family((key: string) => {
   }).pipe(Atom.withLabel(`web-channel-member-shells:${key}`));
 });
 
-export interface ChannelMemberStatus {
-  readonly label: string;
-  readonly icon: TopStatusIconName;
-  readonly className: string;
-}
-
 /**
  * Each member thread's status as the sidebar shows it, by `channelMemberKey`. A member on a
  * machine this client is not connected to shows as disconnected; a member with nothing to show
@@ -83,7 +77,7 @@ export interface ChannelMemberStatus {
 export function useChannelMemberStatuses(
   ownerEnvironmentId: EnvironmentId,
   members: ReadonlyArray<ChannelMemberRef>,
-): ReadonlyMap<string, ChannelMemberStatus> {
+): ReadonlyMap<string, ThreadAvatarStatus> {
   const gt = useGT();
   const keys = [...new Set(members.map((member) => threadKey(member)))].toSorted();
   const shells = useAtomValue(memberShellsAtom(JSON.stringify(keys)));
@@ -100,7 +94,7 @@ export function useChannelMemberStatuses(
   );
   // Machines the client has never connected to are named by the channel owner's links.
   const linkedNames = useLinkedEnvironments(unknownEnvironment ? ownerEnvironmentId : null);
-  const statuses = new Map<string, ChannelMemberStatus>();
+  const statuses = new Map<string, ThreadAvatarStatus>();
   keys.forEach((key, index) => {
     const { environmentId } = parseThreadKey(key);
     const environment = environments.find((entry) => entry.environmentId === environmentId);

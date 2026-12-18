@@ -38,6 +38,20 @@ describe("stored thread row layouts", () => {
   });
 });
 
+describe("items a saved layout never mentions", () => {
+  it("lead the item they precede by default, wherever the layout put it", () => {
+    // Saved before the avatar existed, with the title moved to the top line.
+    const layout = resolveSidebarRowLayout({
+      top: ["projectIcon", "title", "time"],
+      middle: [],
+      bottom: ["branch", "agents"],
+      hidden: ["projectName"],
+    });
+    expect(ids(layout.top)).toEqual(["projectIcon", "avatar", "title", "time"]);
+    expect(ids(layout.middle)).toEqual([]);
+  });
+});
+
 // Mulberry32: seeded, so a failure reproduces from its iteration.
 function random(seed: number) {
   let state = seed >>> 0;

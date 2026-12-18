@@ -57,7 +57,7 @@ import {
 import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
-import { ChannelAgentAvatar } from "./ChannelAvatar";
+import { ThreadAvatar } from "../ThreadAvatar";
 import { useChannelMemberStatuses } from "./channelMemberStatus";
 import { channelImagePreviewKey } from "./ChannelMessageAttachments";
 import { useChannelAttachments } from "./useChannelAttachments";
@@ -544,7 +544,7 @@ export function ChannelComposer(props: {
                           </>
                         ) : (
                           <>
-                            <ChannelAgentAvatar
+                            <ThreadAvatar
                               threadId={
                                 candidate.kind === "member"
                                   ? candidate.member.threadId

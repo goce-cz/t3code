@@ -1029,6 +1029,17 @@ describe("sidebar thread card layout", () => {
       heights: [82, 82, 82, 82, 82],
     },
     {
+      // Without the avatar, the status keeps the time's place.
+      name: "avatar hidden",
+      layout: {
+        top: ["projectIcon", "projectName", "spacer", "time"],
+        middle: ["title"],
+        bottom: ["environment", "spacer", "terminals", "pullRequest", "issues", "agents"],
+        hidden: ["branch", "avatar"],
+      },
+      heights: [82, 82, 82, 82, 82],
+    },
+    {
       // A time that ends the top line sits in the status slot, even after agents fold into it.
       name: "title on top, agents folding into its line",
       layout: {
@@ -1253,7 +1264,29 @@ describe("sidebar thread card layout", () => {
         const inlineTime = card.querySelector(":scope > div:first-child > .tabular-nums");
         expect(inlineTime, `${state}: time outside the status slot`).toBeNull();
       }
-      if (state === "working") {
+      const resolved = resolveSidebarRowLayout(layout);
+      const lineOf = (id: string) =>
+        (["top", "middle", "bottom"] as const).find((line) =>
+          resolved[line].some((token) => token.id === id),
+        );
+      const avatarLine = lineOf("avatar");
+      if (state === "working" && avatarLine !== undefined) {
+        // A shown avatar carries the status as its badge, on whichever line holds the avatar.
+        const lines = [...card.children];
+        const badge = card.querySelector('[role="img"][aria-label="Working"]');
+        expect(badge, "working: status badge").not.toBeNull();
+        expect(card.textContent, "working: no status label beside the badge").not.toContain(
+          "Working",
+        );
+        // A layout that never placed the avatar puts it before the title.
+        expect(avatarLine, "working: avatar beside the title").toBe(lineOf("title"));
+        const titleNode = screen.getByText(thread(state).title, { exact: true }).first().element();
+        expect(
+          lines.findIndex((line) => line.contains(badge)),
+          "working: line holding the badge",
+        ).toBe(lines.findIndex((line) => line.contains(titleNode)));
+      }
+      if (state === "working" && avatarLine === undefined) {
         // The status takes the time's place: on its line, or the top line when the time is hidden.
         const timeLine =
           (["middle", "bottom"] as const).find(
@@ -1272,7 +1305,6 @@ describe("sidebar thread card layout", () => {
         );
       }
       // The environment shows wherever the layout places it, as on main, even with one machine.
-      const resolved = resolveSidebarRowLayout(layout);
       const placesEnvironment = (["top", "middle", "bottom"] as const).some((line) =>
         resolved[line].some((token) => token.id === "environment"),
       );

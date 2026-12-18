@@ -30,8 +30,9 @@ import { formatChatTimestampTooltip, formatDayAwareTimestamp } from "../../times
 import ChatMarkdown from "../ChatMarkdown";
 import { Spinner } from "../ui/spinner";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
-import { ChannelAgentAvatar, ChannelUserAvatar } from "./ChannelAvatar";
-import { useChannelMemberStatuses, type ChannelMemberStatus } from "./channelMemberStatus";
+import { ThreadAvatar, type ThreadAvatarStatus } from "../ThreadAvatar";
+import { ChannelUserAvatar } from "./ChannelAvatar";
+import { useChannelMemberStatuses } from "./channelMemberStatus";
 import { channelMentionMarkdown, renderChannelMention } from "./ChannelMention";
 import { ChannelMessageAttachments } from "./ChannelMessageAttachments";
 import { ChannelReactionPicker, ChannelReactionPills } from "./ChannelReactions";
@@ -161,7 +162,7 @@ function ChannelMessageRow(props: {
   readonly channelId: string;
   readonly message: ChannelMessage;
   readonly authorTitle: string | null;
-  readonly authorStatus: ChannelMemberStatus | null;
+  readonly authorStatus: ThreadAvatarStatus | null;
   readonly names: Pick<ChannelViewState, "members" | "formerMembers">;
   readonly readers: ReadonlyArray<ChannelMember> | null;
   readonly pending: boolean;
@@ -224,11 +225,7 @@ function ChannelMessageRow(props: {
             aria-label={gt`Open ${{ name: authorName }}`}
             {...openAgent}
           >
-            <ChannelAgentAvatar
-              threadId={agent.threadId}
-              size="message"
-              status={props.authorStatus}
-            />
+            <ThreadAvatar threadId={agent.threadId} size="message" status={props.authorStatus} />
           </button>
         ) : (
           <ChannelUserAvatar />
@@ -387,7 +384,7 @@ function ChannelReadMarker(props: {
       label={label}
       side="top"
     >
-      <ChannelAgentAvatar threadId={reader.threadId} size="marker" />
+      <ThreadAvatar threadId={reader.threadId} size="marker" />
     </SharedTooltipTrigger>
   );
 }

@@ -50,8 +50,6 @@ import {
   CheckIcon,
   CircleAlertIcon,
   CircleCheckIcon,
-  CircleDashedIcon,
-  CircleDotDashedIcon,
   ClockIcon,
   FolderGit2Icon,
   GitBranchIcon,
@@ -60,7 +58,6 @@ import {
   SquarePenIcon,
   TerminalIcon,
   Undo2Icon,
-  UnplugIcon,
   XIcon,
 } from "lucide-react";
 import {
@@ -98,15 +95,8 @@ import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
-import {
-  AlarmClockFilledIcon,
-  CircleAlertFilledIcon,
-  CircleCheckFilledIcon,
-  CircleHelpFilledIcon,
-  ShieldAlertFilledIcon,
-  UserAlertFilledIcon,
-  UserFilledIcon,
-} from "../Icons";
+import { ThreadAvatar, TopStatusIcon } from "../ThreadAvatar";
+import { AlarmClockFilledIcon } from "../Icons";
 import {
   hasUnseenCompletion,
   resolveThreadListRowStatus,
@@ -706,31 +696,6 @@ const dropVerbBadge: Record<SidebarDropVerb, ReactNode> = {
     </>
   ),
 };
-
-const TOP_STATUS_ICONS = {
-  connection: UnplugIcon,
-  working: CircleDashedIcon,
-  waiting: CircleDotDashedIcon,
-  input: CircleHelpFilledIcon,
-  action: UserAlertFilledIcon,
-  request: UserFilledIcon,
-  approval: ShieldAlertFilledIcon,
-  failed: CircleAlertFilledIcon,
-  done: CircleCheckFilledIcon,
-  woke: AlarmClockFilledIcon,
-  snoozed: AlarmClockIcon,
-  settled: CircleCheckIcon,
-} as const;
-
-export type TopStatusIconName = keyof typeof TOP_STATUS_ICONS;
-
-export function TopStatusIcon(props: { icon: TopStatusIconName; className?: string | undefined }) {
-  const Icon = TOP_STATUS_ICONS[props.icon];
-  // Icons center on the line box; Inter's caps sit half a pixel above its middle.
-  return (
-    <Icon aria-hidden className={cn("size-3.5 shrink-0 -translate-y-[0.5px]", props.className)} />
-  );
-}
 
 /** A thread's status as rows show it: label, icon and color. Null when there is nothing to show. */
 export function resolveThreadStatusPresentation(
@@ -1662,14 +1627,22 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         {runningSubagents}
       </SharedTooltipTrigger>
     ) : null;
+  const shows = (id: SidebarRowItemId) => !props.layout.hidden.some((token) => token.id === id);
+  // A shown avatar carries the status as its badge, so the status leaves the time's place.
+  const avatarShown = shows("avatar");
+  const avatar = (
+    <ThreadAvatar threadId={thread.id} size="row" status={topStatus} surface="sidebar" />
+  );
   // The status takes the time's place, wherever the layout puts the time.
   const statusNode = pendingSync ? (
     <PendingSyncLabel />
-  ) : topStatus ? (
+  ) : topStatus && !avatarShown ? (
     <ThreadTopStatusLabel topStatus={topStatus} status={status} thread={thread} />
   ) : null;
   const itemNode = (token: SidebarRowToken): ReactNode => {
     switch (token.id) {
+      case "avatar":
+        return avatar;
       case "projectIcon":
         return projectFavicon;
       case "projectName":
@@ -1796,6 +1769,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         token.id !== "projectName" &&
         token.id !== "title" &&
         token.id !== "time" &&
+        token.id !== "avatar" &&
         !endsOutline(token),
     );
   const outlineEnd = (["pullRequest", "agents"] as const).flatMap((id) =>
@@ -1892,7 +1866,6 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     titleLine,
     reservesWrappedTitle: titleWraps && !titleGrows,
   })}rem`;
-  const shows = (id: SidebarRowItemId) => !props.layout.hidden.some((token) => token.id === id);
 
   if (variant !== "card") {
     const outline = variant === "outline";
@@ -2021,6 +1994,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               </span>
             )}
             {outline ? projectFavicon : null}
+            {avatarShown ? avatar : null}
             {draftIndicator}
             {title}
             {outline ? (
@@ -2074,7 +2048,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                       <AlarmClockIcon aria-hidden className="size-3" />
                       <SnoozeWakeLabel snoozedUntil={props.snoozedUntil} />
                     </span>
-                  ) : (inFolder || isWokeStatus) && topStatus ? (
+                  ) : (inFolder || isWokeStatus) && topStatus && !avatarShown ? (
                     // Folder rows have no status line, so the status takes the time slot.
                     // Outline rows keep the room for the title and show the icon alone.
                     <span

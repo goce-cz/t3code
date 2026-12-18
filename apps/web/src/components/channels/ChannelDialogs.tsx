@@ -32,7 +32,7 @@ import {
 } from "../ui/dialog";
 import { Input } from "../ui/input";
 import { Textarea } from "../ui/textarea";
-import { ChannelAgentAvatar } from "./ChannelAvatar";
+import { ThreadAvatar } from "../ThreadAvatar";
 import { useChannelMemberStatuses } from "./channelMemberStatus";
 
 /** Renames the channel or edits its description; `save` answers with an error or null. */
@@ -264,7 +264,7 @@ export function ChannelMembersDialog(props: {
                     className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left text-sm hover:underline"
                     onClick={() => props.onOpenMember(member)}
                   >
-                    <ChannelAgentAvatar
+                    <ThreadAvatar
                       threadId={member.threadId}
                       size="message"
                       status={statuses.get(key)}
@@ -300,7 +300,7 @@ export function ChannelMembersDialog(props: {
                     key={channelMemberKey(former)}
                     className="flex items-center gap-2 rounded-md px-1 py-1 text-sm text-muted-foreground"
                   >
-                    <ChannelAgentAvatar threadId={former.threadId} size="message" />
+                    <ThreadAvatar threadId={former.threadId} size="message" />
                     <span dir="auto" className="min-w-0 flex-1 truncate">
                       {former.title}
                     </span>
@@ -341,7 +341,7 @@ export function ChannelMembersDialog(props: {
                       className="flex w-full cursor-pointer items-center gap-2 rounded-md px-1 py-1.5 text-left text-sm hover:bg-accent disabled:cursor-default disabled:opacity-64"
                       onClick={() => inviteThread(thread.id)}
                     >
-                      <ChannelAgentAvatar threadId={thread.id} size="message" />
+                      <ThreadAvatar threadId={thread.id} size="message" />
                       <span dir="auto" className="min-w-0 flex-1 truncate">
                         {thread.title}
                       </span>

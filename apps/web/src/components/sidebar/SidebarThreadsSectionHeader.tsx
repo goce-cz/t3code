@@ -6,7 +6,8 @@ import { cn } from "../../lib/utils";
 import { useUiStateStore } from "../../uiStateStore";
 import { CollapsibleSectionHeader } from "../ui/collapsible-section-header";
 import { resolveHeadingStatus } from "./SidebarThreadGroup";
-import { resolveThreadStatusPresentation, TopStatusIcon } from "./SidebarThreadRow";
+import { resolveThreadStatusPresentation } from "./SidebarThreadRow";
+import { TopStatusIcon } from "../ThreadAvatar";
 
 /**
  * Heads the whole thread list so it can fold away like Channels. Folded, it shows the most urgent
