@@ -222,7 +222,7 @@ const topologies = [
       yield* mirror.deliver;
       const notice = mirror.sentTo("worker")[0]?.text ?? "";
       assert.include(notice, '"Title of lead" <@lead> invited you to this channel.');
-      assert.include(notice, "Earlier messages:\nthe user: Before anyone joined.");
+      assert.include(notice, "Earlier messages:\n[1] the user: Before anyone joined.");
       assert.strictEqual(mirror.sentTo("busy").length, 1);
       const [shell] = (yield* mirror.channels.memberChannels(mirror.agent("worker"))).map(
         (entry) => entry.shell,
@@ -381,6 +381,80 @@ const topologies = [
           })
           .pipe(Effect.flip);
         assert.include(aboveLink.message, "above the auto access");
+      }),
+  );
+
+  it.effect.each(topologies)(
+    "a reaction reaches the owner and is delivered where its author runs when $name",
+    (topology) =>
+      Effect.gen(function* () {
+        const { owner, mirror, link } = yield* setUp(topology);
+        const lead = owner.thread("lead", { runtimeMode: "full-access", working: false });
+        const worker = mirror.thread("worker", { runtimeMode: "full-access", working: false });
+        const created = yield* owner.channels.create(lead, {
+          ownerEnvironmentId: owner.environmentId,
+          name: "reactions",
+          description: "",
+        });
+        const channel = { ownerEnvironmentId: owner.environmentId, channelId: created.channelId };
+        yield* owner.channels.inviteMember(lead, {
+          channel,
+          member: { environmentId: mirror.environmentId, threadId: worker.threadId },
+        });
+        const asked = yield* owner.channels.post(lead, { channel, text: "Can you check CI?" });
+        yield* link.settle;
+        const reported = yield* mirror.channels.post(worker, { channel, text: "CI is green." });
+        yield* link.settle;
+        yield* owner.deliver;
+        yield* mirror.deliver;
+        owner.sends.length = 0;
+        mirror.sends.length = 0;
+
+        // Each side reacts to the other's message; the mirror's waits for the owner like a post.
+        yield* mirror.channels.react(worker, { channel, message: asked.message.id, kind: "check" });
+        yield* mirror.channels.react(worker, {
+          channel,
+          message: asked.message.id,
+          kind: "thumbs_up",
+        });
+        yield* mirror.channels.react(worker, {
+          channel,
+          message: asked.message.id,
+          kind: "thumbs_up",
+          remove: true,
+        });
+        yield* owner.channels.react(user, {
+          channel,
+          message: reported.message.id,
+          kind: "thumbs_up",
+        });
+        yield* link.settle;
+        const reactions = (environment: Environment) =>
+          environment.channels
+            .history(channel, Number.MAX_SAFE_INTEGER)
+            .pipe(Effect.map((page) => page.messages.map((message) => message.reactions ?? [])));
+        const expected = [
+          [{ kind: "check" as const, by: [worker] }],
+          [{ kind: "thumbs_up" as const, by: [user] }],
+        ];
+        assert.deepStrictEqual(yield* reactions(owner), expected);
+        assert.deepStrictEqual(yield* reactions(mirror), expected);
+
+        yield* owner.deliver;
+        yield* mirror.deliver;
+        assert.include(
+          owner.sentTo("lead")[0]?.text ?? "",
+          `"Title of worker" <@worker> reacted check to your message (${asked.message.id})`,
+        );
+        assert.include(
+          mirror.sentTo("worker")[0]?.text ?? "",
+          `the user reacted thumbs_up to your message (${reported.message.id})`,
+        );
+        // Another exchange re-sends nothing that delivers twice.
+        yield* link.settle;
+        yield* owner.deliver;
+        yield* mirror.deliver;
+        assert.deepStrictEqual([owner.sends.length, mirror.sends.length], [1, 1]);
       }),
   );
 

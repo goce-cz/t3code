@@ -179,6 +179,8 @@ export const OrchestrationV2ChannelDelivery = Schema.Struct({
       ownerEnvironmentId: EnvironmentId,
       channelId: ChannelId,
       throughSeq: NonNegativeInt,
+      /** The last reaction on the member's own messages the delivery covers, when it had any. */
+      reactionsThrough: Schema.optionalKey(NonNegativeInt),
     }),
   ),
 });

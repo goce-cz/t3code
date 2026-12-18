@@ -1,6 +1,7 @@
 import {
   ChannelId,
   ChannelMessageId,
+  ChannelReactionKind,
   ChannelSyncEnvelope,
   EnvironmentId,
   IsoDateTime,
@@ -40,6 +41,8 @@ const ChannelToolMessage = Schema.Struct({
   text: Schema.String,
   /** The text before its author amended it; an empty `text` withdrew it. */
   amendedFrom: Schema.optional(Schema.String),
+  /** Who reacted, by kind: "user" or thread ids. */
+  reactions: Schema.optional(Schema.Record(Schema.String, Schema.Array(Schema.String))),
 });
 
 const CreateTool = Tool.make("t3_channel_create", {
@@ -68,14 +71,21 @@ const CreateTool = Tool.make("t3_channel_create", {
 // Readonly like send_to_user: it only talks, so plan mode may ask its questions here.
 const PostTool = Tool.make("t3_channel_post", {
   description:
-    "Post to a channel; its people see only posts, not your thread. Reply when a message is for you; never just acknowledge or thank. Short, one point; link long material. Mention inline to notify: `<@threadId>` a member, `<@user>` the user (an answer or decision), `<@channel>` everyone, `<@here>` everyone not settled, rarely. `amends`: your earlier message's id, e.g. a question no longer needing an answer; it notifies no one new.",
+    "Post to a channel; its people see only posts, not your thread. Reply when a message is for you; never just acknowledge or thank. Short, one point; link long material. Mention inline to notify: `<@threadId>` a member, `<@user>` the user (an answer or decision), `<@channel>` everyone, `<@here>` everyone not settled, rarely. `amends`: your earlier message's id, e.g. a question no longer needing an answer; it notifies no one new. `react` (text optional): `check` on a message whose request you did, instead of posting done; `thumbs_down` for not me on a question to all; never on a reaction; `remove` undoes.",
   parameters: Schema.Struct({
     channel: ChannelId,
-    text: Schema.String.check(Schema.isMaxLength(100_000)),
+    text: Schema.optional(Schema.String.check(Schema.isMaxLength(100_000))),
     amends: Schema.optional(ChannelMessageId),
+    react: Schema.optional(
+      Schema.Struct({
+        seq: NonNegativeInt,
+        kind: ChannelReactionKind,
+        remove: Schema.optional(Schema.Boolean),
+      }),
+    ),
   }),
   success: Schema.Struct({
-    messageId: ChannelMessageId,
+    messageId: Schema.optional(ChannelMessageId),
     note: Schema.optional(Schema.String),
   }),
   failure: OrchestratorMcpFailure,

@@ -105,6 +105,26 @@ export interface DeliveredChannel {
   readonly messages: ReadonlyArray<ChannelMessage>;
   readonly throughSeq: number;
   readonly invite: boolean;
+  /** Reactions by others on the member's own messages, oldest first. */
+  readonly reactions: ReadonlyArray<Channels.PendingReaction>;
+  /** The newest of them, when there are any. */
+  readonly reactionsThrough?: number | undefined;
+}
+
+const REACTION_PREVIEW_CHARS = 80;
+
+/** One reaction as its author reads it: who, which, and on which of its messages. */
+function reactionLine(
+  reaction: Channels.PendingReaction,
+  reader: ChannelMemberRef,
+  members: ReadonlyArray<Pick<ChannelMember, "threadId" | "title">>,
+): string {
+  const text = reaction.messageText.replace(/\s+/g, " ").trim();
+  const preview =
+    text.length > REACTION_PREVIEW_CHARS
+      ? `${text.slice(0, REACTION_PREVIEW_CHARS).trimEnd()}…`
+      : text;
+  return `${nameOf(reaction.reactor, reader, members)} reacted ${reaction.kind} to your message (${reaction.messageId}): ${JSON.stringify(preview)}`;
 }
 
 const MEMBERS_SHOWN = 12;
@@ -131,7 +151,7 @@ export function channelDeliveryText(
   truncated: boolean,
 ): string {
   const indent = (text: string) => text.replaceAll("\n", "\n  ");
-  const sections = channels.map(({ pending, messages, invite }) => {
+  const sections = channels.map(({ pending, messages, invite, reactions }) => {
     const lines = [
       `#${pending.name} (${pending.channel.channelId})`,
       channelMembersLine(member, pending.members),
@@ -143,7 +163,7 @@ export function channelDeliveryText(
           : message.amendment.text === ""
             ? "(withdrawn)"
             : `(amended) ${message.amendment.text}`;
-      return `${nameOf(message.author, member, pending.members)}: ${indent(channelTextFor(text, member))}`;
+      return `[${message.seq}] ${nameOf(message.author, member, pending.members)}: ${indent(channelTextFor(text, member))}`;
     };
     if (invite && pending.invitedBy !== null) {
       const by = nameOf(pending.invitedBy, member, pending.members);
@@ -168,6 +188,7 @@ export function channelDeliveryText(
       }
     }
     lines.push(...messages.map(line));
+    lines.push(...reactions.map((reaction) => reactionLine(reaction, member, pending.members)));
     return lines.join("\n");
   });
   return [
@@ -178,13 +199,17 @@ export function channelDeliveryText(
   ].join("\n\n");
 }
 
-/** What a member receives now; channels in the result moved, those absent did not. */
+/**
+ * What a member receives now; channels in the result moved, those absent did not. `holding` is
+ * whether untagged messages wait (working or settled). Reactions on the member's own messages
+ * never steer a running turn, and wake it otherwise, settled or not.
+ */
 function planChannelDelivery(
   member: ChannelMemberRef,
   pending: ReadonlyArray<Channels.PendingChannelDelivery>,
-  working: boolean,
-  settled: boolean,
+  state: { readonly holding: boolean; readonly working: boolean; readonly settled: boolean },
 ): { readonly channels: ReadonlyArray<DeliveredChannel>; readonly truncated: boolean } {
+  const { settled } = state;
   const channels: Array<DeliveredChannel> = [];
   let used = 0;
   let truncated = false;
@@ -196,19 +221,22 @@ function planChannelDelivery(
       for (const message of entry.earlier)
         used += (message.amendment?.text ?? message.text).length + 200;
     }
+    const reactions = state.working ? [] : entry.reactions;
+    used += reactions.length * 200;
     // A tag is delivered at once with the context before it; the rest waits until work ends.
     // A channel owned elsewhere leaves `<@here>` for this environment to resolve: it tags every
-    // member here that is not settled.
+    // member here that is not settled. A reaction that wakes the member brings the rest along.
     const hereTags = !settled && entry.channel.ownerEnvironmentId !== member.environmentId;
-    const lastTag = working
-      ? entry.messages.findLastIndex(
-          (message) =>
-            message.tags.some((tag) => isMember(tag, member)) ||
-            (hereTags && !isMember(message.author, member) && message.text.includes("<@here>")),
-        )
-      : entry.messages.length - 1;
+    const lastTag =
+      state.holding && reactions.length === 0
+        ? entry.messages.findLastIndex(
+            (message) =>
+              message.tags.some((tag) => isMember(tag, member)) ||
+              (hereTags && !isMember(message.author, member) && message.text.includes("<@here>")),
+          )
+        : entry.messages.length - 1;
     const candidates = entry.messages.slice(0, lastTag + 1);
-    if (candidates.length === 0 && !invite) continue;
+    if (candidates.length === 0 && !invite && reactions.length === 0) continue;
     const messages: Array<ChannelMessage> = [];
     let throughSeq = entry.lastReadSeq;
     for (const message of candidates) {
@@ -223,8 +251,15 @@ function planChannelDelivery(
       }
       throughSeq = message.seq;
     }
-    if (!truncated && entry.more && !working) truncated = true;
-    channels.push({ pending: entry, messages, throughSeq, invite });
+    if (!truncated && entry.more && lastTag === entry.messages.length - 1) truncated = true;
+    channels.push({
+      pending: entry,
+      messages,
+      throughSeq,
+      invite,
+      reactions,
+      ...(reactions.length === 0 ? {} : { reactionsThrough: reactions.at(-1)?.reactionId }),
+    });
   }
   return { channels, truncated };
 }
@@ -250,7 +285,7 @@ function channelDeliveryIds(
       (entry) =>
         `${entry.channel.channelId}\u0000${entry.joinedAt}\u0000${entry.lastReadSeq}\u0000${
           entry.invitedBy === null ? 0 : 1
-        }`,
+        }\u0000${entry.reactionsDeliveredId}`,
     )
     .toSorted()
     .join("\u0001");
@@ -292,14 +327,15 @@ export const make = Effect.gen(function* () {
     }
     if (shell.archivedAt !== null) return false;
     const current = memberships.filter((entry) => entry.permissionLevel === shell.runtimeMode);
-    const plan = planChannelDelivery(
-      member,
-      current,
-      memberHoldsUntagged(shell),
-      shell.settledOverride === "settled",
-    );
+    const plan = planChannelDelivery(member, current, {
+      holding: memberHoldsUntagged(shell),
+      working: memberThreadIsWorking(shell),
+      settled: shell.settledOverride === "settled",
+    });
     if (plan.channels.length === 0) return false;
-    const silent = plan.channels.every((entry) => entry.messages.length === 0 && !entry.invite);
+    const silent = plan.channels.every(
+      (entry) => entry.messages.length === 0 && !entry.invite && entry.reactions.length === 0,
+    );
     if (silent) {
       // Only the member's own messages were new.
       yield* channels.recordDelivery(
@@ -312,12 +348,17 @@ export const make = Effect.gen(function* () {
       );
       return plan.truncated;
     }
-    const shown = plan.channels.filter((entry) => entry.messages.length > 0 || entry.invite);
+    const shown = plan.channels.filter(
+      (entry) => entry.messages.length > 0 || entry.invite || entry.reactions.length > 0,
+    );
     const channelDelivery: OrchestrationV2ChannelDelivery = {
       channels: plan.channels.map((entry) => ({
         ownerEnvironmentId: entry.pending.channel.ownerEnvironmentId,
         channelId: entry.pending.channel.channelId,
         throughSeq: entry.throughSeq,
+        ...(entry.reactionsThrough === undefined
+          ? {}
+          : { reactionsThrough: entry.reactionsThrough }),
       })),
     };
     const ids = channelDeliveryIds(member, current);
@@ -346,14 +387,17 @@ export const make = Effect.gen(function* () {
         channelId: entry.channelId,
         throughSeq: entry.throughSeq,
         invite: invites.has(entry.channelId),
+        reactionsThrough: entry.reactionsThrough,
       })),
     );
-    const moved = delivered.channels.some(
-      (entry) =>
-        entry.throughSeq >
-        (current.find((pending) => pending.channel.channelId === entry.channelId)?.lastReadSeq ??
-          Number.POSITIVE_INFINITY),
-    );
+    const moved = delivered.channels.some((entry) => {
+      const before = current.find((pending) => pending.channel.channelId === entry.channelId);
+      return (
+        before !== undefined &&
+        (entry.throughSeq > before.lastReadSeq ||
+          (entry.reactionsThrough ?? 0) > before.reactionsDeliveredId)
+      );
+    });
     return plan.truncated || (sent.dispatch.replayed === true && moved);
   });
 
