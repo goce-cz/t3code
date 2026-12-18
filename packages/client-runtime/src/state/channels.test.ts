@@ -22,6 +22,7 @@ import {
   withChannelMentionChip,
   channelReadMarkers,
   channelReaderStanding,
+  channelListAttention,
   channelShowsUnread,
   mergeChannelMessages,
   newChannelTags,
@@ -117,6 +118,19 @@ describe("sidebar unread state", () => {
   it("never marks a muted channel unread", () => {
     expect(channelShowsUnread({ muted: false, unreadCount: 1 })).toBe(true);
     expect(channelShowsUnread({ muted: true, unreadCount: 3 })).toBe(false);
+  });
+
+  it("sums mentions on a collapsed list and counts a muted channel only for mentions", () => {
+    expect(
+      channelListAttention([
+        { muted: true, unreadCount: 4, unreadTagCount: 2 },
+        { muted: false, unreadCount: 0, unreadTagCount: 1 },
+      ]),
+    ).toEqual({ mentions: 3, unread: false });
+    expect(channelListAttention([{ muted: false, unreadCount: 1, unreadTagCount: 0 }])).toEqual({
+      mentions: 0,
+      unread: true,
+    });
   });
 
   it("reports only growth in unread tags, muted or not", () => {

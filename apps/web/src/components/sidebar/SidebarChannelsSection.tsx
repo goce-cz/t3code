@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
   channelKey,
+  channelListAttention,
   channelShowsUnread,
   sidebarChannels,
 } from "@t3tools/client-runtime/state/channels";
@@ -60,6 +61,8 @@ function ChannelsSection() {
     Schema.Boolean,
   );
   const [creating, setCreating] = useState(false);
+  // Rows show their own marks, so only a collapsed list sums them onto its heading.
+  const attention = expanded ? null : channelListAttention(channels);
   const open = (channel: ListedChannel, place: "main" | "panel" = "main") => {
     if (isMobile) setOpenMobile(false);
     openChannel({
@@ -98,8 +101,25 @@ function ChannelsSection() {
             data-sidebar-row="shelf:channels"
             expanded={expanded}
             onClick={() => setExpanded(!expanded)}
+            accessory={
+              attention && attention.mentions > 0 ? (
+                <MentionBadge count={attention.mentions} />
+              ) : undefined
+            }
           >
-            {gt({ context: "sidebar section" })`Channels`}
+            {attention && (attention.unread || attention.mentions > 0) ? (
+              <span className="font-semibold text-sidebar-foreground">
+                {gt({ context: "sidebar section" })`Channels`}
+                {attention.mentions === 0 ? (
+                  <span className="sr-only">
+                    {" "}
+                    {gt({ context: "a collapsed sidebar section has unread messages" })`Unread`}
+                  </span>
+                ) : null}
+              </span>
+            ) : (
+              gt({ context: "sidebar section" })`Channels`
+            )}
           </CollapsibleSectionHeader>
         </li>
         {expanded
@@ -142,14 +162,7 @@ function ChannelsSection() {
                         className="size-3 shrink-0 text-sidebar-muted-foreground"
                       />
                     ) : null}
-                    {count > 0 ? (
-                      <span
-                        aria-label={gt`${plural({ count }, { one: part`${{ count }} unread mention`, other: part`${{ count }} unread mentions` })}`}
-                        className="flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-primary px-1 text-3xs font-semibold text-primary-foreground tabular-nums"
-                      >
-                        {count}
-                      </span>
-                    ) : null}
+                    {count > 0 ? <MentionBadge count={count} /> : null}
                   </SidebarMenuButton>
                 </li>
               );
@@ -182,5 +195,17 @@ function ChannelsSection() {
         </Suspense>
       ) : null}
     </div>
+  );
+}
+
+function MentionBadge({ count }: { count: number }) {
+  const gt = useGT();
+  return (
+    <span
+      aria-label={gt`${plural({ count }, { one: part`${{ count }} unread mention`, other: part`${{ count }} unread mentions` })}`}
+      className="flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-primary px-1 text-3xs font-semibold text-primary-foreground tabular-nums"
+    >
+      {count}
+    </span>
   );
 }

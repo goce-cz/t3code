@@ -98,6 +98,19 @@ export function channelShowsUnread(shell: Pick<ChannelShell, "muted" | "unreadCo
   return !shell.muted && shell.unreadCount > 0;
 }
 
+/** What a collapsed channel list shows on its heading: the rows' mention badges summed, and their bold. */
+export function channelListAttention(
+  shells: ReadonlyArray<Pick<ChannelShell, "muted" | "unreadCount" | "unreadTagCount">>,
+) {
+  let mentions = 0;
+  let unread = false;
+  for (const shell of shells) {
+    mentions += shell.unreadTagCount;
+    unread ||= channelShowsUnread(shell);
+  }
+  return { mentions, unread };
+}
+
 /**
  * Channels whose unread tags of the user grew since `previous`, with how many are new. A channel
  * not seen before counts from zero, so one created with a tag in it notifies too.

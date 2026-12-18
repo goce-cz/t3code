@@ -116,6 +116,7 @@ import { configuredHostedAppUrl } from "../hostedPairing";
 import { useSidebarPendingFileDropStore } from "../sidebarPendingFileDropStore";
 import { SidebarFolderDrop } from "./sidebar/SidebarFolderDrop";
 import { SidebarChannelsSection } from "./sidebar/SidebarChannelsSection";
+import { SidebarThreadsSectionHeader } from "./sidebar/SidebarThreadsSectionHeader";
 import {
   isSubfolderOfRepositoryGroup,
   pickableProjectGroups,
@@ -411,6 +412,7 @@ const REVEAL_ROW_CLASS_NAME =
 const SETTLED_SHELF_EXPANDED_KEY = "t3code:sidebar:settled-expanded";
 const SNOOZED_SHELF_EXPANDED_KEY = "t3code:sidebar:snoozed-expanded";
 const WORKING_SHELF_EXPANDED_KEY = "t3code:sidebar:working-expanded";
+const THREAD_LIST_EXPANDED_KEY = "t3code:sidebar:threads-expanded";
 
 const inboxReturns = createInboxReturnTracker();
 
@@ -1222,6 +1224,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const isSearchingThreads = threadSearchQuery.trim().length > 0;
   const showRecentSearches = searchFocused && !isSearchingThreads && recentSearches.length > 0;
   const showThreadList = !isSearchingThreads && !showRecentSearches;
+  const [threadListExpanded, setThreadListExpanded] = useLocalStorage(
+    THREAD_LIST_EXPANDED_KEY,
+    true,
+    Schema.Boolean,
+  );
   const threads = useQuietThreadShells(isSearchingThreads);
   const promotingDraftThreadKeys = usePromotingDraftThreadKeys();
   const listedThreads =
@@ -2412,6 +2419,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   // Subscribe to draft content only when an otherwise empty sidebar could toggle its empty state.
   const canShowEmptyState =
     showThreadList &&
+    threadListExpanded &&
     draftIds.length === 0 &&
     !hasProjectFolders &&
     pinnedThreads.length + activeThreads.length + workingThreads.length + snoozedThreads.length ===
@@ -3759,7 +3767,20 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         }
       >
         <SidebarGroup className="flex-1" role="presentation">
-          {showThreadList ? <SidebarChannelsSection /> : null}
+          {showThreadList ? (
+            <>
+              <SidebarChannelsSection />
+              <SidebarThreadsSectionHeader
+                expanded={threadListExpanded}
+                onToggle={() => setThreadListExpanded(!threadListExpanded)}
+                threads={
+                  threadListExpanded
+                    ? EMPTY_THREADS
+                    : [...pinnedThreads, ...activeThreads, ...workingThreads]
+                }
+              />
+            </>
+          ) : null}
           {showRecentSearches ? (
             <>
               <ul
@@ -3961,7 +3982,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               )}
             </div>
           ) : null}
-          {showThreadList ? (
+          {showThreadList && threadListExpanded ? (
             <DndContext
               sensors={dndSensors}
               autoScroll={isContextDrag ? false : SIDEBAR_AUTO_SCROLL}

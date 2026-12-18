@@ -21760,6 +21760,7 @@
   "9648647691fbd9e4": "Alterar atalho",
   "5d79960ab601b701": "Escolher atalho",
   "956cca1875a610d9": "Channels",
+  "797061a98dade251": "Unread",
   "ef84de1d6d09d9da": "Muted",
   "d533a820eb5806d0": [
     [
@@ -21983,6 +21984,7 @@
       }
     ]
   ],
+  "a91cc6e129cab524": "Threads",
   "74285ef9addd8e87": ["reinicia em ", ["seconds"], " s"],
   "c277f3ed47d88909": "reiniciando",
   "5d4ce58a69bafd3b": "baixando",

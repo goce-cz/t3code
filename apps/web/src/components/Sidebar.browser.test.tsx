@@ -1461,6 +1461,76 @@ describe("sidebar thread group collapse", () => {
   });
 });
 
+describe("sidebar thread list collapse", () => {
+  it("folds every thread away and shows the most urgent status on its heading", async () => {
+    using stack = new DisposableStack();
+    const key = "t3code:sidebar:threads-expanded";
+    const previous = window.localStorage.getItem(key);
+    stack.defer(() =>
+      previous === null
+        ? window.localStorage.removeItem(key)
+        : window.localStorage.setItem(key, previous),
+    );
+    window.localStorage.removeItem(key);
+
+    const proj = project("t3code");
+    vi.mocked(useProjects).mockReturnValue([proj]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([
+      makeThreadFixture({
+        environmentId: proj.environmentId,
+        id: ThreadId.make("quiet"),
+        projectId: proj.id,
+        title: "Quiet thread",
+      }),
+      makeThreadFixture({
+        environmentId: proj.environmentId,
+        id: ThreadId.make("asking"),
+        projectId: proj.id,
+        title: "Asking thread",
+        hasPendingApprovals: true,
+      }),
+    ]);
+    vi.mocked(useServerConfigs).mockReturnValue(
+      new Map([
+        [proj.environmentId, { environment: { environmentId: proj.environmentId } } as never],
+      ]),
+    );
+    vi.mocked(useThreadRouteTarget).mockReturnValue(null);
+    vi.mocked(useHandleNewThread).mockReturnValue({
+      activeDraftThread: null,
+      activeThread: null,
+      defaultProjectRef: { environmentId: proj.environmentId, projectId: proj.id },
+      defaultProjectFallbackReady: true,
+      handleNewThread: vi.fn().mockResolvedValue(null),
+      routeDraftId: null,
+      routeThreadRef: null,
+    });
+
+    await using screen = await render(
+      <SidebarProvider>
+        <div className="flex w-64 min-w-0 flex-col overflow-hidden">
+          <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+        </div>
+      </SidebarProvider>,
+    );
+
+    const toggle = screen.getByTestId("sidebar-threads-toggle");
+    await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
+    await expect.element(toggle).toHaveTextContent("Threads");
+    await expect.element(screen.getByText("Asking thread")).toBeVisible();
+
+    await userEvent.click(toggle);
+    await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
+    await expect.element(screen.getByText("Asking thread")).not.toBeInTheDocument();
+    await expect.element(toggle).toHaveAccessibleName("Threads Approval");
+    expect(window.localStorage.getItem(key)).toBe("false");
+
+    await userEvent.click(toggle);
+    await expect.element(screen.getByText("Asking thread")).toBeVisible();
+    await expect.element(toggle).toHaveAccessibleName("Threads");
+  });
+});
+
 describe("sidebar thread hover card", () => {
   it("lays a right-to-left machine name out right to left", async () => {
     using stack = new DisposableStack();
