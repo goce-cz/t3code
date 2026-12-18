@@ -403,6 +403,11 @@ it.layer(layer)("ChannelDeliveryReactor", (it) => {
       yield* channels.react(user, { channel, message, kind: "thumbs_up", remove: true });
       yield* deliverAll;
       assert.strictEqual(sends.length, 1);
+
+      // Its own reaction alone is nothing to tell the author.
+      yield* channels.react(agent("react-a"), { channel, message, kind: "thumbs_down" });
+      yield* deliverAll;
+      assert.strictEqual(sends.length, 1);
     }),
   );
 
