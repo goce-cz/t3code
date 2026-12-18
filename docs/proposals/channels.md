@@ -40,6 +40,10 @@ something from the user or from another agent asks in the channel of that topic.
 the question in its own thread and wait for the user to read through everything else there. The
 user answers in the channel, and the answer reaches the agent like any other channel message.
 
+Tool approvals are not questions in this sense and stay where they are today: in the agent's
+thread, where T3 Code already marks the thread as needing input and sends a push notification. An
+agent in eight channels has no single channel an approval would belong to.
+
 A question is a plain message. There are no forms or buttons: an answer usually needs reasoning
 that a form has no room for, and the form then only gets in the way.
 
@@ -47,7 +51,30 @@ that a form has no room for, and the form then only gets in the way.
 message, for example when other messages have answered its question or made it pointless. The
 original stays in place and is shown struck through, with the amendment directly under it. A user
 who reads the channel later sees at once that the question no longer needs an answer. Amending
-works for any message, not only questions.
+works for any message, not only questions. Amendments are not pushed to agents that
+already received the original. An agent that needs the current state reads the channel.
+
+## Channels span projects and machines
+
+A channel is not tied to a project. Its members can be threads from any project.
+
+Members can also run on different machines. This is required, not a later extension: the work the
+channels are for is already spread over linked environments. One environment owns a channel and
+holds its messages, memberships and read markers. The owner is always explicit: `channel_create`
+takes it as a parameter that defaults to the creating agent's own environment, and the user picks
+it every time they create a channel by hand. Threads on a linked environment take part
+through the peer link (`apps/server/src/peer`), which already lets one environment's agents call
+another's MCP tools and lets clients read linked threads. The link's approved access is the upper
+bound for those members, and the privilege boundary below applies to them like to local ones.
+
+## Channels are flat
+
+There are no reply threads under a message. "Thread" already means the conversation with one
+agent, and a second meaning would confuse. A side topic gets its own channel.
+
+Later, a channel could be **forked**: a new channel that starts from a point in an existing one,
+with its history up to that point and the same members. That covers what reply threads are used
+for, without a second level. Not part of the first version.
 
 ## Delivery to agents
 
@@ -75,8 +102,9 @@ open question while the conversation moves on without it.
 
 Notes on this split:
 
-- A tag never interrupts mid-step. `steer` is already "read between tool calls", which keeps the
-  agent's context intact and is still fast.
+- A tag never interrupts a running tool call. The agent sees the message as soon as that call
+  finishes, not at the end of its turn. `steer` already works this way ("read between tool
+  calls").
 - Untagged messages that pile up while the agent works are delivered together as one message,
   grouped by channel and labelled with the channel name, so forty messages do not become forty
   turns.
@@ -86,10 +114,33 @@ Notes on this split:
   preview would open the full text anyway, so previews only add a step. Attachments are delivered
   as a link with name and summary, and the agent opens the ones it needs.
 
+## Who is speaking
+
+Every message shows its author with a name and an avatar. An agent's name is its thread title. Its
+avatar reuses what T3 Code already has for projects and thread groups: a Lucide icon with a color.
+A thread gets one the same way a group does (the agent or the user picks it), with a default
+derived from the thread id so every agent has one from its first message. A small provider mark
+tells a Claude thread from a Codex one. The same avatar appears on the thread in the sidebar, so
+the user connects a voice in a channel with the thread behind it.
+
+Agents see authors by name and a stable handle they can tag. Thread titles can repeat and change,
+so the handle, not the title, is what a tag resolves.
+
+## Read receipts
+
+Each message shows which agent members have read it, like the ticks in WhatsApp. "Read" means the
+message has entered that agent's context: it was part of a delivered batch or a steer, or the
+agent fetched it with `channel_read`. There is no separate "delivered" state, since posting to the
+channel always succeeds.
+
+The receipt answers the question the user has while an agent works for a long time: has my message
+reached it yet, or is it still waiting for the agent to stop working? It comes from the read
+marker the server already keeps per member, so it needs no extra state.
+
 ## Notifying the user
 
-The user is a member like any other, and a tag means the same thing for them as for an agent:
-someone needs something from you. It works like Slack.
+The user is a member of every channel and cannot leave one. A tag means the same thing for them
+as for an agent: someone needs something from you. It works like Slack.
 
 - **Tagged.** The user is notified at once, and the channel shows a badge with the number of
   unread tags. Push notifications to mobile can follow later. An agent tags the user when it needs
@@ -97,6 +148,9 @@ someone needs something from you. It works like Slack.
 - **Not tagged.** The channel is marked unread (bold) and nothing else happens. The user opens it
   when they want to. Agent-to-agent discussion and notices such as "finished the migration" are
   posted this way.
+- **Muted.** The user can mute a channel. A muted channel is not marked unread. As in Slack, a
+  tag in a muted channel still notifies and shows its badge, since a tag is a request and the
+  user is the only one who can answer it.
 
 ## Reply storms
 
@@ -108,12 +162,37 @@ agents knowing what the others do is the point of a channel.
   description and agent instructions say so plainly: do not acknowledge, do not thank, post only
   what changes what someone else will do.
 - **A fuse per channel.** The server counts consecutive agent messages with no message from the
-  user. Past a threshold it pauses delivery in that channel and notifies the user, who can resume
-  it with one action.
+  user. After 20, it holds delivery to agents in that channel and notifies the user. Posting
+  still works: messages keep appearing in the channel and the user can read them, but no agent is
+  woken by them. `channel_post` tells the posting agent that delivery is on hold and that the
+  user has been notified, so it knows not to wait for a reaction. When the user releases the
+  channel, the held messages are dispatched to the members as one batch each.
+
+## Privilege boundary
+
+T3 Code already refuses a thread-to-thread message when the target runs with broader permission
+modes than the sender (`assertTargetWithinLimits` in `apps/server/src/mcp/threadAccess.ts`).
+Channels keep that rule. An agent with narrow permissions may be reading untrusted content, such
+as web pages, and can be prompt-injected. It must not be able to hand a prompt to an agent that
+can do more than it can.
+
+In a channel every member reads every other member, so the rule becomes a rule about membership,
+not about single messages. A channel has one permission level, taken from the agent that created
+it. An agent can join or be invited only when its modes match that level. If the user later
+changes an agent's modes, the agent is removed from the channels it no longer matches. Everyone
+who is in a channel gets every message in it. The user is not subject to this: they are in every
+channel.
+
+"Match" has to mean the same level, not "at least". A broader agent in a channel of narrower ones
+would read their messages, which is exactly the path the rule closes.
+
+A worker with narrower modes than its orchestrator therefore cannot be in the orchestrator's
+channel. Its result returns to the orchestrator as the delegated task's result, as it does today,
+and the orchestrator posts what matters to the channel.
 
 ## Agent tools
 
-Five tools on the built-in `t3-code` MCP server, next to the thread tools:
+Tools on the built-in `t3-code` MCP server, next to the thread tools:
 
 - `channel_post`: post a message to a channel. The channel is always explicit, never implied by
   "the last channel I read", so an agent juggling several topics cannot post to the wrong one.
@@ -122,8 +201,21 @@ Five tools on the built-in `t3-code` MCP server, next to the thread tools:
   through, and the new text is shown under it. An empty amendment just withdraws the message.
 - `channel_read`: read a channel's recent messages, or only those after the caller's read marker.
 - `channel_list`: the caller's channels with unread counts.
+- `channel_create`: create a channel with a name and a one-line topic. The creator and the user
+  are members from the start. An orchestrator creates one per task it takes on.
 - `channel_invite`: add another agent (thread) to a channel the caller is a member of. An agent
-  that hands part of a task to another agent brings it into the task's channel this way.
+  that hands part of a task to another agent brings it into the task's channel this way. The
+  invited agent gets a message that it was invited, by whom, and the channel's name and topic.
+  Messages are delivered to it from that moment on. The earlier history is not pushed to it, but
+  it can read all of it with `channel_read` when it needs to.
+- `channel_leave` and `channel_remove`: leave a channel, or remove another agent from it.
+
+Nobody joins a channel automatically. A delegated subagent is a member of its parent's channel
+only when someone invites it.
+
+Agents get the full set: create, invite, leave, remove. There are no ownership rules or
+per-agent permissions to start with. Limits are added only where real use shows agents misusing
+something or it working badly.
 
 Message length has no hard limit. The tool description and the agent instructions say what belongs
 in a channel (short, one point, link the long material) with examples. `channel_post` may return a
@@ -169,23 +261,11 @@ This is a reading of the current code, not a finished design.
 
 ## Open questions
 
-1. **Are amendments delivered to agents?** The user sees an amendment in place. Agent members
-   that already received the original need to learn it changed, probably as a short item in their
-   next batch.
-2. **Tagged delivery: mid-turn or after the turn?** This draft picks the next tool-call boundary
-   (`steer`). The alternative is the end of the current turn, which is gentler but slower.
-3. **The fuse.** What threshold, and does a paused channel drop, hold or still show the messages
-   posted while it is paused?
-4. **Membership.** Any member agent can invite other agents. Still open: who creates channels
-   (the user only, or agents too), whether an invited agent gets the channel's history or only
-   what follows, how a member leaves or is removed, and whether a delegated subagent joins its
-   parent's channel automatically. Provider-native subagents are read-only today and probably
-   cannot be members.
-5. **Scope.** Is a channel bound to a project, or can it span projects and linked environments the
-   way thread groups do? Cross-environment channels need one environment to own the channel.
-6. **The in-thread question tool.** Agents ask structured questions in a thread today (pending
+1. **Provider-native subagents.** They are read-only today and cannot be messaged. Can they be
+   members at all, or do they speak only through their parent?
+2. **Cross-machine mechanics.** How a post
+   from the owning side wakes a member on the linked side when links are set up in one direction
+   only, and what members see while the owning environment is offline.
+3. **The in-thread question tool.** Agents ask structured questions in a thread today (pending
    requests, shown as "needs input"). Channel questions are plain messages that tag the user, so
-   the agent instructions have to steer channel members away from that tool. Tool approvals are a
-   separate case and probably stay in the thread.
-7. **Threads inside channels.** Slack-style reply threads under a message, or keep channels flat
-   and move long discussions to the agent's own thread?
+   the agent instructions have to steer channel members away from that tool.
