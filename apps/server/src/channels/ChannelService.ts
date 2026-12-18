@@ -19,6 +19,7 @@ import {
   type ChannelStreamEvent,
   type ChannelsStreamEvent,
   type ChannelSyncEnvelope,
+  type ChannelSyncFiles,
   type ChannelSyncMirrored,
   ChannelSyncOp,
   type ChannelSyncOwned,
@@ -34,7 +35,9 @@ import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
+import * as Base64 from "effect/encoding/Base64";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -55,8 +58,13 @@ import * as DocumentText from "../provider/DocumentText.ts";
 import {
   type AttachmentStorage,
   claimChannelAttachments,
+  completeChannelAttachment,
   copyChannelAttachmentsForThread,
+  discardPartialChannelAttachment,
+  isChannelAttachmentId,
+  readChannelAttachmentChunk,
   removeChannelAttachments,
+  writeChannelAttachmentChunk,
 } from "./channelAttachments.ts";
 import { channelMentionTags, normalizeChannelMentions } from "./channelMentions.ts";
 
@@ -72,6 +80,20 @@ const INVITE_CONTEXT_CHARS = 20_000;
 const SYNC_MESSAGES = 200;
 const SYNC_BYTES = 512 * 1024;
 const SYNC_OPS = 100;
+/**
+ * Attachment bytes one envelope carries (before base64): a large file takes several exchanges, a
+ * backlog several more, and an exchange stays a few MiB that any proxy or tunnel passes quickly.
+ */
+const SYNC_FILE_BYTES = 2 * 1024 * 1024;
+/** Files asked for in one envelope; the answer fills `SYNC_FILE_BYTES` from the first. */
+const SYNC_FILE_WANTS = 16;
+/** A received file whose size or hash is wrong is asked for again this many times in all. */
+const SYNC_FILE_ATTEMPTS = 3;
+/**
+ * How long delivery to a thread here holds a message whose files are on their way, from when the
+ * message arrived; after that it goes out saying they are not available.
+ */
+export const FILES_WAIT_MS = 30_000;
 
 // Channel tables live in their own file: a fork-only migration in the main database's list
 // would make that database unopenable by upstream builds. `user_version` counts these steps.
@@ -187,6 +209,22 @@ const SCHEMA_STEPS: ReadonlyArray<ReadonlyArray<string>> = [
     `ALTER TABLE channel_messages ADD COLUMN attachments_json TEXT`,
     `ALTER TABLE channel_messages ADD COLUMN attachments_on TEXT`,
   ],
+  // Files coming from the linked environment that holds them; whether a peer exchanges files.
+  [
+    `ALTER TABLE channel_peers ADD COLUMN takes_files INTEGER NOT NULL DEFAULT 0`,
+    `CREATE TABLE channel_file_transfers (
+      attachment_id TEXT PRIMARY KEY,
+      channel_id TEXT NOT NULL,
+      message_id TEXT NOT NULL,
+      received_bytes INTEGER NOT NULL DEFAULT 0,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      state TEXT NOT NULL DEFAULT 'receiving',
+      since TEXT NOT NULL
+    )`,
+    `CREATE INDEX channel_file_transfers_by_message ON channel_file_transfers (message_id)`,
+    `CREATE INDEX channel_messages_by_files_holder ON channel_messages (attachments_on)
+      WHERE attachments_on IS NOT NULL`,
+  ],
 ];
 
 type Actor = ChannelParticipant;
@@ -210,6 +248,16 @@ export interface ChannelSyncRefusal {
   readonly channelId: ChannelId;
   readonly reason: string;
 }
+
+/** What an envelope from a peer leaves for this side's next envelope to it. */
+export interface ChannelSyncCarry {
+  readonly refused: ReadonlyArray<ChannelSyncRefusal>;
+  /** Files the peer asked for; undefined when it does not exchange files (an older build). */
+  readonly wants: ChannelSyncFiles["wants"] | undefined;
+}
+
+/** A link holder's first envelope: it offers files until the answer shows the peer takes none. */
+export const initialSyncCarry: ChannelSyncCarry = { refused: [], wants: [] };
 
 export class ChannelService extends Context.Service<
   ChannelService,
@@ -371,10 +419,13 @@ export class ChannelService extends Context.Service<
     ) => Effect.Effect<MemberReadPage, ChannelError>;
     /** The two halves of a sync exchange with a linked environment; see `ChannelSync.ts`. */
     readonly sync: {
-      /** What `peer` lacks: owned channels it mirrors, and this mirror's queued changes. */
+      /**
+       * What `peer` lacks: owned channels it mirrors, this mirror's queued changes, the files it
+       * asked for and the files this side wants from it.
+       */
       readonly prepare: (
         peer: ChannelPeer,
-        refused: ReadonlyArray<ChannelSyncRefusal>,
+        carry: ChannelSyncCarry,
       ) => Effect.Effect<
         { readonly envelope: ChannelSyncEnvelope; readonly content: boolean },
         ChannelError
@@ -384,7 +435,7 @@ export class ChannelService extends Context.Service<
         peer: ChannelPeer,
         envelope: ChannelSyncEnvelope,
       ) => Effect.Effect<
-        { readonly refused: ReadonlyArray<ChannelSyncRefusal>; readonly content: boolean },
+        { readonly carry: ChannelSyncCarry; readonly content: boolean },
         ChannelError
       >;
       /** Subscribes now; the inner effect completes at the next change to channels here. */
@@ -427,6 +478,11 @@ export interface PendingChannelDelivery {
   readonly reactionsDeliveredId: number;
   /** Reactions by others on the member's own messages after that cursor, oldest first. */
   readonly reactions: ReadonlyArray<PendingReaction>;
+  /**
+   * Messages among `messages` whose files are on their way here, with the time (epoch ms) until
+   * which delivery waits for them.
+   */
+  readonly awaitingFiles: ReadonlyMap<string, number>;
 }
 
 export interface PendingReaction {
@@ -460,7 +516,9 @@ type ChannelChange =
     }
   | { readonly _tag: "event"; readonly channelId: ChannelId; readonly event: ChannelEvent }
   // Only wakes sync: a mirror queued something for its owner.
-  | { readonly _tag: "sync" };
+  | { readonly _tag: "sync" }
+  // A message's files arrived from the environment that holds them: delivery may go on.
+  | { readonly _tag: "files"; readonly channelId: ChannelId };
 
 interface ShellRow {
   readonly channelId: string;
@@ -589,6 +647,9 @@ const encodeAttachments = Schema.encodeEffect(AttachmentsJson);
 const OpJson = Schema.fromJsonString(ChannelSyncOp);
 const decodeOp = Schema.decodeUnknownEffect(OpJson);
 const encodeOp = Schema.encodeEffect(OpJson);
+
+const carriesFiles = (files: ChannelSyncFiles) =>
+  files.wants.length > 0 || files.chunks.length > 0 || files.missing.length > 0;
 
 const fail = (message: string, extra?: { channelId?: ChannelId; cause?: unknown }) =>
   new ChannelError({ message, ...extra });
@@ -1516,15 +1577,17 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (
     ] satisfies ReadonlyArray<ChannelChange>;
   });
 
-  /** Forgets a mirrored channel here. */
-  /** The files this environment holds for the channel: its messages' and its queued posts'. */
+  /**
+   * The files this environment may hold for the channel: its messages' (taken here, received, or
+   * partly received) and its queued posts'.
+   */
   const localAttachments = Effect.fnUntraced(function* (
     sql: SqlClient.SqlClient,
     channelId: ChannelId,
   ) {
     const rows = yield* sql<{ readonly attachmentsJson: string }>`
       SELECT attachments_json AS "attachmentsJson" FROM channel_messages
-      WHERE channel_id = ${channelId} AND attachments_json IS NOT NULL AND attachments_on IS NULL
+      WHERE channel_id = ${channelId} AND attachments_json IS NOT NULL
     `;
     const held = yield* Effect.forEach(rows, (row) => decodeAttachments(row.attachmentsJson));
     const queued = (yield* readPendingOps(sql, channelId)).flatMap((op) =>
@@ -1556,6 +1619,7 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (
     yield* sql`DELETE FROM channel_messages WHERE channel_id = ${channelId}`;
     yield* sql`DELETE FROM channel_reactions WHERE channel_id = ${channelId}`;
     yield* sql`DELETE FROM channel_outbox WHERE channel_id = ${channelId}`;
+    yield* sql`DELETE FROM channel_file_transfers WHERE channel_id = ${channelId}`;
     return [
       { _tag: "deleted", channelId, ownerEnvironmentId: owner, attachments },
     ] satisfies ReadonlyArray<ChannelChange>;
@@ -2280,11 +2344,12 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (
     changes,
   ).pipe(
     Stream.filterMap((change) =>
-      change._tag === "event" &&
-      (change.event.type === "message.posted" ||
-        change.event.type === "reactions.changed" ||
-        change.event.type === "member.changed" ||
-        (change.event.type === "hold.changed" && !change.event.deliveryHeld))
+      change._tag === "files" ||
+      (change._tag === "event" &&
+        (change.event.type === "message.posted" ||
+          change.event.type === "reactions.changed" ||
+          change.event.type === "member.changed" ||
+          (change.event.type === "hold.changed" && !change.event.deliveryHeld)))
         ? Result.succeed(change.channelId)
         : Result.fail(change),
     ),
@@ -2302,10 +2367,42 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (
     return rows.map(memberRef);
   });
 
+  /**
+   * Of `messages`, those whose files are still coming from a peer that sends files, with the end
+   * of their wait. A mirror gets every file from its owner, which relays those posted elsewhere.
+   */
+  const filesAwaited = Effect.fnUntraced(function* (
+    sql: SqlClient.SqlClient,
+    owner: EnvironmentId,
+    messages: ReadonlyArray<ChannelMessage>,
+    nowMs: number,
+  ) {
+    const awaiting = new Map<string, number>();
+    for (const message of messages) {
+      const holder = message.attachmentsElsewhere;
+      if (holder === undefined || message.amendment?.text === "") continue;
+      const source = owner === localEnvironmentId ? holder : owner;
+      const [transfer] = yield* sql<{
+        readonly since: string | null;
+        readonly failed: number;
+        readonly takesFiles: number | null;
+      }>`
+        SELECT MIN(t.since) AS "since", MAX(t.state = 'failed') AS "failed",
+          (SELECT takes_files FROM channel_peers WHERE environment_id = ${source}) AS "takesFiles"
+        FROM channel_file_transfers t WHERE t.message_id = ${message.id}
+      `.pipe(NodeSqliteClient.readOnly);
+      if (transfer?.since == null || transfer.failed === 1 || transfer.takesFiles !== 1) continue;
+      const until = Date.parse(transfer.since) + FILES_WAIT_MS;
+      if (until > nowMs) awaiting.set(message.id, until);
+    }
+    return awaiting;
+  });
+
   const pendingDelivery: ChannelService["Service"]["pendingDelivery"] = Effect.fn(
     "ChannelService.pendingDelivery",
   )(function* (member) {
     const sql = yield* database;
+    const nowMs = yield* Clock.currentTimeMillis;
     const pending = yield* Effect.gen(function* () {
       const rows = yield* sql<{
         readonly channelId: string;
@@ -2341,6 +2438,12 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (
                   ORDER BY seq LIMIT ${PENDING_MESSAGES}
                 `.pipe(NodeSqliteClient.readOnly);
           const messages = yield* Effect.forEach(messageRows, toMessage);
+          const awaitingFiles = yield* filesAwaited(
+            sql,
+            EnvironmentId.make(row.ownerEnvironmentId),
+            messages,
+            nowMs,
+          );
           const earlierRows =
             row.invitedByJson === null || row.lastReadSeq === 0
               ? []
@@ -2393,6 +2496,7 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (
             formerMembers,
             reactionsDeliveredId: row.reactionsDeliveredId,
             reactions,
+            awaitingFiles,
             channel: {
               ownerEnvironmentId: EnvironmentId.make(row.ownerEnvironmentId),
               channelId: ChannelId.make(row.channelId),
@@ -2823,9 +2927,303 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (
     } satisfies ChannelSyncOwned;
   });
 
+  /** Whether a channel here is shared with `peer`, by the rules that decide what syncs to it. */
+  const sharedWith = Effect.fnUntraced(function* (
+    sql: SqlClient.SqlClient,
+    channelId: string,
+    peer: ChannelPeer,
+  ) {
+    const [row] = yield* sql<{
+      readonly ownerEnvironmentId: string;
+      readonly permissionLevel: string;
+      readonly shared: number;
+    }>`
+      SELECT owner_environment_id AS "ownerEnvironmentId", permission_level AS "permissionLevel",
+        (EXISTS (SELECT 1 FROM channel_members m
+            WHERE m.channel_id = c.channel_id AND m.environment_id = ${peer.environmentId})
+          OR EXISTS (SELECT 1 FROM channel_peer_cursors p
+            WHERE p.channel_id = c.channel_id AND p.environment_id = ${peer.environmentId}
+              AND p.keep = 1)) AS "shared"
+      FROM channels c WHERE c.channel_id = ${channelId}
+    `.pipe(NodeSqliteClient.readOnly);
+    if (row === undefined || !levelWithin(row.permissionLevel, peer.access)) return false;
+    return (
+      row.ownerEnvironmentId === peer.environmentId ||
+      (row.ownerEnvironmentId === localEnvironmentId && row.shared === 1)
+    );
+  });
+
+  /**
+   * The files this side lacks and `peer` holds, newest messages first: a mirror's from its owner,
+   * an owner's from the mirror its member posted them on. Each continues where it stopped.
+   */
+  const wantedFiles = Effect.fnUntraced(function* (sql: SqlClient.SqlClient, peer: ChannelPeer) {
+    const [takes] = yield* sql<{ readonly takesFiles: number }>`
+      SELECT takes_files AS "takesFiles" FROM channel_peers
+      WHERE environment_id = ${peer.environmentId}
+    `;
+    if (takes?.takesFiles !== 1) return [];
+    const rows = yield* sql<{
+      readonly channelId: string;
+      readonly messageId: string;
+      readonly attachmentsJson: string;
+    }>`
+      SELECT m.channel_id AS "channelId", m.message_id AS "messageId",
+        m.attachments_json AS "attachmentsJson"
+      FROM channel_messages m JOIN channels c ON c.channel_id = m.channel_id
+      WHERE m.attachments_on = ${peer.environmentId} AND m.attachments_json IS NOT NULL
+        AND (c.owner_environment_id = ${peer.environmentId}
+          OR c.owner_environment_id = ${localEnvironmentId})
+        AND (m.amended_at IS NULL OR m.amended_text <> '')
+        AND NOT EXISTS (SELECT 1 FROM channel_file_transfers t
+          WHERE t.message_id = m.message_id AND t.state = 'failed')
+      ORDER BY m.created_at DESC, m.seq DESC LIMIT ${SYNC_FILE_WANTS}
+    `;
+    const wants: Array<ChannelSyncFiles["wants"][number]> = [];
+    for (const row of rows) {
+      const transfers = new Map(
+        (yield* sql<{
+          readonly attachmentId: string;
+          readonly receivedBytes: number;
+          readonly state: string;
+        }>`
+          SELECT attachment_id AS "attachmentId", received_bytes AS "receivedBytes", state
+          FROM channel_file_transfers WHERE message_id = ${row.messageId}
+        `).map((transfer) => [transfer.attachmentId, transfer]),
+      );
+      for (const attachment of yield* decodeAttachments(row.attachmentsJson)) {
+        const transfer = transfers.get(attachment.id);
+        if (transfer?.state === "done" || wants.length >= SYNC_FILE_WANTS) continue;
+        wants.push({
+          channelId: ChannelId.make(row.channelId),
+          messageId: ChannelMessageId.make(row.messageId),
+          attachmentId: attachment.id,
+          offset: transfer?.receivedBytes ?? 0,
+        });
+      }
+    }
+    return wants;
+  });
+
+  /**
+   * Pieces of the files `peer` asked for, at most `SYNC_FILE_BYTES` in all; the rest is asked for
+   * again. A file this side does not hold, or does not share with the peer, is answered missing.
+   */
+  const serveFiles = Effect.fnUntraced(function* (
+    peer: ChannelPeer,
+    wants: ChannelSyncFiles["wants"],
+  ) {
+    const sql = yield* database;
+    const chunks: Array<ChannelSyncFiles["chunks"][number]> = [];
+    const missing: Array<ChannelSyncFiles["missing"][number]> = [];
+    let budget = SYNC_FILE_BYTES;
+    for (const { offset, ...file } of wants.slice(0, SYNC_FILE_WANTS)) {
+      if (budget <= 0) break;
+      const allowed =
+        isChannelAttachmentId(file.channelId, file.attachmentId) &&
+        (yield* sharedWith(sql, file.channelId, peer).pipe(
+          storageError("Could not read the channel.", file.channelId),
+        ));
+      const chunk = allowed
+        ? yield* withStorage(readChannelAttachmentChunk(file.attachmentId, offset, budget)).pipe(
+            Effect.catch((cause) =>
+              Effect.logWarning("A channel file could not be read for a linked environment", {
+                attachmentId: file.attachmentId,
+                cause,
+              }).pipe(Effect.as(undefined)),
+            ),
+          )
+        : undefined;
+      if (chunk === undefined) {
+        missing.push(file);
+        continue;
+      }
+      budget -= chunk.data.byteLength;
+      chunks.push({
+        ...file,
+        offset,
+        size: chunk.size,
+        data: Base64.encode(chunk.data),
+        ...(chunk.sha256 === undefined ? {} : { sha256: chunk.sha256 }),
+      });
+    }
+    return { chunks, missing };
+  });
+
+  /**
+   * Once every file of a message arrived, it shows and delivers here like a local one; an owner
+   * sends it again so its mirrors fetch the files from it.
+   */
+  const filesArrivedInTx = Effect.fnUntraced(function* (
+    sql: SqlClient.SqlClient,
+    channelId: ChannelId,
+    messageId: ChannelMessageId,
+  ) {
+    const [row] = yield* sql<{ readonly attachmentsJson: string }>`
+      SELECT attachments_json AS "attachmentsJson" FROM channel_messages
+      WHERE channel_id = ${channelId} AND message_id = ${messageId}
+        AND attachments_json IS NOT NULL AND attachments_on IS NOT NULL
+    `;
+    if (row === undefined) return [];
+    const done = new Set(
+      (yield* sql<{ readonly attachmentId: string }>`
+        SELECT attachment_id AS "attachmentId" FROM channel_file_transfers
+        WHERE message_id = ${messageId} AND state = 'done'
+      `).map((transfer) => transfer.attachmentId),
+    );
+    const attachments = yield* decodeAttachments(row.attachmentsJson);
+    if (!attachments.every((attachment) => done.has(attachment.id))) return [];
+    const revision = yield* touch(sql, channelId);
+    yield* sql`
+      UPDATE channel_messages SET attachments_on = NULL,
+        revision = CASE WHEN ${revision} > 0 THEN ${revision} ELSE revision END
+      WHERE channel_id = ${channelId} AND message_id = ${messageId}
+    `;
+    const message = yield* readMessage(sql, channelId, messageId);
+    return [
+      { _tag: "event", channelId, event: { type: "message.amended", message } },
+      { _tag: "files", channelId },
+    ] satisfies ReadonlyArray<ChannelChange>;
+  });
+
+  /**
+   * One piece of a file this side asked `peer` for. A piece that does not continue the file is
+   * ignored (a replay); one that ends it makes the file visible only when its size and hash match.
+   */
+  const acceptChunk = Effect.fnUntraced(function* (
+    peer: ChannelPeer,
+    chunk: ChannelSyncFiles["chunks"][number],
+  ) {
+    const sql = yield* database;
+    const { channelId, messageId, attachmentId } = chunk;
+    const expected = yield* Effect.gen(function* () {
+      const [row] = yield* sql<{
+        readonly attachmentsJson: string | null;
+        readonly attachmentsOn: string | null;
+        readonly ownerEnvironmentId: string;
+      }>`
+        SELECT m.attachments_json AS "attachmentsJson", m.attachments_on AS "attachmentsOn",
+          c.owner_environment_id AS "ownerEnvironmentId"
+        FROM channel_messages m JOIN channels c ON c.channel_id = m.channel_id
+        WHERE m.channel_id = ${channelId} AND m.message_id = ${messageId}
+      `;
+      if (
+        row === undefined ||
+        row.attachmentsJson === null ||
+        row.attachmentsOn !== peer.environmentId ||
+        (row.ownerEnvironmentId !== peer.environmentId &&
+          row.ownerEnvironmentId !== localEnvironmentId)
+      ) {
+        return undefined;
+      }
+      const attachment = (yield* decodeAttachments(row.attachmentsJson)).find(
+        (candidate) => candidate.id === attachmentId,
+      );
+      if (attachment === undefined) return undefined;
+      const [transfer] = yield* sql<{
+        readonly receivedBytes: number;
+        readonly attempts: number;
+        readonly state: string;
+      }>`
+        SELECT received_bytes AS "receivedBytes", attempts, state FROM channel_file_transfers
+        WHERE attachment_id = ${attachmentId}
+      `;
+      return {
+        attachment,
+        received: transfer?.receivedBytes ?? 0,
+        attempts: transfer?.attempts ?? 0,
+        state: transfer?.state ?? "receiving",
+      };
+    }).pipe(storageError("Could not read a file transfer.", channelId));
+    if (
+      expected === undefined ||
+      expected.state !== "receiving" ||
+      chunk.offset !== expected.received
+    ) {
+      return;
+    }
+    const { attachment } = expected;
+    const bytes = Result.getOrUndefined(Base64.decode(chunk.data));
+    const end = chunk.offset + (bytes?.byteLength ?? 0);
+    let outcome: "done" | "corrupt" | number = "corrupt";
+    if (bytes !== undefined && chunk.size === attachment.sizeBytes && end <= chunk.size) {
+      const held = yield* withStorage(
+        writeChannelAttachmentChunk(attachment, chunk.offset, bytes),
+      ).pipe(Effect.orElseSucceed(() => undefined));
+      if (held !== undefined && held !== end) outcome = 0;
+      else if (held !== undefined && end < chunk.size) outcome = end;
+      else if (held !== undefined && chunk.sha256 !== undefined) {
+        const kept = yield* withStorage(
+          completeChannelAttachment(attachment, chunk.size, chunk.sha256),
+        ).pipe(Effect.orElseSucceed(() => false));
+        if (kept) outcome = "done";
+      }
+    }
+    if (outcome === "corrupt") {
+      yield* Effect.logWarning("A channel file from a linked environment was discarded", {
+        attachmentId,
+        environmentId: peer.environmentId,
+        attempt: expected.attempts + 1,
+      });
+      yield* withStorage(discardPartialChannelAttachment(attachment)).pipe(Effect.ignore);
+    }
+    const attempts = expected.attempts + (outcome === "corrupt" ? 1 : 0);
+    const state =
+      outcome === "done" ? "done" : attempts >= SYNC_FILE_ATTEMPTS ? "failed" : "receiving";
+    const received = outcome === "done" ? chunk.size : outcome === "corrupt" ? 0 : outcome;
+    yield* commit("Could not record a received file.", channelId, (sql) =>
+      Effect.gen(function* () {
+        const since = yield* now;
+        yield* sql`
+          INSERT INTO channel_file_transfers (attachment_id, channel_id, message_id,
+            received_bytes, attempts, state, since)
+          VALUES (${attachmentId}, ${channelId}, ${messageId}, ${received}, ${attempts},
+            ${state}, ${since})
+          ON CONFLICT (attachment_id) DO UPDATE SET received_bytes = excluded.received_bytes,
+            attempts = excluded.attempts, state = excluded.state
+        `;
+        return {
+          result: undefined,
+          changes: state === "done" ? yield* filesArrivedInTx(sql, channelId, messageId) : [],
+        };
+      }),
+    );
+  });
+
+  /** Files `peer` cannot give: this side stops asking, and delivery stops waiting for them. */
+  const recordMissingFiles = Effect.fnUntraced(function* (
+    peer: ChannelPeer,
+    missing: ChannelSyncFiles["missing"],
+  ) {
+    if (missing.length === 0) return;
+    yield* commit("Could not record a missing file.", undefined, (sql) =>
+      Effect.gen(function* () {
+        const since = yield* now;
+        for (const file of missing) {
+          yield* sql`
+            INSERT INTO channel_file_transfers (attachment_id, channel_id, message_id, state, since)
+            SELECT ${file.attachmentId}, ${file.channelId}, ${file.messageId}, 'failed', ${since}
+            WHERE EXISTS (SELECT 1 FROM channel_messages
+              WHERE channel_id = ${file.channelId} AND message_id = ${file.messageId}
+                AND attachments_on = ${peer.environmentId})
+            ON CONFLICT (attachment_id) DO UPDATE SET state = 'failed'
+          `;
+          yield* Effect.logInfo("A linked environment does not have a channel file", {
+            attachmentId: file.attachmentId,
+            environmentId: peer.environmentId,
+          });
+        }
+        return { result: undefined, changes: [] };
+      }),
+    );
+  });
+
   const prepare: ChannelService["Service"]["sync"]["prepare"] = Effect.fn(
     "ChannelService.syncPrepare",
-  )(function* (peer, refused) {
+  )(function* (peer, carry) {
+    const { refused } = carry;
+    // Files are read before the transaction, which they would hold open for as long.
+    const served = carry.wants === undefined ? undefined : yield* serveFiles(peer, carry.wants);
     return yield* commit("Could not prepare the channel sync.", undefined, (sql) =>
       Effect.gen(function* () {
         const changes: Array<ChannelChange> = [];
@@ -2911,14 +3309,25 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (
             refused: refusal.reason,
           });
         }
+        const files: ChannelSyncFiles | undefined =
+          served === undefined ? undefined : { wants: yield* wantedFiles(sql, peer), ...served };
         const content =
           owned.length > 0 ||
           mirrored.some(
             (entry) =>
               entry.ops.length > 0 || entry.readMarkers.length > 0 || entry.refused !== undefined,
-          );
+          ) ||
+          (files !== undefined && carriesFiles(files));
         return {
-          result: { envelope: { from: localEnvironmentId, owned, mirrored }, content },
+          result: {
+            envelope: {
+              from: localEnvironmentId,
+              owned,
+              mirrored,
+              ...(files === undefined ? {} : { files }),
+            },
+            content,
+          },
           changes,
         };
       }),
@@ -2973,6 +3382,23 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (
       moved = true;
     }
     return moved;
+  });
+
+  /** Files of a message that just arrived without them: this side will ask for them. */
+  const expectFilesInTx = Effect.fnUntraced(function* (
+    sql: SqlClient.SqlClient,
+    channelId: ChannelId,
+    messageId: ChannelMessageId,
+    attachments: ReadonlyArray<ChatAttachment>,
+  ) {
+    const since = yield* now;
+    for (const attachment of attachments) {
+      yield* sql`
+        INSERT INTO channel_file_transfers (attachment_id, channel_id, message_id, since)
+        VALUES (${attachment.id}, ${channelId}, ${messageId}, ${since})
+        ON CONFLICT DO NOTHING
+      `;
+    }
   });
 
   /** As mirror: applies the owner's delta for one channel. */
@@ -3206,8 +3632,13 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (
           ${elsewhere ?? null})
         ON CONFLICT (channel_id, seq) DO UPDATE SET tags_json = excluded.tags_json,
           tags_user = excluded.tags_user, amended_text = excluded.amended_text,
-          amended_at = excluded.amended_at
+          amended_at = excluded.amended_at,
+          attachments_on = CASE WHEN channel_messages.attachments_on IS NULL THEN NULL
+            ELSE excluded.attachments_on END
       `;
+      if (held === undefined && elsewhere !== undefined) {
+        yield* expectFilesInTx(sql, channelId, message.id, synced.attachments ?? []);
+      }
       // Reactions: the owner's, with this mirror's own unconfirmed ones on top.
       const reactionsMoved =
         syncedReactions !== undefined &&
@@ -3336,6 +3767,7 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (
           op.createdAt,
           { attachments: op.attachments ?? [], on: peer.environmentId },
         );
+        yield* expectFilesInTx(sql, channelId, op.messageId, op.attachments ?? []);
         changes.push(...posted.changes);
         return;
       }
@@ -3537,14 +3969,16 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (
       );
     }
     const seenAt = yield* now;
-    return yield* commit("Could not apply the channel sync.", undefined, (sql) =>
+    const applied = yield* commit("Could not apply the channel sync.", undefined, (sql) =>
       Effect.gen(function* () {
         yield* sql`
-          INSERT INTO channel_peers (environment_id, direction, session_id, access, seen_at)
+          INSERT INTO channel_peers (environment_id, direction, session_id, access, seen_at,
+            takes_files)
           VALUES (${peer.environmentId}, ${peer.direction}, ${peer.sessionId ?? null},
-            ${peer.access}, ${seenAt})
+            ${peer.access}, ${seenAt}, ${envelope.files === undefined ? 0 : 1})
           ON CONFLICT (environment_id) DO UPDATE SET direction = excluded.direction,
-            session_id = excluded.session_id, access = excluded.access, seen_at = excluded.seen_at
+            session_id = excluded.session_id, access = excluded.access, seen_at = excluded.seen_at,
+            takes_files = excluded.takes_files
         `;
         const changes: Array<ChannelChange> = [];
         const refused: Array<ChannelSyncRefusal> = [];
@@ -3576,6 +4010,16 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (
         return { result: { refused, content }, changes };
       }),
     );
+    // After the messages, so a piece of a file posted in this same envelope finds its message.
+    const files = envelope.files;
+    if (files !== undefined) {
+      yield* recordMissingFiles(peer, files.missing);
+      for (const chunk of files.chunks) yield* acceptChunk(peer, chunk);
+    }
+    return {
+      carry: { refused: applied.refused, wants: files?.wants },
+      content: applied.content || (files !== undefined && carriesFiles(files)),
+    };
   });
 
   const nextChange: ChannelService["Service"]["sync"]["nextChange"] = PubSub.subscribe(

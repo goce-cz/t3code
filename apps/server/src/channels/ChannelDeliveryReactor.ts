@@ -21,7 +21,9 @@ import {
   turnItemUpdateCanEndBackgroundWork,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FiberSet from "effect/FiberSet";
 import * as Schedule from "effect/Schedule";
@@ -105,7 +107,7 @@ const nameOf = (
 const attachmentsOf = (message: ChannelMessage): ReadonlyArray<ChatAttachment> =>
   message.amendment?.text === "" ? [] : (message.attachments ?? []);
 
-/** The files that travel with a delivery: those this environment holds. */
+/** The files that travel with a delivery: those this environment holds (or received). */
 const deliveredAttachments = (message: ChannelMessage) =>
   message.attachmentsElsewhere === undefined ? attachmentsOf(message) : [];
 
@@ -232,13 +234,24 @@ export function channelDeliveryText(
 function planChannelDelivery(
   member: ChannelMemberRef,
   pending: ReadonlyArray<Channels.PendingChannelDelivery>,
-  state: { readonly holding: boolean; readonly working: boolean; readonly settled: boolean },
-): { readonly channels: ReadonlyArray<DeliveredChannel>; readonly truncated: boolean } {
+  state: {
+    readonly holding: boolean;
+    readonly working: boolean;
+    readonly settled: boolean;
+    readonly nowMs: number;
+  },
+): {
+  readonly channels: ReadonlyArray<DeliveredChannel>;
+  readonly truncated: boolean;
+  /** A message waits for its files until then (epoch ms); check again at the latest then. */
+  readonly waitUntil?: number | undefined;
+} {
   const { settled } = state;
   const channels: Array<DeliveredChannel> = [];
   let used = 0;
   const attached: Array<ChatAttachment> = [];
   let truncated = false;
+  let waitUntil: number | undefined;
   for (const entry of pending) {
     if (truncated) break;
     if (entry.deliveryHeld) continue;
@@ -265,7 +278,15 @@ function planChannelDelivery(
     if (candidates.length === 0 && !invite && reactions.length === 0) continue;
     const messages: Array<ChannelMessage> = [];
     let throughSeq = entry.lastReadSeq;
+    let waiting = false;
     for (const message of candidates) {
+      // Files on their way hold the message, and what follows it, for a short while.
+      const filesDue = entry.awaitingFiles.get(message.id);
+      if (filesDue !== undefined && filesDue > state.nowMs && !isMember(message.author, member)) {
+        waitUntil = Math.min(waitUntil ?? filesDue, filesDue);
+        waiting = true;
+        break;
+      }
       if (!isMember(message.author, member)) {
         const size = (message.amendment?.text ?? message.text).length + 200;
         const files = deliveredAttachments(message);
@@ -287,7 +308,9 @@ function planChannelDelivery(
       }
       throughSeq = message.seq;
     }
-    if (!truncated && entry.more && lastTag === entry.messages.length - 1) truncated = true;
+    if (!truncated && !waiting && entry.more && lastTag === entry.messages.length - 1) {
+      truncated = true;
+    }
     channels.push({
       pending: entry,
       messages,
@@ -297,7 +320,7 @@ function planChannelDelivery(
       ...(reactions.length === 0 ? {} : { reactionsThrough: reactions.at(-1)?.reactionId }),
     });
   }
-  return { channels, truncated };
+  return { channels, truncated, waitUntil };
 }
 
 const fnv1a = (text: string, seed: number) => {
@@ -363,11 +386,14 @@ export const make = Effect.gen(function* () {
     }
     if (shell.archivedAt !== null) return false;
     const current = memberships.filter((entry) => entry.permissionLevel === shell.runtimeMode);
+    const nowMs = yield* Clock.currentTimeMillis;
     const plan = planChannelDelivery(member, current, {
       holding: memberHoldsUntagged(shell),
       working: memberThreadIsWorking(shell),
       settled: shell.settledOverride === "settled",
+      nowMs,
     });
+    if (plan.waitUntil !== undefined) yield* recheckAt(member, plan.waitUntil - nowMs);
     if (plan.channels.length === 0) return false;
     const silent = plan.channels.every(
       (entry) => entry.messages.length === 0 && !entry.invite && entry.reactions.length === 0,
@@ -443,6 +469,22 @@ export const make = Effect.gen(function* () {
   });
 
   const checks = yield* FiberSet.make<void>();
+  // Rechecks after a wait for files; apart from `checks`, so draining does not wait for them.
+  const timers = yield* FiberSet.make<void>();
+  const timed = new Set<string>();
+  const recheckAt = (member: ChannelMemberRef, delayMs: number) =>
+    Effect.suspend(() => {
+      const key = keyOf(member);
+      if (timed.has(key)) return Effect.void;
+      timed.add(key);
+      return Effect.sleep(Duration.millis(Math.max(delayMs, 0))).pipe(
+        Effect.andThen(Effect.sync(() => timed.delete(key))),
+        Effect.andThen(Effect.suspend(() => recheck(member))),
+        Effect.onInterrupt(() => Effect.sync(() => timed.delete(key))),
+        FiberSet.run(timers),
+        Effect.asVoid,
+      );
+    });
   const slots = yield* Semaphore.make(4);
   // One check per member at a time; triggers during a check coalesce into one more pass.
   const states = new Map<string, "queued" | "running" | "rerun">();

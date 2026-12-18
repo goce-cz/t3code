@@ -15,7 +15,10 @@ import { GuestMessageAttachments } from "../chat/GuestMessageAttachments";
 export const channelImagePreviewKey = (environmentId: EnvironmentId, channelId: string) =>
   `channel:${environmentId}:${channelId}`;
 
-/** A message's files: drawn when this environment holds them, named when another one does. */
+/**
+ * A message's files: drawn when this environment holds them, named while they are only on another
+ * one (on their way here, or on a build that does not send files).
+ */
 export function ChannelMessageAttachments(props: {
   readonly environmentId: EnvironmentId;
   readonly channelId: string;
@@ -101,7 +104,7 @@ function AttachmentsElsewhere(props: {
           </span>
         </span>
       ))}
-      <span>{gt`Attached on ${{ machine }}. Open the channel there to see it; agents here do not receive it.`}</span>
+      <span>{gt`Attached on ${{ machine }} and not copied to this machine yet. Agents here are told the file exists.`}</span>
     </div>
   );
 }

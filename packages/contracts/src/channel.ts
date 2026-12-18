@@ -12,7 +12,11 @@ import {
   ThreadId,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
-import { ChatAttachment, PROVIDER_SEND_TURN_MAX_ATTACHMENTS } from "./chatAttachment.ts";
+import {
+  ChatAttachment,
+  ChatAttachmentId,
+  PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
+} from "./chatAttachment.ts";
 import { RuntimeMode } from "./providerPolicy.ts";
 
 // Ids stay environment-qualified so members and owners on linked environments need no rewrite.
@@ -133,8 +137,8 @@ export const ChannelMessage = Schema.Struct({
   /** Files posted with the message, stored like a thread's attachments; absent when none. */
   attachments: Schema.optionalKey(ChannelAttachments),
   /**
-   * The linked environment that holds the attachments' bytes, when the environment serving this
-   * message does not: they are shown and delivered only there.
+   * The linked environment that holds the attachments' bytes, while the environment serving this
+   * message does not (yet): they are shown and delivered only once they arrived.
    */
   attachmentsElsewhere: Schema.optionalKey(EnvironmentId),
 });
@@ -345,7 +349,7 @@ const ChannelSyncMessage = Schema.Struct({
     ),
   ),
   attachments: Schema.optionalKey(ChannelAttachments),
-  /** The environment that holds the attachments' bytes; the files themselves do not travel. */
+  /** The environment that holds the attachments' bytes; the receiver pulls them from the sender. */
   attachmentsOn: Schema.optionalKey(EnvironmentId),
 });
 
@@ -412,7 +416,7 @@ const channelSyncOpMembers = [
     author: ChannelParticipant,
     text: ChannelMessageText,
     createdAt: IsoDateTime,
-    /** Stored on the sending mirror, which keeps the bytes. */
+    /** Stored on the sending mirror; the owner pulls the bytes from it. */
     attachments: Schema.optionalKey(ChannelAttachments),
   }),
   op("amend", {
@@ -460,11 +464,44 @@ export const ChannelSyncMirrored = Schema.Struct({
 });
 export type ChannelSyncMirrored = typeof ChannelSyncMirrored.Type;
 
+const ChannelSyncFileRef = {
+  channelId: ChannelId,
+  messageId: ChannelMessageId,
+  attachmentId: ChatAttachmentId,
+};
+
+/**
+ * Attachment bytes, pulled: each side asks for the files the other holds and it lacks, and the
+ * other answers in its next envelope. A sender that omits `files` (an older build) neither asks
+ * nor answers, and is sent none.
+ */
+export const ChannelSyncFiles = Schema.Struct({
+  /** Files the sender lacks and the receiver holds, each to be continued from `offset`. */
+  wants: Schema.Array(Schema.Struct({ ...ChannelSyncFileRef, offset: NonNegativeInt })),
+  /** Pieces of files the receiver asked for. */
+  chunks: Schema.Array(
+    Schema.Struct({
+      ...ChannelSyncFileRef,
+      offset: NonNegativeInt,
+      /** The whole file's size. */
+      size: NonNegativeInt,
+      /** Base64. */
+      data: Schema.String,
+      /** The whole file's SHA-256, hex, on the piece that ends it. */
+      sha256: Schema.optionalKey(Schema.String),
+    }),
+  ),
+  /** Files the receiver asked for that the sender cannot give; they are not asked for again. */
+  missing: Schema.Array(Schema.Struct(ChannelSyncFileRef)),
+});
+export type ChannelSyncFiles = typeof ChannelSyncFiles.Type;
+
 export const ChannelSyncEnvelope = Schema.Struct({
   /** The sending environment. */
   from: EnvironmentId,
   owned: Schema.Array(ChannelSyncOwned),
   mirrored: Schema.Array(ChannelSyncMirrored),
+  files: Schema.optionalKey(ChannelSyncFiles),
 });
 export type ChannelSyncEnvelope = typeof ChannelSyncEnvelope.Type;
 

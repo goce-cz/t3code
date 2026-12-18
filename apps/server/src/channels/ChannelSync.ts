@@ -39,10 +39,12 @@ export const exchange = Effect.fn("ChannelSync.exchange")(function* (
   return yield* Effect.scoped(
     Effect.gen(function* () {
       const changed = yield* channels.sync.nextChange;
-      const answer = yield* channels.sync.prepare(peer, received.refused);
+      const answer = yield* channels.sync.prepare(peer, received.carry);
       if (received.content || answer.content) return answer.envelope;
       yield* changed.pipe(Effect.timeoutOption(yield* SyncWait));
-      return (yield* channels.sync.prepare(peer, [])).envelope;
+      // Nothing was asked for (asking is content), but a caller that takes files still does.
+      const wants = received.carry.wants === undefined ? undefined : [];
+      return (yield* channels.sync.prepare(peer, { refused: [], wants })).envelope;
     }),
   );
 });
@@ -60,10 +62,7 @@ export const followLinks = Effect.gen(function* () {
   const following = new Set<EnvironmentId>();
 
   /** One exchange; false once the link is gone. */
-  const round = (
-    environmentId: EnvironmentId,
-    carried: { refused: ReadonlyArray<Channels.ChannelSyncRefusal> },
-  ) =>
+  const round = (environmentId: EnvironmentId, carried: { carry: Channels.ChannelSyncCarry }) =>
     Effect.scoped(
       Effect.gen(function* () {
         const link = yield* links.get(environmentId);
@@ -78,7 +77,7 @@ export const followLinks = Effect.gen(function* () {
           access: link.value.access,
         };
         const changed = yield* channels.sync.nextChange;
-        const { envelope, content } = yield* channels.sync.prepare(peer, carried.refused);
+        const { envelope, content } = yield* channels.sync.prepare(peer, carried.carry);
         const call = client.call({
           environmentId,
           tool: "t3_channel_sync",
@@ -94,13 +93,13 @@ export const followLinks = Effect.gen(function* () {
               changed.pipe(Effect.as(Option.none())),
             );
         if (Option.isNone(answer)) return true;
-        carried.refused = (yield* channels.sync.receive(peer, answer.value)).refused;
+        carried.carry = (yield* channels.sync.receive(peer, answer.value)).carry;
         return true;
       }),
     );
 
   const follow = Effect.fn("ChannelSync.follow")(function* (environmentId: EnvironmentId) {
-    const carried = { refused: [] as ReadonlyArray<Channels.ChannelSyncRefusal> };
+    const carried = { carry: Channels.initialSyncCarry };
     let supported = false;
     let failures = 0;
     const once = Effect.gen(function* () {
@@ -125,6 +124,8 @@ export const followLinks = Effect.gen(function* () {
           Effect.andThen(
             Effect.suspend(() => {
               supported = false;
+              // The peer may come back as another build: offer files again.
+              carried.carry = { refused: carried.carry.refused, wants: [] };
               failures += 1;
               return Effect.sleep(
                 Duration.min(Duration.times(Duration.seconds(2), 2 ** (failures - 1)), MAX_BACKOFF),

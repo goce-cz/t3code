@@ -7,6 +7,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
   type AuthMcpClientAccess,
+  type ChannelError,
   type ChannelRef,
   type ChannelSyncEnvelope,
   ChatAttachmentId,
@@ -22,6 +23,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 
 import { createPendingAttachmentId } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
@@ -134,24 +136,43 @@ const makeEnvironment = (name: string) =>
             ),
           ),
         );
+    const { attachmentsDir } = Context.get(context, ServerConfig.ServerConfig);
     /** An image uploaded to this environment, not yet sent anywhere. */
-    const upload = (fileName: string) => {
-      const { attachmentsDir } = Context.get(context, ServerConfig.ServerConfig);
+    const upload = (fileName: string, bytes: Uint8Array = new Uint8Array([1, 2])) => {
       const id = createPendingAttachmentId();
       NodeFS.mkdirSync(attachmentsDir, { recursive: true });
-      NodeFS.writeFileSync(NodePath.join(attachmentsDir, `${id}.png`), new Uint8Array([1, 2]));
+      NodeFS.writeFileSync(NodePath.join(attachmentsDir, `${id}.png`), bytes);
       return {
         type: "image" as const,
         id: ChatAttachmentId.make(id),
         name: fileName,
         mimeType: "image/png",
-        sizeBytes: 2,
+        sizeBytes: bytes.byteLength,
       };
     };
+    /** The bytes this environment holds for an attachment id, if any. */
+    const stored = (attachmentId: string) => {
+      const path = NodePath.join(attachmentsDir, `${attachmentId}.png`);
+      return NodeFS.existsSync(path) ? new Uint8Array(NodeFS.readFileSync(path)) : undefined;
+    };
+    /** Each message's file names, and where its files are held when not here. */
+    const files = (channel: ChannelRef) =>
+      channels
+        .history(channel, Number.MAX_SAFE_INTEGER)
+        .pipe(
+          Effect.map((page) =>
+            page.messages.map((message) => [
+              message.attachments?.map((attachment) => attachment.name),
+              message.attachmentsElsewhere,
+            ]),
+          ),
+        );
     return {
       environmentId,
       context,
       upload,
+      stored,
+      files,
       channels,
       threads,
       sends,
@@ -165,11 +186,21 @@ const makeEnvironment = (name: string) =>
 
 type Environment = Effect.Success<ReturnType<typeof makeEnvironment>>;
 
+/** What a build before file sync (v0.1.17-channels.2) sends and reads: no `files`. */
+const withoutFiles = ({ files: _files, ...envelope }: ChannelSyncEnvelope): ChannelSyncEnvelope =>
+  envelope;
+
 /**
  * A link `holder` holds on `server`, as the follower drives it: the holder prepares, the server
  * answers through the `t3_channel_sync` handler's exchange, the holder applies the answer.
+ * `older` runs one side as the previous build, which neither sends nor reads files.
  */
-const linkBetween = (holder: Environment, server: Environment, access: AuthMcpClientAccess) => {
+const linkBetween = (
+  holder: Environment,
+  server: Environment,
+  access: AuthMcpClientAccess,
+  older?: "holder" | "server",
+) => {
   const towardServer: Channels.ChannelPeer = {
     environmentId: server.environmentId,
     direction: "outgoing",
@@ -181,29 +212,59 @@ const linkBetween = (holder: Environment, server: Environment, access: AuthMcpCl
     sessionId: `session-of-${holder.environmentId}`,
     access,
   };
-  let refused: ReadonlyArray<Channels.ChannelSyncRefusal> = [];
+  let carry = Channels.initialSyncCarry;
+  /** Every envelope that went either way, as it travelled. */
+  const sent: Array<ChannelSyncEnvelope> = [];
   const answer = (envelope: ChannelSyncEnvelope) =>
-    ChannelSync.exchange(towardHolder, envelope).pipe(
+    ChannelSync.exchange(towardHolder, older === "server" ? withoutFiles(envelope) : envelope).pipe(
+      Effect.map((answered) => (older === "holder" ? withoutFiles(answered) : answered)),
       Effect.provide(server.context),
       Effect.provideService(ChannelSync.SyncWait, Duration.zero),
     );
-  const round = Effect.gen(function* () {
-    const sent = yield* holder.channels.sync.prepare(towardServer, refused);
-    const received = yield* holder.channels.sync.receive(
+  const prepare = Effect.suspend(() =>
+    holder.channels.sync.prepare(
       towardServer,
-      yield* answer(sent.envelope),
-    );
-    refused = received.refused;
-    return sent.content || received.content;
-  });
+      older === "holder" ? { refused: carry.refused, wants: undefined } : carry,
+    ),
+  ).pipe(
+    Effect.map((prepared) => ({
+      ...prepared,
+      envelope: older === "holder" ? withoutFiles(prepared.envelope) : prepared.envelope,
+    })),
+  );
+  const receive = (envelope: ChannelSyncEnvelope) =>
+    holder.channels.sync
+      .receive(towardServer, older === "server" ? withoutFiles(envelope) : envelope)
+      .pipe(Effect.tap((received) => Effect.sync(() => (carry = received.carry))));
+  /** One exchange; `tamper` changes the answer on its way back. */
+  const exchangeOnce = (tamper: (envelope: ChannelSyncEnvelope) => ChannelSyncEnvelope) =>
+    Effect.gen(function* () {
+      const request = yield* prepare;
+      sent.push(request.envelope);
+      const answered = tamper(yield* answer(request.envelope));
+      sent.push(answered);
+      const received = yield* receive(answered);
+      return request.content || received.content;
+    });
+  const round = exchangeOnce((envelope) => envelope);
   /** Exchanges until neither side has anything left; a loop would fail the bound. */
   const settle = Effect.gen(function* () {
-    for (let rounds = 0; rounds < 10; rounds++) {
+    for (let rounds = 0; rounds < 20; rounds++) {
       if (!(yield* round)) return rounds;
     }
     return assert.fail("The environments never settled.");
   });
-  return { towardServer, towardHolder, answer, round, settle };
+  return {
+    towardServer,
+    towardHolder,
+    answer,
+    prepare,
+    receive,
+    round,
+    exchangeOnce,
+    settle,
+    sent,
+  };
 };
 
 const topologies = [
@@ -340,12 +401,11 @@ const topologies = [
       assert.deepStrictEqual(yield* mirror.texts(channel), []);
 
       // An exchange whose answer is lost on the way back, then the same step replayed.
-      const holder = topology.ownerHolds ? owner : mirror;
-      const sent = yield* holder.channels.sync.prepare(link.towardServer, []);
+      const sent = yield* link.prepare;
       yield* link.answer(sent.envelope);
       const answer = yield* link.answer(sent.envelope);
-      yield* holder.channels.sync.receive(link.towardServer, answer);
-      yield* holder.channels.sync.receive(link.towardServer, answer);
+      yield* link.receive(answer);
+      yield* link.receive(answer);
       yield* link.settle;
 
       const both = [yield* owner.texts(channel), yield* mirror.texts(channel)];
@@ -507,81 +567,236 @@ const topologies = [
       }),
   );
 
+  /** A channel on the owner with `lead` there and `worker` on the mirror, both delivered to. */
+  const filesChannel = (
+    owner: Environment,
+    mirror: Environment,
+    link: { settle: Effect.Effect<number, ChannelError> },
+  ) =>
+    Effect.gen(function* () {
+      const lead = owner.thread("lead", { runtimeMode: "full-access", working: false });
+      const worker = mirror.thread("worker", { runtimeMode: "full-access", working: false });
+      const created = yield* owner.channels.create(lead, {
+        ownerEnvironmentId: owner.environmentId,
+        name: "files",
+        description: "",
+      });
+      const channel = { ownerEnvironmentId: owner.environmentId, channelId: created.channelId };
+      yield* owner.channels.inviteMember(lead, {
+        channel,
+        member: { environmentId: mirror.environmentId, threadId: worker.threadId },
+      });
+      yield* link.settle;
+      yield* mirror.deliver;
+      yield* owner.deliver;
+      mirror.sends.length = 0;
+      owner.sends.length = 0;
+      return { lead, worker, channel };
+    });
+
   it.effect.each(topologies)(
-    "files stay on the environment that took them, and the other names them when $name",
+    "files posted on either side reach the other, are delivered there and sent once when $name",
     (topology) =>
       Effect.gen(function* () {
         const { owner, mirror, link } = yield* setUp(topology);
-        const lead = owner.thread("lead", { runtimeMode: "full-access", working: false });
-        const worker = mirror.thread("worker", { runtimeMode: "full-access", working: false });
-        const created = yield* owner.channels.create(lead, {
-          ownerEnvironmentId: owner.environmentId,
-          name: "files",
-          description: "",
-        });
-        const channel = { ownerEnvironmentId: owner.environmentId, channelId: created.channelId };
-        yield* owner.channels.inviteMember(lead, {
+        const { worker, channel } = yield* filesChannel(owner, mirror, link);
+        const plan = owner.upload("plan.png", new Uint8Array([3, 1, 4, 1, 5]));
+        const result = mirror.upload("result.png", new Uint8Array([2, 7, 1, 8]));
+        const plans = yield* owner.channels.post(user, {
           channel,
-          member: { environmentId: mirror.environmentId, threadId: ThreadId.make("worker") },
+          text: "The plan",
+          attachments: [plan],
+        });
+        const results = yield* mirror.channels.post(worker, {
+          channel: { ownerEnvironmentId: mirror.environmentId, channelId: channel.channelId },
+          text: "The result",
+          attachments: [result],
         });
         yield* link.settle;
+
+        const held = [
+          [["plan.png"], undefined],
+          [["result.png"], undefined],
+        ];
+        assert.deepStrictEqual(yield* owner.files(channel), held);
+        assert.deepStrictEqual(yield* mirror.files(channel), held);
+        const [planId, resultId] = [
+          plans.message.attachments?.[0]?.id ?? "",
+          results.message.attachments?.[0]?.id ?? "",
+        ];
+        assert.deepStrictEqual(mirror.stored(planId), new Uint8Array([3, 1, 4, 1, 5]));
+        assert.deepStrictEqual(owner.stored(resultId), new Uint8Array([2, 7, 1, 8]));
+
+        // Each thread receives the other side's file as if it had been posted where it runs.
         yield* mirror.deliver;
         yield* owner.deliver;
-        mirror.sends.length = 0;
-        owner.sends.length = 0;
+        const [toWorker] = mirror.sentTo("worker");
+        assert.deepStrictEqual(
+          toWorker?.attachments.map((attachment) => attachment.name),
+          ["plan.png"],
+        );
+        assert.include(
+          toWorker?.text ?? "",
+          'the user: The plan\n  Attached (with this message): "plan.png".',
+        );
+        assert.deepStrictEqual(
+          owner.sentTo("lead")[0]?.attachments.map((attachment) => attachment.name),
+          ["plan.png", "result.png"],
+        );
 
-        yield* owner.channels.post(user, {
+        // Bytes went once each way, and later exchanges (read markers here) carry none.
+        yield* link.settle;
+        const carried = link.sent.flatMap((envelope) => envelope.files?.chunks ?? []);
+        assert.deepStrictEqual(
+          carried.map((chunk) => chunk.attachmentId).toSorted(),
+          [planId, resultId].toSorted(),
+        );
+        assert.isFalse(yield* link.round);
+      }),
+  );
+
+  it.effect.each(topologies)(
+    "a file larger than one exchange follows its message in pieces and survives a lost exchange when $name",
+    (topology) =>
+      Effect.gen(function* () {
+        const { owner, mirror, link } = yield* setUp(topology);
+        const { channel } = yield* filesChannel(owner, mirror, link);
+        // 5 MiB: three exchanges' worth.
+        const bytes = new Uint8Array(5 * 1024 * 1024).map((_, index) => (index * 31) % 251);
+        const posted = yield* owner.channels.post(user, {
+          channel,
+          text: "The recording",
+          attachments: [owner.upload("recording.png", bytes)],
+        });
+        const attachmentId = posted.message.attachments?.[0]?.id ?? "";
+
+        // The message comes first, marked as held by the owner; the bytes follow.
+        while ((yield* mirror.texts(channel)).length === 0) yield* link.round;
+        assert.deepStrictEqual(yield* mirror.files(channel), [
+          [["recording.png"], owner.environmentId],
+        ]);
+        yield* owner.channels.post(user, { channel, text: "Meanwhile, text goes ahead." });
+
+        // One exchange carrying bytes is lost on the way back and replayed; then a last piece
+        // arrives with a wrong hash, is discarded and asked for again.
+        yield* link.round;
+        const request = yield* link.prepare;
+        const lost = yield* link.answer(request.envelope);
+        if (topology.ownerHolds) {
+          // The mirror asked in its answer; this request carries the bytes and is lost before.
+          assert.isAbove(request.envelope.files?.chunks.length ?? 0, 0);
+        } else {
+          assert.isAbove(lost.files?.chunks.length ?? 0, 0);
+          yield* link.receive(lost);
+          yield* link.receive(lost);
+        }
+        assert.include(yield* mirror.texts(channel), "2:Meanwhile, text goes ahead.");
+        assert.strictEqual(mirror.stored(attachmentId), undefined);
+        let corrupted = false;
+        const corrupt = (envelope: ChannelSyncEnvelope): ChannelSyncEnvelope =>
+          envelope.files === undefined || corrupted
+            ? envelope
+            : {
+                ...envelope,
+                files: {
+                  ...envelope.files,
+                  chunks: envelope.files.chunks.map((chunk) => {
+                    if (chunk.sha256 === undefined) return chunk;
+                    corrupted = true;
+                    return { ...chunk, sha256: "0".repeat(64) };
+                  }),
+                },
+              };
+        for (let rounds = 0; rounds < 20 && mirror.stored(attachmentId) === undefined; rounds++) {
+          // The last piece travels in the holder's request or in the answer, by topology.
+          yield* link.exchangeOnce(topology.ownerHolds ? (envelope) => envelope : corrupt);
+        }
+        if (!topology.ownerHolds) assert.isTrue(corrupted);
+        yield* link.settle;
+        // Pieces of at most 2 MiB each (base64 on the wire).
+        const pieces = link.sent
+          .flatMap((envelope) => envelope.files?.chunks ?? [])
+          .filter((chunk) => chunk.attachmentId === attachmentId);
+        assert.isAtLeast(pieces.length, 3);
+        assert.isTrue(pieces.every((chunk) => chunk.data.length <= (2 * 1024 * 1024 * 4) / 3 + 4));
+        assert.deepStrictEqual(mirror.stored(attachmentId), bytes);
+        assert.deepStrictEqual(yield* mirror.files(channel), [
+          [["recording.png"], undefined],
+          [undefined, undefined],
+        ]);
+      }),
+  );
+
+  it.effect.each(topologies)(
+    "deleting the channel removes the copies it received when $name",
+    (topology) =>
+      Effect.gen(function* () {
+        const { owner, mirror, link } = yield* setUp(topology);
+        const { channel } = yield* filesChannel(owner, mirror, link);
+        const posted = yield* owner.channels.post(user, {
           channel,
           text: "The plan",
           attachments: [owner.upload("plan.png")],
         });
-        yield* mirror.channels.post(worker, {
-          channel: { ownerEnvironmentId: mirror.environmentId, channelId: created.channelId },
-          text: "The result",
-          attachments: [mirror.upload("result.png")],
-        });
+        const attachmentId = posted.message.attachments?.[0]?.id ?? "";
         yield* link.settle;
-        const files = (environment: Environment) =>
-          environment.channels
-            .history(channel, Number.MAX_SAFE_INTEGER)
-            .pipe(
-              Effect.map((page) =>
-                page.messages.map((message) => [
-                  message.attachments?.map((attachment) => attachment.name),
-                  message.attachmentsElsewhere,
-                ]),
-              ),
-            );
-        assert.deepStrictEqual(yield* files(owner), [
-          [["plan.png"], undefined],
-          [["result.png"], mirror.environmentId],
-        ]);
-        assert.deepStrictEqual(yield* files(mirror), [
-          [["plan.png"], owner.environmentId],
-          [["result.png"], undefined],
-        ]);
+        assert.isDefined(mirror.stored(attachmentId));
 
-        // Each thread receives the files its environment holds and is told of the others.
-        yield* mirror.deliver;
-        yield* owner.deliver;
-        const [toWorker] = mirror.sentTo("worker");
-        assert.deepStrictEqual(toWorker?.attachments, []);
-        assert.include(
-          toWorker?.text ?? "",
-          'the user: The plan\n  Attached on another environment, not available here: "plan.png".',
-        );
-        const [toLead] = owner.sentTo("lead");
+        yield* owner.channels.delete(channel);
+        yield* link.settle;
         assert.deepStrictEqual(
-          toLead?.attachments.map((attachment) => attachment.name),
-          ["plan.png"],
-        );
-        assert.include(
-          toLead?.text ?? "",
-          'The result\n  Attached on another environment, not available here: "result.png".',
+          [owner.stored(attachmentId), mirror.stored(attachmentId)],
+          [undefined, undefined],
         );
       }),
   );
 
+  for (const older of ["holder", "server"] as const) {
+    it.effect.each(topologies)(
+      `a peer on the previous build (the link's ${older}) keeps its files and names them when $name`,
+      (topology) =>
+        Effect.gen(function* () {
+          const owner = yield* makeEnvironment("environment-owner");
+          const mirror = yield* makeEnvironment("environment-member");
+          const link = topology.ownerHolds
+            ? linkBetween(owner, mirror, "full-access", older)
+            : linkBetween(mirror, owner, "full-access", older);
+          yield* link.settle;
+          const { worker, channel } = yield* filesChannel(owner, mirror, link);
+          yield* owner.channels.post(user, {
+            channel,
+            text: "The plan",
+            attachments: [owner.upload("plan.png")],
+          });
+          yield* mirror.channels.post(worker, {
+            channel,
+            text: "The result",
+            attachments: [mirror.upload("result.png")],
+          });
+          yield* link.settle;
+
+          assert.deepStrictEqual(yield* owner.files(channel), [
+            [["plan.png"], undefined],
+            [["result.png"], mirror.environmentId],
+          ]);
+          assert.deepStrictEqual(yield* mirror.files(channel), [
+            [["plan.png"], owner.environmentId],
+            [["result.png"], undefined],
+          ]);
+          // Nothing waits for files that will not come: delivery names them at once.
+          yield* mirror.deliver;
+          const [toWorker] = mirror.sentTo("worker");
+          assert.deepStrictEqual(toWorker?.attachments, []);
+          assert.include(
+            toWorker?.text ?? "",
+            'the user: The plan\n  Attached on another environment, not available here: "plan.png".',
+          );
+          // The newer side stops offering files once it sees the older one answer without them.
+          const newer = link.sent.slice(-4);
+          assert.isTrue(newer.every((envelope) => envelope.files === undefined));
+        }),
+    );
+  }
   it.effect.each(topologies)("<@here> is resolved where the thread runs when $name", (topology) =>
     Effect.gen(function* () {
       const { owner, mirror, link } = yield* setUp(topology);
@@ -681,6 +896,117 @@ it.effect("a link fenced below full access shares only threads it started", () =
     assert.deepStrictEqual(
       members.map((member) => member.threadId),
       ["lead", "linked-thread"],
+    );
+  }),
+);
+
+it.effect("a file posted on one mirror reaches another mirror through the owner", () =>
+  Effect.gen(function* () {
+    const owner = yield* makeEnvironment("environment-owner");
+    const poster = yield* makeEnvironment("environment-poster");
+    const reader = yield* makeEnvironment("environment-reader");
+    // One link of each direction.
+    const toPoster = linkBetween(poster, owner, "full-access");
+    const toReader = linkBetween(owner, reader, "full-access");
+    const settle = Effect.gen(function* () {
+      for (let rounds = 0; rounds < 20; rounds++) {
+        const moved = [yield* toPoster.round, yield* toReader.round];
+        if (!moved.some(Boolean)) return;
+      }
+      assert.fail("The environments never settled.");
+    });
+    yield* settle;
+    const lead = owner.thread("lead", { runtimeMode: "full-access", working: false });
+    const author = poster.thread("author", { runtimeMode: "full-access", working: false });
+    reader.thread("reviewer", { runtimeMode: "full-access", working: false });
+    const created = yield* owner.channels.create(lead, {
+      ownerEnvironmentId: owner.environmentId,
+      name: "relay",
+      description: "",
+    });
+    const channel = { ownerEnvironmentId: owner.environmentId, channelId: created.channelId };
+    for (const member of [author, reader.agent("reviewer")]) {
+      yield* owner.channels.inviteMember(lead, { channel, member });
+    }
+    yield* settle;
+
+    const posted = yield* poster.channels.post(author, {
+      channel,
+      text: "The diagram",
+      attachments: [poster.upload("diagram.png", new Uint8Array([9, 9, 9]))],
+    });
+    yield* settle;
+    const attachmentId = posted.message.attachments?.[0]?.id ?? "";
+    assert.deepStrictEqual(
+      [owner.stored(attachmentId), reader.stored(attachmentId)],
+      [new Uint8Array([9, 9, 9]), new Uint8Array([9, 9, 9])],
+    );
+    assert.deepStrictEqual(yield* reader.files(channel), [[["diagram.png"], undefined]]);
+    yield* reader.deliver;
+    assert.deepStrictEqual(
+      reader
+        .sentTo("reviewer")
+        .at(-1)
+        ?.attachments.map((attachment) => attachment.name),
+      ["diagram.png"],
+    );
+  }),
+);
+
+it.effect("delivery waits briefly for files on their way, then goes without them", () =>
+  Effect.gen(function* () {
+    const owner = yield* makeEnvironment("environment-owner");
+    const mirror = yield* makeEnvironment("environment-member");
+    // The member's side holds the link: an answer brings the message, the next round its file.
+    const link = linkBetween(mirror, owner, "full-access");
+    yield* link.settle;
+    const lead = owner.thread("lead", { runtimeMode: "full-access", working: false });
+    const worker = mirror.thread("worker", { runtimeMode: "full-access", working: false });
+    const created = yield* owner.channels.create(lead, {
+      ownerEnvironmentId: owner.environmentId,
+      name: "late",
+      description: "",
+    });
+    const channel = { ownerEnvironmentId: owner.environmentId, channelId: created.channelId };
+    yield* owner.channels.inviteMember(lead, { channel, member: worker });
+    yield* link.settle;
+    yield* mirror.deliver;
+    mirror.sends.length = 0;
+
+    yield* owner.channels.post(lead, {
+      channel,
+      text: "<@worker> look at this",
+      attachments: [owner.upload("screen.png")],
+    });
+    yield* link.round;
+    assert.deepStrictEqual(yield* mirror.files(channel), [[["screen.png"], owner.environmentId]]);
+    // Tagged, but its file is on its way: nothing yet.
+    yield* mirror.deliver;
+    assert.strictEqual(mirror.sentTo("worker").length, 0);
+    yield* link.round;
+    yield* mirror.deliver;
+    const [delivered] = mirror.sentTo("worker");
+    assert.deepStrictEqual(
+      delivered?.attachments.map((attachment) => attachment.name),
+      ["screen.png"],
+    );
+
+    // A file that does not come in time: the message goes out naming it.
+    mirror.sends.length = 0;
+    yield* owner.channels.post(lead, {
+      channel,
+      text: "<@worker> and this",
+      attachments: [owner.upload("late.png")],
+    });
+    const request = yield* link.prepare;
+    yield* link.receive(yield* link.answer(request.envelope));
+    yield* mirror.deliver;
+    assert.strictEqual(mirror.sentTo("worker").length, 0);
+    yield* TestClock.adjust(Duration.millis(Channels.FILES_WAIT_MS + 1));
+    yield* mirror.deliver;
+    assert.include(
+      mirror.sentTo("worker")[0]?.text ?? "",
+      'Attached on another environment, not available here: "late.png".',
     );
   }),
 );
