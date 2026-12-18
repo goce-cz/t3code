@@ -1,9 +1,15 @@
+// oxlint-disable effecttsgo/node-builtin-import -- seeds an upload synchronously
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
   type AuthMcpClientAccess,
   type ChannelRef,
   type ChannelSyncEnvelope,
+  ChatAttachmentId,
   EnvironmentId,
   type OrchestrationV2LinkOrigin,
   type OrchestrationV2ThreadShell,
@@ -17,9 +23,12 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 
+import { createPendingAttachmentId } from "../attachmentStore.ts";
+import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import * as DocumentText from "../provider/DocumentText.ts";
 import * as Reactor from "./ChannelDeliveryReactor.ts";
 import * as ChannelSync from "./ChannelSync.ts";
 import * as Channels from "./ChannelService.ts";
@@ -89,6 +98,12 @@ const makeEnvironment = (name: string) =>
             } as unknown as Orchestrator.OrchestratorV2["Service"]),
           ),
         ),
+        Layer.provideMerge(
+          Layer.mergeAll(
+            ServerConfig.layerTest(process.cwd(), { prefix: `t3-${name}-` }),
+            DocumentText.layer,
+          ).pipe(Layer.provideMerge(NodeServices.layer)),
+        ),
       ),
     );
     const channels = Context.get(context, Channels.ChannelService);
@@ -119,9 +134,24 @@ const makeEnvironment = (name: string) =>
             ),
           ),
         );
+    /** An image uploaded to this environment, not yet sent anywhere. */
+    const upload = (fileName: string) => {
+      const { attachmentsDir } = Context.get(context, ServerConfig.ServerConfig);
+      const id = createPendingAttachmentId();
+      NodeFS.mkdirSync(attachmentsDir, { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(attachmentsDir, `${id}.png`), new Uint8Array([1, 2]));
+      return {
+        type: "image" as const,
+        id: ChatAttachmentId.make(id),
+        name: fileName,
+        mimeType: "image/png",
+        sizeBytes: 2,
+      };
+    };
     return {
       environmentId,
       context,
+      upload,
       channels,
       threads,
       sends,
@@ -474,6 +504,81 @@ const topologies = [
         yield* owner.deliver;
         yield* mirror.deliver;
         assert.deepStrictEqual([owner.sends.length, mirror.sends.length], [1, 1]);
+      }),
+  );
+
+  it.effect.each(topologies)(
+    "files stay on the environment that took them, and the other names them when $name",
+    (topology) =>
+      Effect.gen(function* () {
+        const { owner, mirror, link } = yield* setUp(topology);
+        const lead = owner.thread("lead", { runtimeMode: "full-access", working: false });
+        const worker = mirror.thread("worker", { runtimeMode: "full-access", working: false });
+        const created = yield* owner.channels.create(lead, {
+          ownerEnvironmentId: owner.environmentId,
+          name: "files",
+          description: "",
+        });
+        const channel = { ownerEnvironmentId: owner.environmentId, channelId: created.channelId };
+        yield* owner.channels.inviteMember(lead, {
+          channel,
+          member: { environmentId: mirror.environmentId, threadId: ThreadId.make("worker") },
+        });
+        yield* link.settle;
+        yield* mirror.deliver;
+        yield* owner.deliver;
+        mirror.sends.length = 0;
+        owner.sends.length = 0;
+
+        yield* owner.channels.post(user, {
+          channel,
+          text: "The plan",
+          attachments: [owner.upload("plan.png")],
+        });
+        yield* mirror.channels.post(worker, {
+          channel: { ownerEnvironmentId: mirror.environmentId, channelId: created.channelId },
+          text: "The result",
+          attachments: [mirror.upload("result.png")],
+        });
+        yield* link.settle;
+        const files = (environment: Environment) =>
+          environment.channels
+            .history(channel, Number.MAX_SAFE_INTEGER)
+            .pipe(
+              Effect.map((page) =>
+                page.messages.map((message) => [
+                  message.attachments?.map((attachment) => attachment.name),
+                  message.attachmentsElsewhere,
+                ]),
+              ),
+            );
+        assert.deepStrictEqual(yield* files(owner), [
+          [["plan.png"], undefined],
+          [["result.png"], mirror.environmentId],
+        ]);
+        assert.deepStrictEqual(yield* files(mirror), [
+          [["plan.png"], owner.environmentId],
+          [["result.png"], undefined],
+        ]);
+
+        // Each thread receives the files its environment holds and is told of the others.
+        yield* mirror.deliver;
+        yield* owner.deliver;
+        const [toWorker] = mirror.sentTo("worker");
+        assert.deepStrictEqual(toWorker?.attachments, []);
+        assert.include(
+          toWorker?.text ?? "",
+          'the user: The plan\n  Attached on another environment, not available here: "plan.png".',
+        );
+        const [toLead] = owner.sentTo("lead");
+        assert.deepStrictEqual(
+          toLead?.attachments.map((attachment) => attachment.name),
+          ["plan.png"],
+        );
+        assert.include(
+          toLead?.text ?? "",
+          'The result\n  Attached on another environment, not available here: "result.png".',
+        );
       }),
   );
 

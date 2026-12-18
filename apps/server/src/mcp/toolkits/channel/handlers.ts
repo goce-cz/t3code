@@ -92,6 +92,14 @@ const toolMessage = (reader: ChannelMemberRef) => (message: ChannelMessage) => (
           message.reactions.map((reaction) => [reaction.kind, reaction.by.map(handleOf)]),
         ),
       }),
+  ...(message.attachments === undefined || message.amendment?.text === ""
+    ? {}
+    : {
+        attachments: message.attachments.map((attachment) => attachment.name),
+        ...(message.attachmentsElsewhere === undefined
+          ? {}
+          : { attachmentsElsewhere: true as const }),
+      }),
 });
 
 const toolMembers = (reader: ChannelMemberRef, members: ReadonlyArray<ChannelMember>) =>
