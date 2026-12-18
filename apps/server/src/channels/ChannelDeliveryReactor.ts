@@ -1,0 +1,409 @@
+import {
+  type ChannelId,
+  type ChannelMemberRef,
+  type ChannelMessage,
+  type ChannelParticipant,
+  CommandId,
+  MessageId,
+  type OrchestrationV2ChannelDelivery,
+  type OrchestrationV2DomainEvent,
+  type OrchestrationV2ThreadShell,
+  UnknownUnionMember,
+  isOrchestrationV2WorkActive,
+} from "@t3tools/contracts";
+import {
+  backgroundWorkHoldsCompletion,
+  isPullRequestWatchTask,
+  monitorHoldsWakeCompletion,
+  turnItemUpdateCanEndBackgroundWork,
+} from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import * as Cause from "effect/Cause";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as FiberSet from "effect/FiberSet";
+import * as Layer from "effect/Layer";
+import * as Schedule from "effect/Schedule";
+import type * as Scope from "effect/Scope";
+import * as Semaphore from "effect/Semaphore";
+import * as Stream from "effect/Stream";
+
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import { makeForegroundWorkTracker } from "../orchestration-v2/foregroundWork.ts";
+import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import { forkParked } from "../serverActivation.ts";
+import { CHANNEL_MEMBER_GUIDANCE } from "./channelGuidance.ts";
+import * as Channels from "./ChannelService.ts";
+
+/** Keeps a delivery well under the provider's per-turn input limit; the rest waits a round. */
+const DELIVERY_TEXT_BUDGET = 60_000;
+
+/**
+ * Whether the member's thread is busy with work, as the sidebar's Working section shows it: a
+ * live run, or background work that holds its completion. A thread that waits on the user is
+ * not working, so it receives its batch.
+ */
+export function memberThreadIsWorking(
+  shell: Pick<
+    OrchestrationV2ThreadShell,
+    | "pendingRuntimeRequest"
+    | "activityRunStatus"
+    | "status"
+    | "pendingBackgroundTasks"
+    | "latestRunBackgroundWake"
+  >,
+): boolean {
+  if (shell.pendingRuntimeRequest !== null && shell.pendingRuntimeRequest.blocking !== false) {
+    return false;
+  }
+  if (shell.activityRunStatus != null || shell.status === "queued") return true;
+  const tasks = shell.pendingBackgroundTasks ?? [];
+  return (
+    backgroundWorkHoldsCompletion(tasks) ||
+    tasks.some(isPullRequestWatchTask) ||
+    monitorHoldsWakeCompletion(shell)
+  );
+}
+
+const isMember = (participant: ChannelParticipant | UnknownUnionMember, member: ChannelMemberRef) =>
+  !(participant instanceof UnknownUnionMember) &&
+  participant.kind === "agent" &&
+  participant.environmentId === member.environmentId &&
+  participant.threadId === member.threadId;
+
+const handleOf = (participant: ChannelParticipant | UnknownUnionMember, member: ChannelMemberRef) =>
+  participant instanceof UnknownUnionMember
+    ? participant.value
+    : participant.kind === "user"
+      ? "user"
+      : isMember(participant, member)
+        ? "you"
+        : participant.threadId;
+
+export interface DeliveredChannel {
+  readonly pending: Channels.PendingChannelDelivery;
+  /** Messages by others to show, oldest first. */
+  readonly messages: ReadonlyArray<ChannelMessage>;
+  readonly throughSeq: number;
+  readonly invite: boolean;
+}
+
+/** The model-facing text of one delivery. */
+export function channelDeliveryText(
+  member: ChannelMemberRef,
+  channels: ReadonlyArray<DeliveredChannel>,
+  truncated: boolean,
+): string {
+  const indent = (text: string) => text.replaceAll("\n", "\n  ");
+  const sections = channels.map(({ pending, messages, invite }) => {
+    const lines = [`#${pending.name} (${pending.channel.channelId})`];
+    if (invite && pending.invitedBy !== null) {
+      const by = handleOf(pending.invitedBy, member);
+      lines.push(`${by === "user" ? "The user" : by} invited you to this channel.`);
+      if (pending.description.trim() !== "") {
+        lines.push(`Topic: ${indent(pending.description.trim())}`);
+      }
+      lines.push(
+        "Earlier messages are not shown; read them with t3_channel_read if you need them.",
+      );
+    }
+    for (const message of messages) {
+      const tags = message.tags.map((tag) => `@${handleOf(tag, member)}`);
+      const text =
+        message.amendment === undefined
+          ? message.text
+          : message.amendment.text === ""
+            ? "(withdrawn)"
+            : `(amended) ${message.amendment.text}`;
+      lines.push(
+        `${handleOf(message.author, member)} (${message.id})${
+          tags.length === 0 ? "" : ` tags ${tags.join(" ")}`
+        }: ${indent(text)}`,
+      );
+    }
+    return lines.join("\n");
+  });
+  return [
+    "T3 Code channels: new messages from your channels. No reply is required.",
+    ...sections,
+    ...(truncated ? ["More unread messages wait; read them with t3_channel_read."] : []),
+    `Post with t3_channel_post; read a channel with t3_channel_read.\n${CHANNEL_MEMBER_GUIDANCE}`,
+  ].join("\n\n");
+}
+
+/** What a member receives now; channels in the result moved, those absent did not. */
+export function planChannelDelivery(
+  member: ChannelMemberRef,
+  pending: ReadonlyArray<Channels.PendingChannelDelivery>,
+  working: boolean,
+): { readonly channels: ReadonlyArray<DeliveredChannel>; readonly truncated: boolean } {
+  const channels: Array<DeliveredChannel> = [];
+  let used = 0;
+  let truncated = false;
+  for (const entry of pending) {
+    if (truncated) break;
+    if (entry.deliveryHeld) continue;
+    const invite = entry.invitedBy !== null;
+    // A tag is delivered at once with the context before it; the rest waits until work ends.
+    const lastTag = working
+      ? entry.messages.findLastIndex((message) => message.tags.some((tag) => isMember(tag, member)))
+      : entry.messages.length - 1;
+    const candidates = entry.messages.slice(0, lastTag + 1);
+    if (candidates.length === 0 && !invite) continue;
+    const messages: Array<ChannelMessage> = [];
+    let throughSeq = entry.lastReadSeq;
+    for (const message of candidates) {
+      if (!isMember(message.author, member)) {
+        const size = (message.amendment?.text ?? message.text).length + 200;
+        if (used + size > DELIVERY_TEXT_BUDGET && (used > 0 || messages.length > 0)) {
+          truncated = true;
+          break;
+        }
+        used += size;
+        messages.push(message);
+      }
+      throughSeq = message.seq;
+    }
+    if (!truncated && entry.more && !working) truncated = true;
+    channels.push({ pending: entry, messages, throughSeq, invite });
+  }
+  return { channels, truncated };
+}
+
+const fnv1a = (text: string, seed: number) => {
+  let hash = seed;
+  for (let index = 0; index < text.length; index++) {
+    hash = Math.imul(hash ^ text.charCodeAt(index), 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, "0");
+};
+
+/**
+ * The delivery's ids derive from the member's read markers before it, so a retry after a crash
+ * replays the committed dispatch and learns from its message how far it reached.
+ */
+export function channelDeliveryIds(
+  member: ChannelMemberRef,
+  pending: ReadonlyArray<Channels.PendingChannelDelivery>,
+) {
+  const key = pending
+    .map(
+      (entry) =>
+        `${entry.channel.channelId}\u0000${entry.joinedAt}\u0000${entry.lastReadSeq}\u0000${
+          entry.invitedBy === null ? 0 : 1
+        }`,
+    )
+    .toSorted()
+    .join("\u0001");
+  const hash = `${fnv1a(key, 0x811c9dc5)}${fnv1a(key, 0x01000193)}`;
+  return {
+    commandId: CommandId.make(`channel-delivery:${member.threadId}:${hash}`),
+    messageId: MessageId.make(`channel-delivery-message:${member.threadId}:${hash}`),
+  };
+}
+
+export class ChannelDeliveryReactor extends Context.Service<
+  ChannelDeliveryReactor,
+  {
+    readonly start: () => Effect.Effect<void, never, Scope.Scope>;
+    /** Checks one member now: delivers what it should receive and keeps its memberships valid. */
+    readonly recheck: (member: ChannelMemberRef) => Effect.Effect<void>;
+    readonly drain: Effect.Effect<void>;
+  }
+>()("t3/channels/ChannelDeliveryReactor") {}
+
+export const make = Effect.gen(function* () {
+  const channels = yield* Channels.ChannelService;
+  const threads = yield* ThreadManagement.ThreadManagementService;
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const localEnvironmentId = yield* (yield* ServerEnvironment.ServerEnvironmentIdentity)
+    .getEnvironmentId;
+
+  const deliver = Effect.fn("ChannelDeliveryReactor.deliver")(function* (member: ChannelMemberRef) {
+    const memberships = yield* channels.pendingDelivery(member);
+    if (memberships.length === 0) return false;
+    const shell = yield* threads.getThreadShell(member.threadId);
+    if (shell === null) {
+      yield* channels.removeThreadMemberships(member);
+      return false;
+    }
+    // The privilege boundary: a member whose mode no longer matches leaves those channels.
+    if (memberships.some((entry) => entry.permissionLevel !== shell.runtimeMode)) {
+      yield* channels.removeThreadMemberships(member, shell.runtimeMode);
+    }
+    if (shell.archivedAt !== null) return false;
+    const current = memberships.filter((entry) => entry.permissionLevel === shell.runtimeMode);
+    const plan = planChannelDelivery(member, current, memberThreadIsWorking(shell));
+    if (plan.channels.length === 0) return false;
+    const silent = plan.channels.every((entry) => entry.messages.length === 0 && !entry.invite);
+    if (silent) {
+      // Only the member's own messages were new.
+      yield* channels.recordDelivery(
+        member,
+        plan.channels.map((entry) => ({
+          channelId: entry.pending.channel.channelId,
+          throughSeq: entry.throughSeq,
+          invite: false,
+        })),
+      );
+      return plan.truncated;
+    }
+    const shown = plan.channels.filter((entry) => entry.messages.length > 0 || entry.invite);
+    const channelDelivery: OrchestrationV2ChannelDelivery = {
+      channels: plan.channels.map((entry) => ({
+        ownerEnvironmentId: entry.pending.channel.ownerEnvironmentId,
+        channelId: entry.pending.channel.channelId,
+        throughSeq: entry.throughSeq,
+      })),
+    };
+    const ids = channelDeliveryIds(member, current);
+    const sent = yield* threads.sendToThread({
+      projectId: shell.projectId,
+      commandId: ids.commandId,
+      threadId: member.threadId,
+      messageId: ids.messageId,
+      text: channelDeliveryText(member, shown, plan.truncated),
+      attachments: [],
+      // Never "steer": that fails on an idle thread. The orchestrator never restarts for it.
+      mode: "auto",
+      channelDelivery,
+      createdBy: "agent",
+      creationSource: "server",
+    });
+    // A replay reports what the first attempt delivered, which may be less than this plan; the
+    // rest goes out on the next check.
+    const delivered = sent.message.channelDelivery ?? channelDelivery;
+    const invites = new Set(
+      plan.channels.filter((entry) => entry.invite).map((entry) => entry.pending.channel.channelId),
+    );
+    yield* channels.recordDelivery(
+      member,
+      delivered.channels.map((entry) => ({
+        channelId: entry.channelId,
+        throughSeq: entry.throughSeq,
+        invite: invites.has(entry.channelId),
+      })),
+    );
+    const moved = delivered.channels.some(
+      (entry) =>
+        entry.throughSeq >
+        (current.find((pending) => pending.channel.channelId === entry.channelId)?.lastReadSeq ??
+          Number.POSITIVE_INFINITY),
+    );
+    return plan.truncated || (sent.dispatch.replayed === true && moved);
+  });
+
+  const checks = yield* FiberSet.make<void>();
+  const slots = yield* Semaphore.make(4);
+  // One check per member at a time; triggers during a check coalesce into one more pass.
+  const states = new Map<string, "queued" | "running" | "rerun">();
+  const keyOf = (member: ChannelMemberRef) => `${member.environmentId}\u0000${member.threadId}`;
+  const check = (member: ChannelMemberRef): Effect.Effect<void> => {
+    const key = keyOf(member);
+    return Effect.sync(() => states.set(key, "running")).pipe(
+      Effect.andThen(deliver(member)),
+      Effect.catch((error) =>
+        Effect.logWarning("channel delivery failed", { threadId: member.threadId, error }).pipe(
+          Effect.as(false),
+        ),
+      ),
+      Effect.catchDefect((defect) =>
+        Effect.logWarning("channel delivery failed", {
+          threadId: member.threadId,
+          cause: Cause.pretty(Cause.die(defect)),
+        }).pipe(Effect.as(false)),
+      ),
+      // An interrupted check (shutdown) must not leave the member marked as in progress.
+      Effect.onInterrupt(() => Effect.sync(() => states.delete(key))),
+      slots.withPermits(1),
+      Effect.flatMap((again) =>
+        Effect.suspend(() => {
+          if (again || states.get(key) === "rerun") return check(member);
+          states.delete(key);
+          return Effect.void;
+        }),
+      ),
+    );
+  };
+  const recheck = (member: ChannelMemberRef): Effect.Effect<void> =>
+    Effect.suspend(() => {
+      // Members on linked environments are delivered by their own server.
+      if (member.environmentId !== localEnvironmentId) return Effect.void;
+      const key = keyOf(member);
+      const state = states.get(key);
+      if (state === "running") states.set(key, "rerun");
+      if (state !== undefined) return Effect.void;
+      states.set(key, "queued");
+      return check(member).pipe(FiberSet.run(checks), Effect.asVoid);
+    });
+  const recheckThread = (threadId: OrchestrationV2DomainEvent["threadId"]) =>
+    recheck({ environmentId: localEnvironmentId, threadId });
+  const recheckAll = (channelId?: ChannelId) =>
+    channels.memberRefs(channelId).pipe(
+      Effect.flatMap((members) => Effect.forEach(members, recheck, { discard: true })),
+      Effect.catch((error) => Effect.logWarning("channel delivery sweep failed", { error })),
+    );
+
+  const isForegroundItem = makeForegroundWorkTracker();
+  // Only events after which the thread may have stopped working, or its membership changed.
+  const processEvent = (event: OrchestrationV2DomainEvent): Effect.Effect<void> => {
+    const foreground = isForegroundItem(event);
+    switch (event.type) {
+      case "thread.deleted":
+      case "thread.unarchived":
+      case "thread.runtime-mode-updated":
+      case "thread.pull-request-link-updated":
+      case "provider-session.detached":
+      case "run.background-work-cancelled":
+      case "runtime-request.updated":
+        return recheckThread(event.threadId);
+      case "subagent.updated":
+        return isOrchestrationV2WorkActive(event.payload.status)
+          ? Effect.void
+          : recheckThread(event.threadId);
+      case "provider-thread.updated":
+        return backgroundWorkHoldsCompletion(event.payload.pendingBackgroundTasks ?? [])
+          ? Effect.void
+          : recheckThread(event.threadId);
+      case "turn-item.updated":
+        return !foreground && turnItemUpdateCanEndBackgroundWork(event.payload)
+          ? recheckThread(event.threadId)
+          : Effect.void;
+      case "provider-session.updated":
+        return event.payload.status !== "starting" && event.payload.status !== "running"
+          ? recheckThread(event.threadId)
+          : Effect.void;
+      case "run.updated":
+        return ["completed", "interrupted", "failed", "cancelled", "rolled_back"].includes(
+          event.payload.status,
+        )
+          ? recheckThread(event.threadId)
+          : Effect.void;
+      default:
+        return Effect.void;
+    }
+  };
+
+  const start = Effect.fn("ChannelDeliveryReactor.start")(function* () {
+    yield* forkParked(
+      Stream.runForEach(orchestrator.streamDomainEvents, processEvent).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Channel delivery event stream failed", { cause }),
+        ),
+      ),
+    );
+    yield* forkParked(
+      Stream.runForEach(channels.deliveryTriggers, (channelId) => recheckAll(channelId)),
+    );
+    // Also the recovery after a restart: whatever stopped while the server was down.
+    yield* forkParked(recheckAll().pipe(Effect.repeat(Schedule.spaced("1 minute")), Effect.asVoid));
+  });
+
+  return ChannelDeliveryReactor.of({
+    start,
+    recheck,
+    drain: FiberSet.awaitEmpty(checks),
+  });
+});
+
+export const layer = Layer.effect(ChannelDeliveryReactor, make);

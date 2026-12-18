@@ -146,6 +146,7 @@ import * as ProcessRunner from "./processRunner.ts";
 import * as GitManager from "./git/GitManager.ts";
 import * as EnvironmentTheme from "./environmentTheme.ts";
 import * as HomeWidgets from "./homeWidgets.ts";
+import * as ChannelDeliveryReactor from "./channels/ChannelDeliveryReactor.ts";
 import * as Channels from "./channels/ChannelService.ts";
 import * as Keybindings from "./keybindings.ts";
 import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
@@ -844,7 +845,9 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   layerProviderInstallationRefresh,
   ProviderInstallation.layer,
   ReplayMarkers.layer,
-  Channels.layer,
+  Layer.effectDiscard(
+    ChannelDeliveryReactor.make.pipe(Effect.flatMap((reactor) => reactor.start())),
+  ).pipe(Layer.provideMerge(Channels.layer)),
   Layer.effectDiscard(ProjectSettingsOverrideSweep.sweep),
   Layer.effectDiscard(
     Effect.gen(function* () {

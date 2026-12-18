@@ -39,6 +39,7 @@ import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.t
 const FUSE_AGENT_MESSAGES = 20;
 const PAGE_MESSAGES = 50;
 const PAGE_BYTES = 64 * 1024;
+const PENDING_MESSAGES = 200;
 
 // Channel tables live in their own file: a fork-only migration in the main database's list
 // would make that database unopenable by upstream builds. `user_version` counts these steps.
@@ -86,6 +87,8 @@ const SCHEMA_STEPS: ReadonlyArray<ReadonlyArray<string>> = [
       PRIMARY KEY (channel_id, seq)
     )`,
   ],
+  // Who invited a member whose invite notice has not been delivered yet.
+  [`ALTER TABLE channel_members ADD COLUMN invited_by_json TEXT`],
 ];
 
 type Actor = ChannelParticipant;
@@ -165,6 +168,29 @@ export class ChannelService extends Context.Service<
       readonly lastReadSeq: number;
     }) => Effect.Effect<void, ChannelError>;
     readonly releaseHold: (channel: ChannelRef) => Effect.Effect<void, ChannelError>;
+    /** Channels whose members may have something new to deliver: posts, invites, releases. */
+    readonly deliveryTriggers: Stream.Stream<ChannelId>;
+    readonly memberRefs: (
+      channelId?: ChannelId,
+    ) => Effect.Effect<ReadonlyArray<ChannelMemberRef>, ChannelError>;
+    /** Every channel of the member, with what it has not received yet, oldest first. */
+    readonly pendingDelivery: (
+      member: ChannelMemberRef,
+    ) => Effect.Effect<ReadonlyArray<PendingChannelDelivery>, ChannelError>;
+    /** Moves read markers forward and clears delivered invite notices, in one transaction. */
+    readonly recordDelivery: (
+      member: ChannelMemberRef,
+      delivered: ReadonlyArray<{
+        readonly channelId: ChannelId;
+        readonly throughSeq: number;
+        readonly invite: boolean;
+      }>,
+    ) => Effect.Effect<void, ChannelError>;
+    /** Removes the thread from its channels; with `keepLevel`, only from those of another level. */
+    readonly removeThreadMemberships: (
+      member: ChannelMemberRef,
+      keepLevel?: RuntimeMode,
+    ) => Effect.Effect<ReadonlyArray<ChannelId>, ChannelError>;
     /** The channels an agent is in, with what it has not read yet. */
     readonly memberChannels: (
       member: ChannelMemberRef,
@@ -191,6 +217,22 @@ export interface MemberChannel {
   readonly unreadCount: number;
   /** Of those, the ones that tag the member. */
   readonly unreadTagCount: number;
+}
+
+export interface PendingChannelDelivery {
+  readonly channel: ChannelRef;
+  readonly name: string;
+  readonly description: string;
+  readonly deliveryHeld: boolean;
+  readonly permissionLevel: RuntimeMode;
+  readonly joinedAt: string;
+  readonly lastReadSeq: number;
+  /** Who invited the member, while its invite notice is undelivered. */
+  readonly invitedBy: ChannelParticipant | null;
+  /** After the read marker, oldest first, at most `PENDING_MESSAGES`. */
+  readonly messages: ReadonlyArray<ChannelMessage>;
+  /** More messages exist after `messages`. */
+  readonly more: boolean;
 }
 
 export interface MemberReadPage extends ChannelMessagesPage {
@@ -256,6 +298,9 @@ const decodeRuntimeMode = Schema.decodeUnknownEffect(RuntimeMode);
 const TagsJson = Schema.fromJsonString(Schema.Array(ChannelParticipant));
 const decodeTags = Schema.decodeUnknownEffect(TagsJson);
 const encodeTags = Schema.encodeEffect(TagsJson);
+const ParticipantJson = Schema.fromJsonString(ChannelParticipant);
+const decodeParticipant = Schema.decodeUnknownEffect(ParticipantJson);
+const encodeParticipant = Schema.encodeEffect(ParticipantJson);
 
 const fail = (message: string, extra?: { channelId?: ChannelId; cause?: unknown }) =>
   new ChannelError({ message, ...extra });
@@ -837,6 +882,9 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
     yield* requireLocal(input.channel);
     const thread = yield* requireLocalThread(input.member);
     const joinedAt = yield* now;
+    const invitedBy = yield* encodeParticipant(actor).pipe(
+      Effect.mapError((cause) => fail("The inviter is invalid.", { channelId, cause })),
+    );
     return yield* commit("Could not invite the member.", channelId, (sql) =>
       Effect.gen(function* () {
         const row = yield* readChannelRow(sql, channelId);
@@ -849,9 +897,9 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
         }
         const inserted = yield* sql`
           INSERT INTO channel_members (channel_id, environment_id, thread_id, title,
-            last_read_seq, joined_at)
+            last_read_seq, joined_at, invited_by_json)
           VALUES (${channelId}, ${input.member.environmentId}, ${input.member.threadId},
-            ${thread.title}, ${row.lastSeq}, ${joinedAt})
+            ${thread.title}, ${row.lastSeq}, ${joinedAt}, ${invitedBy})
           ON CONFLICT DO NOTHING
           RETURNING 1
         `;
@@ -1170,7 +1218,168 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
     return { ...read, members: yield* Effect.forEach(read.members, withCurrentTitle) };
   });
 
+  const deliveryTriggers: ChannelService["Service"]["deliveryTriggers"] = Stream.fromPubSub(
+    changes,
+  ).pipe(
+    Stream.filterMap((change) =>
+      change._tag === "event" &&
+      (change.event.type === "message.posted" ||
+        change.event.type === "member.changed" ||
+        (change.event.type === "hold.changed" && !change.event.deliveryHeld))
+        ? Result.succeed(change.channelId)
+        : Result.fail(change),
+    ),
+  );
+
+  const memberRefs: ChannelService["Service"]["memberRefs"] = Effect.fn(
+    "ChannelService.memberRefs",
+  )(function* (channelId) {
+    const sql = yield* database;
+    const rows = yield* sql<{ readonly environmentId: string; readonly threadId: string }>`
+      SELECT DISTINCT environment_id AS "environmentId", thread_id AS "threadId"
+      FROM channel_members
+      ${channelId === undefined ? sql.literal("") : sql`WHERE channel_id = ${channelId}`}
+    `.pipe(NodeSqliteClient.readOnly, storageError("Could not read the channel members."));
+    return rows.map(memberRef);
+  });
+
+  const pendingDelivery: ChannelService["Service"]["pendingDelivery"] = Effect.fn(
+    "ChannelService.pendingDelivery",
+  )(function* (member) {
+    const sql = yield* database;
+    return yield* Effect.gen(function* () {
+      const rows = yield* sql<{
+        readonly channelId: string;
+        readonly ownerEnvironmentId: string;
+        readonly name: string;
+        readonly description: string;
+        readonly deliveryHeld: number;
+        readonly permissionLevel: string;
+        readonly lastSeq: number;
+        readonly lastReadSeq: number;
+        readonly joinedAt: string;
+        readonly invitedByJson: string | null;
+      }>`
+        SELECT c.channel_id AS "channelId", c.owner_environment_id AS "ownerEnvironmentId",
+          c.name, c.description, c.delivery_held AS "deliveryHeld",
+          c.permission_level AS "permissionLevel", c.last_seq AS "lastSeq",
+          m.last_read_seq AS "lastReadSeq", m.joined_at AS "joinedAt",
+          m.invited_by_json AS "invitedByJson"
+        FROM channel_members m JOIN channels c ON c.channel_id = m.channel_id
+        WHERE m.environment_id = ${member.environmentId} AND m.thread_id = ${member.threadId}
+        ORDER BY c.created_at, c.channel_id
+      `.pipe(NodeSqliteClient.readOnly);
+      return yield* Effect.forEach(rows, (row) =>
+        Effect.gen(function* () {
+          const messageRows =
+            row.lastReadSeq >= row.lastSeq
+              ? []
+              : yield* sql<MessageRow>`
+                  SELECT ${sql.literal(messageColumns)} FROM channel_messages
+                  WHERE channel_id = ${row.channelId} AND seq > ${row.lastReadSeq}
+                  ORDER BY seq LIMIT ${PENDING_MESSAGES}
+                `.pipe(NodeSqliteClient.readOnly);
+          const messages = yield* Effect.forEach(messageRows, toMessage);
+          return {
+            channel: {
+              ownerEnvironmentId: EnvironmentId.make(row.ownerEnvironmentId),
+              channelId: ChannelId.make(row.channelId),
+            },
+            name: row.name,
+            description: row.description,
+            deliveryHeld: row.deliveryHeld === 1,
+            permissionLevel: yield* decodeRuntimeMode(row.permissionLevel),
+            joinedAt: row.joinedAt,
+            lastReadSeq: row.lastReadSeq,
+            invitedBy:
+              row.invitedByJson === null ? null : yield* decodeParticipant(row.invitedByJson),
+            messages,
+            more: (messages.at(-1)?.seq ?? row.lastReadSeq) < row.lastSeq,
+          } satisfies PendingChannelDelivery;
+        }),
+      );
+    }).pipe(storageError("Could not read the member's undelivered messages."));
+  });
+
+  const recordDelivery: ChannelService["Service"]["recordDelivery"] = Effect.fn(
+    "ChannelService.recordDelivery",
+  )(function* (member, delivered) {
+    if (delivered.length === 0) return;
+    return yield* commit("Could not record the delivery.", undefined, (sql) =>
+      Effect.gen(function* () {
+        const changes: Array<ChannelChange> = [];
+        for (const entry of delivered) {
+          const moved = yield* sql<{ readonly lastReadSeq: number }>`
+            UPDATE channel_members SET last_read_seq = ${entry.throughSeq}
+            WHERE channel_id = ${entry.channelId} AND environment_id = ${member.environmentId}
+              AND thread_id = ${member.threadId} AND last_read_seq < ${entry.throughSeq}
+            RETURNING last_read_seq AS "lastReadSeq"
+          `;
+          if (entry.invite) {
+            yield* sql`
+              UPDATE channel_members SET invited_by_json = NULL
+              WHERE channel_id = ${entry.channelId} AND environment_id = ${member.environmentId}
+                AND thread_id = ${member.threadId}
+            `;
+          }
+          if (moved.length > 0) {
+            changes.push({
+              _tag: "event",
+              channelId: entry.channelId,
+              event: {
+                type: "readMarker.moved",
+                reader: { kind: "agent", ...member },
+                lastReadSeq: entry.throughSeq,
+              },
+            });
+          }
+        }
+        return { result: undefined, changes };
+      }),
+    );
+  });
+
+  const removeThreadMemberships: ChannelService["Service"]["removeThreadMemberships"] = Effect.fn(
+    "ChannelService.removeThreadMemberships",
+  )(function* (member, keepLevel) {
+    return yield* commit("Could not remove the thread from its channels.", undefined, (sql) =>
+      Effect.gen(function* () {
+        const removed = yield* sql<{ readonly channelId: string }>`
+          DELETE FROM channel_members
+          WHERE environment_id = ${member.environmentId} AND thread_id = ${member.threadId}
+            ${
+              keepLevel === undefined
+                ? sql.literal("")
+                : sql`AND channel_id IN (SELECT channel_id FROM channels
+                    WHERE permission_level <> ${keepLevel})`
+            }
+          RETURNING channel_id AS "channelId"
+        `;
+        const channelIds = removed.map((row) => ChannelId.make(row.channelId));
+        return {
+          result: channelIds,
+          changes: channelIds.flatMap((channelId): Array<ChannelChange> => [
+            {
+              _tag: "event",
+              channelId,
+              event: {
+                type: "member.removed",
+                member: { environmentId: member.environmentId, threadId: member.threadId },
+              },
+            },
+            { _tag: "shell", channelId },
+          ]),
+        };
+      }),
+    );
+  });
+
   return ChannelService.of({
+    deliveryTriggers,
+    memberRefs,
+    pendingDelivery,
+    recordDelivery,
+    removeThreadMemberships,
     memberChannels,
     memberRead,
     subscribeChannels,

@@ -1,0 +1,329 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import { assert, it } from "@effect/vitest";
+import {
+  type ChannelRef,
+  type CommandId,
+  EnvironmentId,
+  type OrchestrationV2ThreadShell,
+  ProjectId,
+  type RuntimeMode,
+  ThreadId,
+} from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Stream from "effect/Stream";
+
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import * as Reactor from "./ChannelDeliveryReactor.ts";
+import * as Channels from "./ChannelService.ts";
+
+const environmentId = EnvironmentId.make("environment-local");
+
+interface ThreadState {
+  runtimeMode: RuntimeMode;
+  working: boolean;
+  deleted?: boolean;
+}
+const threadStates = new Map<string, ThreadState>();
+const sends: Array<ThreadManagement.ThreadManagementSendInput> = [];
+const receipts = new Map<CommandId, ThreadManagement.ThreadManagementSendResult>();
+/** Commits the next send, then fails as a crash before the read markers move would. */
+let crashAfterNextSend = false;
+
+const shellOf = (threadId: ThreadId, state: ThreadState) =>
+  ({
+    id: threadId,
+    title: `Title of ${threadId}`,
+    projectId: ProjectId.make("project"),
+    runtimeMode: state.runtimeMode,
+    archivedAt: null,
+    pendingRuntimeRequest: null,
+    activityRunStatus: state.working ? "running" : null,
+    status: state.working ? "running" : "idle",
+    pendingBackgroundTasks: [],
+  }) as unknown as OrchestrationV2ThreadShell;
+
+const threadManagement = {
+  getThreadShell: (threadId: ThreadId) =>
+    Effect.sync(() => {
+      const state = threadStates.get(threadId);
+      return state === undefined || state.deleted === true ? null : shellOf(threadId, state);
+    }),
+  sendToThread: (input: ThreadManagement.ThreadManagementSendInput) =>
+    Effect.suspend(() => {
+      const replay = receipts.get(input.commandId);
+      if (replay !== undefined) {
+        return Effect.succeed({
+          ...replay,
+          dispatch: { ...replay.dispatch, replayed: true as const },
+        });
+      }
+      sends.push(input);
+      const result = {
+        dispatch: { sequence: sends.length, storedEvents: [] },
+        message: {
+          id: input.messageId,
+          text: input.text,
+          ...(input.channelDelivery === undefined
+            ? {}
+            : { channelDelivery: input.channelDelivery }),
+        },
+        delivery: threadStates.get(input.threadId)?.working ? "steered" : "started",
+      } as unknown as ThreadManagement.ThreadManagementSendResult;
+      receipts.set(input.commandId, result);
+      if (crashAfterNextSend) {
+        crashAfterNextSend = false;
+        return Effect.die("crashed after the dispatch committed");
+      }
+      return Effect.succeed(result);
+    }),
+} as unknown as ThreadManagement.ThreadManagementService["Service"];
+
+const layer = Layer.effect(Reactor.ChannelDeliveryReactor, Reactor.make).pipe(
+  Layer.provideMerge(Channels.layerMemory),
+  Layer.provide(
+    Layer.mergeAll(
+      NodeCrypto.layerSecureRandom,
+      Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
+        getEnvironmentId: Effect.succeed(environmentId),
+      }),
+      Layer.succeed(ThreadManagement.ThreadManagementService, threadManagement),
+      Layer.succeed(Orchestrator.OrchestratorV2, {
+        streamDomainEvents: Stream.empty,
+      } as unknown as Orchestrator.OrchestratorV2["Service"]),
+    ),
+  ),
+);
+
+const agent = (threadId: string) => ({
+  kind: "agent" as const,
+  environmentId,
+  threadId: ThreadId.make(threadId),
+});
+const member = (threadId: string) => ({ environmentId, threadId: ThreadId.make(threadId) });
+const user = { kind: "user" as const };
+
+/** A channel of full-access members, all idle; the first thread creates it. */
+const setUp = (threadIds: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    sends.length = 0;
+    for (const threadId of threadIds) {
+      threadStates.set(threadId, { runtimeMode: "full-access", working: false });
+    }
+    const channels = yield* Channels.ChannelService;
+    const reactor = yield* Reactor.ChannelDeliveryReactor;
+    const [creator, ...others] = threadIds;
+    const created = yield* channels.create(agent(creator!), {
+      ownerEnvironmentId: environmentId,
+      name: `room-${creator}`,
+      description: "Ship it",
+    });
+    const channel: ChannelRef = { ownerEnvironmentId: environmentId, channelId: created.channelId };
+    for (const threadId of others) {
+      yield* channels.inviteMember(agent(creator!), { channel, member: member(threadId) });
+    }
+    const deliverAll = Effect.forEach(threadIds, (threadId) => reactor.recheck(member(threadId)), {
+      discard: true,
+    }).pipe(Effect.andThen(reactor.drain));
+    // Invite notices go out first, so the tests below start from quiet threads.
+    yield* deliverAll;
+    sends.length = 0;
+    const markerOf = (threadId: string) =>
+      channels
+        .pendingDelivery(member(threadId))
+        .pipe(
+          Effect.map(
+            (entries) =>
+              entries.find((entry) => entry.channel.channelId === channel.channelId)?.lastReadSeq,
+          ),
+        );
+    return { channels, reactor, channel, deliverAll, markerOf };
+  });
+
+const sentTo = (threadId: string) => sends.filter((send) => send.threadId === threadId);
+
+it.layer(layer)("ChannelDeliveryReactor", (it) => {
+  it.effect("an invited agent is told who invited it and how to read the history", () =>
+    Effect.gen(function* () {
+      sends.length = 0;
+      threadStates.set("invite-a", { runtimeMode: "full-access", working: false });
+      threadStates.set("invite-b", { runtimeMode: "full-access", working: true });
+      const channels = yield* Channels.ChannelService;
+      const reactor = yield* Reactor.ChannelDeliveryReactor;
+      const created = yield* channels.create(agent("invite-a"), {
+        ownerEnvironmentId: environmentId,
+        name: "release",
+        description: "Ship 1.2",
+      });
+      const channel = { ownerEnvironmentId: environmentId, channelId: created.channelId };
+      yield* channels.inviteMember(agent("invite-a"), { channel, member: member("invite-b") });
+      yield* reactor.recheck(member("invite-a"));
+      yield* reactor.recheck(member("invite-b"));
+      yield* reactor.drain;
+
+      assert.strictEqual(sentTo("invite-a").length, 0);
+      const [notice] = sentTo("invite-b");
+      assert.strictEqual(notice?.mode, "auto");
+      assert.deepStrictEqual([notice?.createdBy, notice?.creationSource], ["agent", "server"]);
+      assert.include(notice?.text ?? "", `#release (${created.channelId})`);
+      assert.include(notice?.text ?? "", "invite-a invited you to this channel.\nTopic: Ship 1.2");
+      assert.include(notice?.text ?? "", "t3_channel_read");
+
+      yield* reactor.recheck(member("invite-b"));
+      yield* reactor.drain;
+      assert.strictEqual(sentTo("invite-b").length, 1);
+    }),
+  );
+
+  it.effect("a tag reaches a working member with the context before it; the rest waits", () =>
+    Effect.gen(function* () {
+      const { channels, channel, deliverAll, markerOf } = yield* setUp(["tag-a", "tag-b"]);
+      threadStates.set("tag-b", { runtimeMode: "full-access", working: true });
+
+      yield* channels.post(user, { channel, text: "Which branch?", tags: [] });
+      yield* channels.post(agent("tag-a"), { channel, text: "CI is red.", tags: [] });
+      yield* deliverAll;
+      assert.strictEqual(sentTo("tag-b").length, 0);
+      // The author is idle but receives nothing of its own; the user's message reaches it.
+      const [toAuthor] = sentTo("tag-a");
+      assert.include(toAuthor?.text ?? "", "user (");
+      assert.notInclude(toAuthor?.text ?? "", "CI is red.");
+
+      const tagged = yield* channels.post(agent("tag-a"), {
+        channel,
+        text: "Please look at CI.",
+        tags: [agent("tag-b")],
+      });
+      yield* channels.post(user, { channel, text: "after the tag", tags: [] });
+      yield* deliverAll;
+      const [toWorking] = sentTo("tag-b");
+      assert.strictEqual(toWorking?.mode, "auto");
+      assert.include(toWorking?.text ?? "", "Which branch?");
+      assert.include(toWorking?.text ?? "", `tag-a (${tagged.message.id}) tags @you: Please look`);
+      assert.notInclude(toWorking?.text ?? "", "after the tag");
+      assert.strictEqual(yield* markerOf("tag-b"), tagged.message.seq);
+      assert.deepStrictEqual(toWorking?.channelDelivery?.channels, [
+        { ...channel, throughSeq: tagged.message.seq },
+      ]);
+    }),
+  );
+
+  it.effect("untagged messages wait for work to end and arrive as one batch per member", () =>
+    Effect.gen(function* () {
+      const first = yield* setUp(["batch-a", "batch-b"]);
+      const second = yield* setUp(["batch-c", "batch-b"]);
+      threadStates.set("batch-b", { runtimeMode: "full-access", working: true });
+
+      yield* first.channels.post(agent("batch-a"), {
+        channel: first.channel,
+        text: "one",
+        tags: [],
+      });
+      yield* second.channels.post(user, { channel: second.channel, text: "two", tags: [] });
+      yield* first.channels.post(agent("batch-a"), {
+        channel: first.channel,
+        text: "three",
+        tags: [],
+      });
+      yield* first.reactor.recheck(member("batch-b"));
+      yield* first.reactor.drain;
+      assert.strictEqual(sentTo("batch-b").length, 0);
+
+      threadStates.set("batch-b", { runtimeMode: "full-access", working: false });
+      yield* first.reactor.recheck(member("batch-b"));
+      yield* first.reactor.drain;
+      const batches = sentTo("batch-b");
+      assert.strictEqual(batches.length, 1);
+      const text = batches[0]?.text ?? "";
+      assert.match(
+        text,
+        new RegExp(
+          `#room-batch-a \\(${first.channel.channelId}\\)\\nbatch-a \\([^)]+\\): one\\nbatch-a \\([^)]+\\): three\\n`,
+        ),
+      );
+      assert.match(
+        text,
+        new RegExp(`#room-batch-c \\(${second.channel.channelId}\\)\\nuser \\([^)]+\\): two\\n`),
+      );
+      assert.include(text, "No reply is required.");
+      assert.deepStrictEqual(
+        [yield* first.markerOf("batch-b"), yield* second.markerOf("batch-b")],
+        [2, 1],
+      );
+    }),
+  );
+
+  it.effect("a held channel delivers nothing until the user releases it", () =>
+    Effect.gen(function* () {
+      const { channels, channel, deliverAll } = yield* setUp(["hold-a", "hold-b"]);
+      threadStates.set("hold-a", { runtimeMode: "full-access", working: true });
+      threadStates.set("hold-b", { runtimeMode: "full-access", working: true });
+      for (let index = 0; index < 20; index++) {
+        yield* channels.post(agent(index % 2 === 0 ? "hold-a" : "hold-b"), {
+          channel,
+          text: `reply ${index}`,
+          tags: [agent(index % 2 === 0 ? "hold-b" : "hold-a")],
+        });
+      }
+      yield* deliverAll;
+      yield* channels.post(agent("hold-a"), { channel, text: "held", tags: [agent("hold-b")] });
+      threadStates.set("hold-b", { runtimeMode: "full-access", working: false });
+      yield* deliverAll;
+      assert.strictEqual(sends.length, 0);
+
+      yield* channels.releaseHold(channel);
+      yield* deliverAll;
+      // The idle member gets everything at once; the working one only up to its last tag.
+      const [toIdle] = sentTo("hold-b");
+      assert.strictEqual(sentTo("hold-b").length, 1);
+      assert.include(toIdle?.text ?? "", "reply 0");
+      assert.include(toIdle?.text ?? "", "held");
+      assert.strictEqual(sentTo("hold-a").length, 1);
+      assert.notInclude(sentTo("hold-a")[0]?.text ?? "", "held");
+    }),
+  );
+
+  it.effect("a retry after a crash replays the committed delivery instead of sending again", () =>
+    Effect.gen(function* () {
+      const { channels, channel, reactor, markerOf } = yield* setUp(["retry-a", "retry-b"]);
+      const posted = yield* channels.post(user, { channel, text: "deploy?", tags: [] });
+      crashAfterNextSend = true;
+      yield* reactor.recheck(member("retry-b"));
+      yield* reactor.drain;
+      assert.strictEqual(sentTo("retry-b").length, 1);
+      assert.strictEqual(yield* markerOf("retry-b"), 0);
+
+      yield* channels.post(user, { channel, text: "anyone?", tags: [] });
+      yield* reactor.recheck(member("retry-b"));
+      yield* reactor.drain;
+      // The replay moved the marker through what the first attempt delivered; then the rest.
+      const delivered = sentTo("retry-b");
+      assert.strictEqual(delivered.length, 2);
+      assert.notInclude(delivered[1]?.text ?? "", "deploy?");
+      assert.include(delivered[1]?.text ?? "", "anyone?");
+      assert.strictEqual(yield* markerOf("retry-b"), posted.message.seq + 1);
+    }),
+  );
+
+  it.effect("a member that changes mode or is deleted leaves its channels", () =>
+    Effect.gen(function* () {
+      const { channels, channel, reactor, markerOf } = yield* setUp(["mode-a", "mode-b", "mode-c"]);
+      threadStates.set("mode-b", { runtimeMode: "auto", working: false });
+      threadStates.set("mode-c", { runtimeMode: "full-access", working: false, deleted: true });
+      yield* channels.post(user, { channel, text: "secret", tags: [agent("mode-b")] });
+      yield* reactor.recheck(member("mode-b"));
+      yield* reactor.recheck(member("mode-c"));
+      yield* reactor.drain;
+      assert.strictEqual(sentTo("mode-b").length, 0);
+      assert.isUndefined(yield* markerOf("mode-b"));
+      assert.isUndefined(yield* markerOf("mode-c"));
+      const refs = yield* channels.memberRefs(channel.channelId);
+      assert.deepStrictEqual(
+        refs.map((ref) => ref.threadId),
+        ["mode-a"],
+      );
+    }),
+  );
+});
