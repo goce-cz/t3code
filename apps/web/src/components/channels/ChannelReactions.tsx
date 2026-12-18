@@ -89,7 +89,7 @@ export function ChannelReactionPicker(props: {
     <div
       role="toolbar"
       aria-label={gt`React to this message`}
-      className="absolute end-2 -top-3 z-10 flex gap-0.5 rounded-md border bg-popover p-0.5 opacity-0 shadow-xs transition-opacity group-hover/message:opacity-100 focus-within:opacity-100"
+      className="absolute end-2 top-1 z-10 flex gap-0.5 rounded-md border bg-popover p-0.5 opacity-0 shadow-xs transition-opacity group-hover/message:opacity-100 focus-within:opacity-100"
     >
       {ChannelReactionKind.literals.map((kind) => {
         const Icon = REACTION_ICONS[kind];
