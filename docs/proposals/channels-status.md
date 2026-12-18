@@ -64,8 +64,13 @@ reaction waking the author).
   "Cross-machine" under attachments). Tested in `ChannelSync.test.ts` for both link directions,
   files from either side, a relay through the owner to a second mirror, a file over one
   exchange's budget, a lost and replayed exchange, a corrupt piece, a peer on
-  `v0.1.17-channels.2` in either role, deletion, and delivery waiting for a late file. Not run
-  between two real servers yet; never measured how long a large file takes over a real tunnel.
+  `v0.1.17-channels.2` in either role, deletion, and delivery waiting for a late file.
+  Run live on 2026-12-18 between the dev instance and a Linux ARM build of `7e6cc33d70` in Docker
+  (owner holds the link): a small image posted on each side arrived on the other, rendered in its
+  UI and reached its agent (a real Claude agent read the image posted on Linux). Not tried live: a
+  file larger than one exchange, the member side holding the link, a lost exchange, an older peer,
+  timing over a real tunnel. A message synced by a build older than attachments is not resent, so
+  its files never arrive.
 - The eval cases in `evals/mcp-tool-use/cases/channels.ndjson` are written and have never been
   run (they call paid models).
 
