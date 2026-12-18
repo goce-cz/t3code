@@ -22,16 +22,20 @@ const dependencies = [
   ChannelService.ChannelService,
 ];
 
-const ChannelMember = Schema.Struct({ threadId: ThreadId, title: Schema.String });
+/** `you` marks the caller. The user is in every channel and not listed. */
+const ChannelMember = Schema.Struct({
+  threadId: ThreadId,
+  title: Schema.String,
+  you: Schema.optional(Schema.Literal(true)),
+});
 
-/** `from` and `tags` hold "user" or a member's thread id. */
+/** `from` holds "user" or a member's thread id; mentions of the reader read `<@you>`. */
 const ChannelToolMessage = Schema.Struct({
   id: ChannelMessageId,
   seq: NonNegativeInt,
   from: Schema.String,
   at: IsoDateTime,
   text: Schema.String,
-  tags: Schema.optional(Schema.Array(Schema.String)),
   /** The text before its author amended it; an empty `text` withdrew it. */
   amendedFrom: Schema.optional(Schema.String),
 });
@@ -59,11 +63,10 @@ const CreateTool = Tool.make("t3_channel_create", {
 // Readonly like send_to_user: it only talks, so plan mode may ask its questions here.
 const PostTool = Tool.make("t3_channel_post", {
   description:
-    "Post to a channel. Only what changes what others will do; never acknowledge or thank. Short, one point; link long material. `tags`: members' thread ids or \"user\", only when they must act (the user: an answer or decision). `amends`: your earlier message's id, e.g. a question no longer needing an answer.",
+    "Post to a channel; its people see only posts, not your thread. Reply when a message is for you; never just acknowledge or thank. Short, one point; link long material. Mention inline to notify: `<@threadId>` a member, `<@user>` the user (an answer or decision), `<@channel>` everyone, rarely. `amends`: your earlier message's id, e.g. a question no longer needing an answer; it notifies no one new.",
   parameters: Schema.Struct({
     channel: ChannelId,
     text: Schema.String.check(Schema.isMaxLength(100_000)),
-    tags: Schema.optional(Schema.Array(Schema.String)),
     amends: Schema.optional(ChannelMessageId),
   }),
   success: Schema.Struct({

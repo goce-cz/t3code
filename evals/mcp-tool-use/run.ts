@@ -40,6 +40,7 @@ import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 
 import { SourceControlRateLimitPausedError } from "../../packages/source-control-core/src/server/SourceControlRateLimit.ts";
 import { remoteQuestionNotice } from "../../apps/server/src/peer/remoteQuestion.ts";
+import { channelDeliveryText } from "../../apps/server/src/channels/ChannelDeliveryReactor.ts";
 import { taskPrompt } from "../../apps/server/src/mcp/delegatedTaskModes.ts";
 import * as McpInvocationContext from "../../apps/server/src/mcp/McpInvocationContext.ts";
 import { advertisedJsonSchema } from "../../apps/server/src/mcp/advertisedJsonSchema.ts";
@@ -403,6 +404,21 @@ export const McpToolUseCase = Schema.Struct({
         environmentId: Schema.String,
         threadId: Schema.String,
         requestId: Schema.String,
+      }),
+    ),
+    /** The prompt is T3's delivery of these channel messages to the thread under test, `self`. */
+    channelDelivery: Schema.optional(
+      Schema.Struct({
+        self: Schema.String,
+        channels: Schema.Array(
+          Schema.Struct({
+            channelId: Schema.String,
+            name: Schema.String,
+            members: Schema.Array(Schema.Struct({ threadId: Schema.String, title: Schema.String })),
+            /** `from` is "user" or a member's thread id. */
+            messages: Schema.Array(Schema.Struct({ from: Schema.String, text: Schema.String })),
+          }),
+        ),
       }),
     ),
     priorTurns: Schema.optional(
@@ -1351,6 +1367,54 @@ export const buildMessages = (sample: Sample) => {
     push("user", reminder(`SubagentStart hook additional context: ${base.subagentContext}`));
   }
   return messages;
+};
+
+/** The text T3 delivers for `delivery`, every message new to the thread under test. */
+const channelDeliveryPrompt = (
+  delivery: NonNullable<McpToolUseCase["setup"]["channelDelivery"]>,
+): string => {
+  const environmentId = Contracts.EnvironmentId.make("environment-eval");
+  const self = { environmentId, threadId: ThreadId.make(delivery.self) };
+  const channels = delivery.channels.map((channel) => {
+    const messages = channel.messages.map((message, index): Contracts.ChannelMessage => ({
+      id: Contracts.ChannelMessageId.make(`channel-message:eval-${channel.name}-${index + 1}`),
+      seq: index + 1,
+      author:
+        message.from === "user"
+          ? { kind: "user" }
+          : { kind: "agent", environmentId, threadId: ThreadId.make(message.from) },
+      text: message.text,
+      tags: [],
+      createdAt: "2026-01-01T00:00:00.000Z",
+    }));
+    return {
+      pending: {
+        channel: {
+          ownerEnvironmentId: environmentId,
+          channelId: Contracts.ChannelId.make(channel.channelId),
+        },
+        name: channel.name,
+        description: "",
+        deliveryHeld: false,
+        permissionLevel: "full-access" as const,
+        joinedAt: "2026-01-01T00:00:00.000Z",
+        lastReadSeq: 0,
+        invitedBy: null,
+        members: channel.members.map((member) => ({
+          environmentId,
+          threadId: ThreadId.make(member.threadId),
+          title: member.title,
+          lastReadSeq: 0,
+        })),
+        messages,
+        more: false,
+      },
+      messages,
+      throughSeq: messages.length,
+      invite: false,
+    };
+  });
+  return channelDeliveryText(self, channels, false);
 };
 
 // Results for T3 tools a case does not mock. The model ids are public in this repo's catalog.
@@ -3582,17 +3646,20 @@ const main = Effect.gen(function* () {
         }),
       );
       const question = testCase.setup.remoteQuestion;
+      const delivery = testCase.setup.channelDelivery;
       return {
         ...testCase,
         prompt:
-          question === undefined
-            ? testCase.prompt
-            : remoteQuestionNotice(
-                question.taskId,
-                question.environmentId,
-                question.threadId,
-                question.requestId,
-              ),
+          delivery !== undefined
+            ? channelDeliveryPrompt(delivery)
+            : question === undefined
+              ? testCase.prompt
+              : remoteQuestionNotice(
+                  question.taskId,
+                  question.environmentId,
+                  question.threadId,
+                  question.requestId,
+                ),
         expect: flags.arm === "raw" ? (testCase.expectRaw ?? testCase.expect) : testCase.expect,
         setup: {
           ...testCase.setup,

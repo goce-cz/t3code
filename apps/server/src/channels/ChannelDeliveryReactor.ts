@@ -1,5 +1,6 @@
 import {
   type ChannelId,
+  type ChannelMember,
   type ChannelMemberRef,
   type ChannelMessage,
   type ChannelParticipant,
@@ -21,7 +22,6 @@ import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FiberSet from "effect/FiberSet";
-import * as Layer from "effect/Layer";
 import * as Schedule from "effect/Schedule";
 import type * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
@@ -33,6 +33,7 @@ import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import { forkParked } from "../serverActivation.ts";
 import { CHANNEL_MEMBER_GUIDANCE } from "./channelGuidance.ts";
+import { channelTextFor } from "./channelMentions.ts";
 import * as Channels from "./ChannelService.ts";
 
 /** Keeps a delivery well under the provider's per-turn input limit; the rest waits a round. */
@@ -43,7 +44,7 @@ const DELIVERY_TEXT_BUDGET = 60_000;
  * live run, or background work that holds its completion. A thread that waits on the user is
  * not working, so it receives its batch.
  */
-export function memberThreadIsWorking(
+function memberThreadIsWorking(
   shell: Pick<
     OrchestrationV2ThreadShell,
     | "pendingRuntimeRequest"
@@ -70,7 +71,7 @@ export function memberThreadIsWorking(
  * filed away is woken by a tag, not by channel chatter. It gets the rest with that tag or after
  * its next piece of work.
  */
-export function memberHoldsUntagged(
+function memberHoldsUntagged(
   shell: Parameters<typeof memberThreadIsWorking>[0] &
     Pick<OrchestrationV2ThreadShell, "settledOverride">,
 ): boolean {
@@ -100,6 +101,23 @@ export interface DeliveredChannel {
   readonly invite: boolean;
 }
 
+const MEMBERS_SHOWN = 12;
+
+/** Who else is in the channel, with the tokens that mention them. */
+export function channelMembersLine(
+  reader: ChannelMemberRef,
+  members: ReadonlyArray<Pick<ChannelMember, "threadId" | "title">>,
+): string {
+  const others = members.filter((candidate) => candidate.threadId !== reader.threadId);
+  if (others.length === 0) return "Members: the user and you.";
+  const shown = others
+    .slice(0, MEMBERS_SHOWN - 2)
+    .map((other) => `${JSON.stringify(other.title)} <@${other.threadId}>`);
+  const hidden = others.length - shown.length;
+  const rest = hidden > 0 ? `, and ${hidden} more (${others.length + 2} members)` : "";
+  return `Members: the user, you, ${shown.join(", ")}${rest}.`;
+}
+
 /** The model-facing text of one delivery. */
 export function channelDeliveryText(
   member: ChannelMemberRef,
@@ -108,7 +126,10 @@ export function channelDeliveryText(
 ): string {
   const indent = (text: string) => text.replaceAll("\n", "\n  ");
   const sections = channels.map(({ pending, messages, invite }) => {
-    const lines = [`#${pending.name} (${pending.channel.channelId})`];
+    const lines = [
+      `#${pending.name} (${pending.channel.channelId})`,
+      channelMembersLine(member, pending.members),
+    ];
     if (invite && pending.invitedBy !== null) {
       const by = handleOf(pending.invitedBy, member);
       lines.push(`${by === "user" ? "The user" : by} invited you to this channel.`);
@@ -120,7 +141,6 @@ export function channelDeliveryText(
       );
     }
     for (const message of messages) {
-      const tags = message.tags.map((tag) => `@${handleOf(tag, member)}`);
       const text =
         message.amendment === undefined
           ? message.text
@@ -128,15 +148,13 @@ export function channelDeliveryText(
             ? "(withdrawn)"
             : `(amended) ${message.amendment.text}`;
       lines.push(
-        `${handleOf(message.author, member)} (${message.id})${
-          tags.length === 0 ? "" : ` tags ${tags.join(" ")}`
-        }: ${indent(text)}`,
+        `${handleOf(message.author, member)} (${message.id}): ${indent(channelTextFor(text, member))}`,
       );
     }
     return lines.join("\n");
   });
   return [
-    "T3 Code channels: new messages from your channels. No reply is required.",
+    "T3 Code channels: new messages from your channels. Reply in the channel if a message is for you; your thread is not visible there.",
     ...sections,
     ...(truncated ? ["More unread messages wait; read them with t3_channel_read."] : []),
     `Post with t3_channel_post; read a channel with t3_channel_read.\n${CHANNEL_MEMBER_GUIDANCE}`,
@@ -144,7 +162,7 @@ export function channelDeliveryText(
 }
 
 /** What a member receives now; channels in the result moved, those absent did not. */
-export function planChannelDelivery(
+function planChannelDelivery(
   member: ChannelMemberRef,
   pending: ReadonlyArray<Channels.PendingChannelDelivery>,
   working: boolean,
@@ -194,7 +212,7 @@ const fnv1a = (text: string, seed: number) => {
  * The delivery's ids derive from the member's read markers before it, so a retry after a crash
  * replays the committed dispatch and learns from its message how far it reached.
  */
-export function channelDeliveryIds(
+function channelDeliveryIds(
   member: ChannelMemberRef,
   pending: ReadonlyArray<Channels.PendingChannelDelivery>,
 ) {
@@ -417,5 +435,3 @@ export const make = Effect.gen(function* () {
     drain: FiberSet.awaitEmpty(checks),
   });
 });
-
-export const layer = Layer.effect(ChannelDeliveryReactor, make);

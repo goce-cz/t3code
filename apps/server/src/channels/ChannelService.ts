@@ -34,6 +34,7 @@ import * as Stream from "effect/Stream";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import { channelMentionTags, normalizeChannelMentions } from "./channelMentions.ts";
 
 /** Consecutive agent messages without one from the user before agents stop being woken. */
 const FUSE_AGENT_MESSAGES = 20;
@@ -122,10 +123,12 @@ export class ChannelService extends Context.Service<
       input: {
         readonly channel: ChannelRef;
         readonly text: string;
-        readonly tags: ReadonlyArray<ChannelParticipant>;
       },
     ) => Effect.Effect<ChannelPostResult, ChannelError>;
-    /** Only the author amends; the original text stays. */
+    /**
+     * Only the author amends; the original text stays. The tags follow the amended text, but an
+     * amendment wakes no one: delivery follows posts only.
+     */
     readonly amend: (
       actor: Actor,
       input: {
@@ -229,6 +232,8 @@ export interface PendingChannelDelivery {
   readonly lastReadSeq: number;
   /** Who invited the member, while its invite notice is undelivered. */
   readonly invitedBy: ChannelParticipant | null;
+  /** The agent members, the receiving one included. */
+  readonly members: ReadonlyArray<ChannelMember>;
   /** After the read marker, oldest first, at most `PENDING_MESSAGES`. */
   readonly messages: ReadonlyArray<ChannelMessage>;
   /** More messages exist after `messages`. */
@@ -307,11 +312,6 @@ const fail = (message: string, extra?: { channelId?: ChannelId; cause?: unknown 
 
 const sameMember = (left: ChannelMemberRef, right: ChannelMemberRef) =>
   left.environmentId === right.environmentId && left.threadId === right.threadId;
-
-const participantKey = (participant: ChannelParticipant) =>
-  participant.kind === "user"
-    ? "user"
-    : `${participant.environmentId}\u0000${participant.threadId}`;
 
 const memberRef = (row: { environmentId: string; threadId: string }): ChannelMemberRef => ({
   environmentId: EnvironmentId.make(row.environmentId),
@@ -464,6 +464,22 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
     if (!(yield* isMember(sql, channelId, actor))) {
       return yield* fail("Only members of the channel can do this.", { channelId });
     }
+  });
+
+  /** The text with its mentions as tokens, and who they tag among the current members. */
+  const mentionsOf = Effect.fnUntraced(function* (
+    sql: SqlClient.SqlClient,
+    channelId: ChannelId,
+    author: Actor,
+    written: string,
+  ) {
+    const members = (yield* readMembers(sql, channelId)).map(memberRef);
+    const text = normalizeChannelMentions(
+      written,
+      members.map((member) => member.threadId),
+    );
+    const tags = channelMentionTags(text, author, members);
+    return { text, tags, tagsJson: yield* encodeTags(tags) };
   });
 
   const toShell = Effect.fnUntraced(function* (row: ShellRow) {
@@ -724,37 +740,20 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
     function* (actor, input) {
       const { channelId } = input.channel;
       yield* requireLocal(input.channel);
-      const seen = new Set<string>();
-      const tags = input.tags.filter((tag) => {
-        const key = participantKey(tag);
-        if (seen.has(key)) return false;
-        seen.add(key);
-        return true;
-      });
       const messageId = ChannelMessageId.make(`channel-message:${yield* random.uuidV4()}`);
       const createdAt = yield* now;
-      const tagsJson = yield* encodeTags(tags).pipe(
-        Effect.mapError((cause) => fail("The tags are invalid.", { channelId, cause })),
-      );
       return yield* commit("Could not post the message.", channelId, (sql) =>
         Effect.gen(function* () {
           const row = yield* readChannelRow(sql, channelId);
           yield* requireActorMember(sql, channelId, actor);
-          for (const tag of tags) {
-            if (tag.kind === "agent" && !(yield* isMember(sql, channelId, tag))) {
-              return yield* fail(
-                `Thread ${tag.threadId} is not a member of this channel. Invite it before tagging it.`,
-                { channelId },
-              );
-            }
-          }
+          const { text, tags, tagsJson } = yield* mentionsOf(sql, channelId, actor, input.text);
           const seq = row.lastSeq + 1;
           yield* sql`
           INSERT INTO channel_messages (channel_id, seq, message_id, author_kind,
             author_environment_id, author_thread_id, text, tags_json, tags_user, created_at)
           VALUES (${channelId}, ${seq}, ${messageId}, ${actor.kind},
             ${actor.kind === "agent" ? actor.environmentId : null},
-            ${actor.kind === "agent" ? actor.threadId : null}, ${input.text}, ${tagsJson},
+            ${actor.kind === "agent" ? actor.threadId : null}, ${text}, ${tagsJson},
             ${tags.some((tag) => tag.kind === "user") ? 1 : 0}, ${createdAt})
         `;
           const wasHeld = row.deliveryHeld === 1;
@@ -782,7 +781,7 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
             id: messageId,
             seq,
             author: actor,
-            text: input.text,
+            text,
             tags,
             createdAt,
           };
@@ -818,13 +817,16 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
           if (!isAuthor) {
             return yield* fail("Only the author of a message can amend it.", { channelId });
           }
+          const { text, tags, tagsJson } = yield* mentionsOf(sql, channelId, actor, input.text);
           yield* sql`
-          UPDATE channel_messages SET amended_text = ${input.text}, amended_at = ${amendedAt}
+          UPDATE channel_messages SET amended_text = ${text}, amended_at = ${amendedAt},
+            tags_json = ${tagsJson}, tags_user = ${tags.some((tag) => tag.kind === "user") ? 1 : 0}
           WHERE channel_id = ${channelId} AND message_id = ${input.messageId}
         `;
           const message: ChannelMessage = {
             ...original,
-            amendment: { text: input.text, amendedAt },
+            tags,
+            amendment: { text, amendedAt },
           };
           return {
             result: message,
@@ -1247,7 +1249,7 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
     "ChannelService.pendingDelivery",
   )(function* (member) {
     const sql = yield* database;
-    return yield* Effect.gen(function* () {
+    const pending = yield* Effect.gen(function* () {
       const rows = yield* sql<{
         readonly channelId: string;
         readonly ownerEnvironmentId: string;
@@ -1280,7 +1282,9 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
                   ORDER BY seq LIMIT ${PENDING_MESSAGES}
                 `.pipe(NodeSqliteClient.readOnly);
           const messages = yield* Effect.forEach(messageRows, toMessage);
+          const members = yield* readMembers(sql, ChannelId.make(row.channelId));
           return {
+            members,
             channel: {
               ownerEnvironmentId: EnvironmentId.make(row.ownerEnvironmentId),
               channelId: ChannelId.make(row.channelId),
@@ -1295,10 +1299,15 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
               row.invitedByJson === null ? null : yield* decodeParticipant(row.invitedByJson),
             messages,
             more: (messages.at(-1)?.seq ?? row.lastReadSeq) < row.lastSeq,
-          } satisfies PendingChannelDelivery;
+          };
         }),
       );
     }).pipe(storageError("Could not read the member's undelivered messages."));
+    return yield* Effect.forEach(pending, (entry): Effect.Effect<PendingChannelDelivery> =>
+      Effect.forEach(entry.members, withCurrentTitle).pipe(
+        Effect.map((members) => ({ ...entry, members })),
+      ),
+    );
   });
 
   const recordDelivery: ChannelService["Service"]["recordDelivery"] = Effect.fn(

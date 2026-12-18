@@ -5,7 +5,6 @@ import * as Option from "effect/Option";
 import { Atom } from "effect/reactivity";
 
 import { connectionAtomRuntime } from "../connection/runtime";
-import { appAtomRegistry } from "../rpc/atomRegistry";
 import { environmentPresentations, environmentSummaries } from "./presentation";
 
 export const channelEnvironment = createChannelEnvironmentAtoms(connectionAtomRuntime);
@@ -80,16 +79,6 @@ export function useChannelEnvironmentIds() {
 
 export function useListedChannels() {
   return useAtomValue(listedChannelsAtom);
-}
-
-export function readListedChannel(environmentId: EnvironmentId, channelId: ChannelId) {
-  return (
-    appAtomRegistry
-      .get(listedChannelsAtom)
-      .find(
-        (channel) => channel.environmentId === environmentId && channel.channelId === channelId,
-      ) ?? null
-  );
 }
 
 export function channelRouteParams(channel: {

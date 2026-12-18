@@ -11,18 +11,19 @@ import {
 import { describe, expect, it } from "vite-plus/test";
 
 import {
-  channelMemberHandles,
   channelMentionQuery,
+  channelMentionsToTokens,
   channelReadMarkers,
   channelReaderStanding,
   channelShowsUnread,
-  channelTagsInText,
   mergeChannelMessages,
   newChannelTags,
   planChannelMarkRead,
   reduceChannelList,
   reduceChannelStream,
   sidebarChannels,
+  splitChannelMentions,
+  withLegacyTagMentions,
   type ChannelViewState,
 } from "./channels.ts";
 
@@ -266,31 +267,48 @@ describe("channelReaderStanding", () => {
   });
 });
 
-describe("tags", () => {
-  it("makes handles unique within the channel", () => {
-    const handles = channelMemberHandles([
-      member("thread-1abc", 0, "Release Manager"),
-      member("thread-2def", 0, "Review"),
-      member("thread-3ghi", 0, "review"),
-    ]);
-    expect([...handles.values()]).toEqual(["release-manager", "review-2def", "review-3ghi"]);
-  });
-
+describe("mentions", () => {
   it("finds the mention being typed", () => {
     expect(channelMentionQuery("hi @Rev", 7)).toEqual({ start: 3, query: "rev" });
     expect(channelMentionQuery("mail@host", 9)).toBeNull();
     expect(channelMentionQuery("@", 1)).toEqual({ start: 0, query: "" });
   });
 
-  it("keeps only tags still written in the text", () => {
-    const a = { environmentId, threadId: ThreadId.make("a") };
-    const b = { environmentId, threadId: ThreadId.make("b") };
-    expect(
-      channelTagsInText("@review please check, cc @release-x", [
-        { handle: "review", member: a },
-        { handle: "release", member: b },
-      ]),
-    ).toEqual([a]);
+  it("turns only the picked names still written in full into tokens", () => {
+    const picked = [
+      { name: "@Review", token: "<@thread:1>" },
+      { name: "@Review", token: "<@thread:2>" },
+      { name: "@channel", token: "<@channel>" },
+      { name: "@Release", token: "<@thread:3>" },
+    ];
+    expect(channelMentionsToTokens("@Review, @Reviewer and @Review. @channel @Relea", picked)).toBe(
+      "<@thread:1>, @Reviewer and <@thread:2>. <@channel> @Relea",
+    );
+    expect(channelMentionsToTokens("@channel", [picked[2]!, picked[2]!])).toBe("<@channel>");
+  });
+
+  it("splits text into runs and mentions", () => {
+    expect(splitChannelMentions("<@user> ask <@thread:a:b>, <@channel>!")).toEqual([
+      { kind: "mention", target: { kind: "user" } },
+      { kind: "text", text: " ask " },
+      { kind: "mention", target: { kind: "thread", threadId: "thread:a:b" } },
+      { kind: "text", text: ", " },
+      { kind: "mention", target: { kind: "channel" } },
+      { kind: "text", text: "!" },
+    ]);
+    expect(splitChannelMentions("a <@ b> c")).toEqual([{ kind: "text", text: "a <@ b> c" }]);
+  });
+
+  it("writes old tags in front only when the text has no mention", () => {
+    const tags = [
+      { kind: "user" as const },
+      { kind: "agent" as const, environmentId, threadId: ThreadId.make("t") },
+    ];
+    expect(withLegacyTagMentions("Ship?", { text: "Ship?", tags })).toBe("<@user> <@t> Ship?");
+    expect(withLegacyTagMentions("<@user> Ship?", { text: "<@user> Ship?", tags })).toBe(
+      "<@user> Ship?",
+    );
+    expect(withLegacyTagMentions("Ship?", { text: "Ship?", tags: [] })).toBe("Ship?");
   });
 });
 

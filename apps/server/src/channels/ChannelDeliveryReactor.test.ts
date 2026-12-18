@@ -184,8 +184,8 @@ it.layer(layer)("ChannelDeliveryReactor", (it) => {
       const { channels, channel, deliverAll, markerOf } = yield* setUp(["tag-a", "tag-b"]);
       threadStates.set("tag-b", { runtimeMode: "full-access", working: true });
 
-      yield* channels.post(user, { channel, text: "Which branch?", tags: [] });
-      yield* channels.post(agent("tag-a"), { channel, text: "CI is red.", tags: [] });
+      yield* channels.post(user, { channel, text: "Which branch?" });
+      yield* channels.post(agent("tag-a"), { channel, text: "CI is red." });
       yield* deliverAll;
       assert.strictEqual(sentTo("tag-b").length, 0);
       // The author is idle but receives nothing of its own; the user's message reaches it.
@@ -195,15 +195,15 @@ it.layer(layer)("ChannelDeliveryReactor", (it) => {
 
       const tagged = yield* channels.post(agent("tag-a"), {
         channel,
-        text: "Please look at CI.",
-        tags: [agent("tag-b")],
+        text: "@tag-b Please look at CI.",
       });
-      yield* channels.post(user, { channel, text: "after the tag", tags: [] });
+      yield* channels.post(user, { channel, text: "after the tag" });
       yield* deliverAll;
       const [toWorking] = sentTo("tag-b");
       assert.strictEqual(toWorking?.mode, "auto");
       assert.include(toWorking?.text ?? "", "Which branch?");
-      assert.include(toWorking?.text ?? "", `tag-a (${tagged.message.id}) tags @you: Please look`);
+      assert.include(toWorking?.text ?? "", `tag-a (${tagged.message.id}): <@you> Please look`);
+      assert.include(toWorking?.text ?? "", 'Members: the user, you, "Title of tag-a" <@tag-a>.');
       assert.notInclude(toWorking?.text ?? "", "after the tag");
       assert.strictEqual(yield* markerOf("tag-b"), tagged.message.seq);
       assert.deepStrictEqual(toWorking?.channelDelivery?.channels, [
@@ -221,13 +221,11 @@ it.layer(layer)("ChannelDeliveryReactor", (it) => {
       yield* first.channels.post(agent("batch-a"), {
         channel: first.channel,
         text: "one",
-        tags: [],
       });
-      yield* second.channels.post(user, { channel: second.channel, text: "two", tags: [] });
+      yield* second.channels.post(user, { channel: second.channel, text: "two" });
       yield* first.channels.post(agent("batch-a"), {
         channel: first.channel,
         text: "three",
-        tags: [],
       });
       yield* first.reactor.recheck(member("batch-b"));
       yield* first.reactor.drain;
@@ -242,14 +240,16 @@ it.layer(layer)("ChannelDeliveryReactor", (it) => {
       assert.match(
         text,
         new RegExp(
-          `#room-batch-a \\(${first.channel.channelId}\\)\\nbatch-a \\([^)]+\\): one\\nbatch-a \\([^)]+\\): three\\n`,
+          `#room-batch-a \\(${first.channel.channelId}\\)\\nMembers: [^\\n]+\\nbatch-a \\([^)]+\\): one\\nbatch-a \\([^)]+\\): three\\n`,
         ),
       );
       assert.match(
         text,
-        new RegExp(`#room-batch-c \\(${second.channel.channelId}\\)\\nuser \\([^)]+\\): two\\n`),
+        new RegExp(
+          `#room-batch-c \\(${second.channel.channelId}\\)\\nMembers: [^\\n]+\\nuser \\([^)]+\\): two\\n`,
+        ),
       );
-      assert.include(text, "No reply is required.");
+      assert.include(text, "Reply in the channel if a message is for you");
       assert.deepStrictEqual(
         [yield* first.markerOf("batch-b"), yield* second.markerOf("batch-b")],
         [2, 1],
@@ -263,7 +263,7 @@ it.layer(layer)("ChannelDeliveryReactor", (it) => {
       threadStates.set("settled-b", { runtimeMode: "full-access", working: false, settled: true });
       const markerBefore = yield* markerOf("settled-b");
 
-      yield* channels.post(user, { channel, text: "for your information", tags: [] });
+      yield* channels.post(user, { channel, text: "for your information" });
       yield* reactor.recheck(member("settled-b"));
       yield* reactor.drain;
       assert.strictEqual(sentTo("settled-b").length, 0);
@@ -271,8 +271,7 @@ it.layer(layer)("ChannelDeliveryReactor", (it) => {
 
       yield* channels.post(agent("settled-a"), {
         channel,
-        text: "please check",
-        tags: [agent("settled-b")],
+        text: "<@settled-b> please check",
       });
       yield* reactor.recheck(member("settled-b"));
       yield* reactor.drain;
@@ -291,12 +290,11 @@ it.layer(layer)("ChannelDeliveryReactor", (it) => {
       for (let index = 0; index < 20; index++) {
         yield* channels.post(agent(index % 2 === 0 ? "hold-a" : "hold-b"), {
           channel,
-          text: `reply ${index}`,
-          tags: [agent(index % 2 === 0 ? "hold-b" : "hold-a")],
+          text: `<@${index % 2 === 0 ? "hold-b" : "hold-a"}> reply ${index}`,
         });
       }
       yield* deliverAll;
-      yield* channels.post(agent("hold-a"), { channel, text: "held", tags: [agent("hold-b")] });
+      yield* channels.post(agent("hold-a"), { channel, text: "<@hold-b> held" });
       threadStates.set("hold-b", { runtimeMode: "full-access", working: false });
       yield* deliverAll;
       assert.strictEqual(sends.length, 0);
@@ -316,14 +314,14 @@ it.layer(layer)("ChannelDeliveryReactor", (it) => {
   it.effect("a retry after a crash replays the committed delivery instead of sending again", () =>
     Effect.gen(function* () {
       const { channels, channel, reactor, markerOf } = yield* setUp(["retry-a", "retry-b"]);
-      const posted = yield* channels.post(user, { channel, text: "deploy?", tags: [] });
+      const posted = yield* channels.post(user, { channel, text: "deploy?" });
       crashAfterNextSend = true;
       yield* reactor.recheck(member("retry-b"));
       yield* reactor.drain;
       assert.strictEqual(sentTo("retry-b").length, 1);
       assert.strictEqual(yield* markerOf("retry-b"), 0);
 
-      yield* channels.post(user, { channel, text: "anyone?", tags: [] });
+      yield* channels.post(user, { channel, text: "anyone?" });
       yield* reactor.recheck(member("retry-b"));
       yield* reactor.drain;
       // The replay moved the marker through what the first attempt delivered; then the rest.
@@ -340,7 +338,7 @@ it.layer(layer)("ChannelDeliveryReactor", (it) => {
       const { channels, channel, reactor, markerOf } = yield* setUp(["mode-a", "mode-b", "mode-c"]);
       threadStates.set("mode-b", { runtimeMode: "auto", working: false });
       threadStates.set("mode-c", { runtimeMode: "full-access", working: false, deleted: true });
-      yield* channels.post(user, { channel, text: "secret", tags: [agent("mode-b")] });
+      yield* channels.post(user, { channel, text: "<@mode-b> secret" });
       yield* reactor.recheck(member("mode-b"));
       yield* reactor.recheck(member("mode-c"));
       yield* reactor.drain;
@@ -354,4 +352,21 @@ it.layer(layer)("ChannelDeliveryReactor", (it) => {
       );
     }),
   );
+});
+
+it("the members line names the others with their mention tokens, capped in large channels", () => {
+  const reader = member("line-me");
+  const titled = (threadId: string) => ({ threadId: ThreadId.make(threadId), title: threadId });
+  assert.strictEqual(
+    Reactor.channelMembersLine(reader, [titled("line-me")]),
+    "Members: the user and you.",
+  );
+  assert.strictEqual(
+    Reactor.channelMembersLine(reader, [titled("line-me"), titled("schema")]),
+    'Members: the user, you, "schema" <@schema>.',
+  );
+  const many = Array.from({ length: 39 }, (_, index) => titled(`agent-${index}`));
+  const line = Reactor.channelMembersLine(reader, [titled("line-me"), ...many]);
+  assert.include(line, '"agent-9" <@agent-9>, and 29 more (41 members).');
+  assert.notInclude(line, "agent-10");
 });

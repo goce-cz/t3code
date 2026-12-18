@@ -174,8 +174,7 @@ it.layer(layer)("channel toolkit", (it) => {
 
       const posted = yield* call(asThread(lead), "t3_channel_post", {
         channel,
-        text: "Can you take the changelog?",
-        tags: [peer, "user"],
+        text: `@${peer} can you take the changelog? @user FYI`,
       });
       expect(posted.ok?.note).toBeUndefined();
       const long = yield* call(asThread(lead), "t3_channel_post", {
@@ -198,9 +197,9 @@ it.layer(layer)("channel toolkit", (it) => {
       const read = yield* call(asThread(peer), "t3_channel_read", { channel, unread: true });
       expect(read.ok).toMatchObject({
         name: "release",
-        members: [{ threadId: lead }, { threadId: peer }],
+        members: [{ threadId: lead }, { threadId: peer, you: true }],
         messages: [
-          { from: lead, text: "Can you take the changelog?", tags: [peer, "user"] },
+          { from: lead, text: "<@you> can you take the changelog? <@user> FYI" },
           { from: lead },
         ],
       });
@@ -229,7 +228,7 @@ it.layer(layer)("channel toolkit", (it) => {
       const reread = yield* call(asThread(peer), "t3_channel_read", { channel });
       expect(reread.ok?.messages[0]).toMatchObject({
         text: "",
-        amendedFrom: "Can you take the changelog?",
+        amendedFrom: "<@you> can you take the changelog? <@user> FYI",
       });
 
       // A non-member reads nothing and cannot post.
@@ -273,12 +272,6 @@ it.layer(layer)("channel toolkit", (it) => {
         threadId: "mcp-channel-missing",
       });
       expect(unknown.error?.message).toContain("No thread has id");
-      const tagged = yield* call(asThread(lead), "t3_channel_post", {
-        channel,
-        text: "hi",
-        tags: [peer],
-      });
-      expect(tagged.error?.message).toContain("Invite it before tagging it");
     }),
   );
 

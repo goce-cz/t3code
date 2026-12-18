@@ -6,6 +6,7 @@ import {
   channelReadMarkers,
   channelReaderStanding,
   messageTagsUser,
+  withLegacyTagMentions,
 } from "@t3tools/client-runtime/state/channels";
 import {
   isUnknownUnionMember,
@@ -25,6 +26,7 @@ import ChatMarkdown from "../ChatMarkdown";
 import { Spinner } from "../ui/spinner";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { ChannelAgentAvatar, ChannelUserAvatar } from "./ChannelAvatar";
+import { channelMentionMarkdown, renderChannelMention } from "./ChannelMention";
 
 export function ChannelMessageList(props: {
   readonly environmentId: EnvironmentId;
@@ -51,7 +53,7 @@ export function ChannelMessageList(props: {
   if (props.messages.length === 0) {
     return (
       <div className="flex min-h-0 flex-1 items-center justify-center px-6 text-center text-sm text-muted-foreground">
-        <T>No messages yet. Tag a member with @ to ask it something.</T>
+        <T>No messages yet. Mention a member with @ to ask it something.</T>
       </div>
     );
   }
@@ -131,18 +133,15 @@ function ChannelMessageRow(props: {
       ? gt({ context: "the user, as the author of a channel message" })`You`
       : (props.author?.title ?? gt`Former member`);
   const tagsUser = messageTagsUser(message);
-  const tagLabels = message.tags.flatMap((tag) => {
-    if (isUnknownUnionMember(tag)) return [];
-    if (tag.kind === "user") {
-      return [
-        { key: "user", label: gt({ context: "a tag of the user in a channel message" })`@you` },
-      ];
-    }
-    const key = channelMemberKey(tag);
-    const title = props.membersByKey.get(key)?.title ?? gt`Former member`;
-    return [{ key, label: `@${title}` }];
-  });
   const amendment = message.amendment;
+  const mentionContext = {
+    environmentId: props.environmentId,
+    members: [...props.membersByKey.values()],
+    tags: message.tags,
+    onOpenMember: props.onOpenMember,
+  };
+  const original = channelMentionMarkdown(withLegacyTagMentions(message.text, message));
+  const amended = channelMentionMarkdown(amendment?.text ?? "");
   const openAgent = agent
     ? trigger((intent) => props.onOpenMember(agent, intent), {
         panel: agent.environmentId === props.environmentId,
@@ -150,12 +149,7 @@ function ChannelMessageRow(props: {
     : null;
   return (
     <div className="chat-content-lane px-4">
-      <div
-        className={cn(
-          "relative flex gap-3 rounded-lg px-2 py-2",
-          tagsUser && "bg-warning/8 ring-1 ring-warning/20 ring-inset",
-        )}
-      >
+      <div className={cn("relative flex gap-3 rounded-lg px-2 py-2", tagsUser && "bg-warning/5")}>
         {agent ? (
           <button
             type="button"
@@ -197,36 +191,25 @@ function ChannelMessageRow(props: {
                 m,
               )}
             </time>
-            {tagLabels.length > 0 ? (
-              <span className="flex min-w-0 flex-wrap items-baseline gap-1">
-                {tagLabels.map((tag) => (
-                  <span
-                    key={tag.key}
-                    dir="auto"
-                    className="max-w-48 truncate rounded-full bg-muted px-1.5 text-xs text-muted-foreground"
-                  >
-                    {tag.label}
-                  </span>
-                ))}
-              </span>
-            ) : null}
           </div>
           {amendment ? (
             <>
               <div className="text-muted-foreground line-through decoration-muted-foreground/60">
                 <ChatMarkdown
-                  text={message.text}
+                  text={original.markdown}
                   cwd={undefined}
                   environmentId={props.environmentId}
                   lineBreaks
+                  renderContextReference={renderChannelMention(original.targets, mentionContext)}
                 />
               </div>
               {amendment.text.length > 0 ? (
                 <ChatMarkdown
-                  text={amendment.text}
+                  text={amended.markdown}
                   cwd={undefined}
                   environmentId={props.environmentId}
                   lineBreaks
+                  renderContextReference={renderChannelMention(amended.targets, mentionContext)}
                 />
               ) : (
                 <p className="text-xs text-muted-foreground italic">
@@ -236,10 +219,11 @@ function ChannelMessageRow(props: {
             </>
           ) : (
             <ChatMarkdown
-              text={message.text}
+              text={original.markdown}
               cwd={undefined}
               environmentId={props.environmentId}
               lineBreaks
+              renderContextReference={renderChannelMention(original.targets, mentionContext)}
             />
           )}
         </div>

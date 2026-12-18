@@ -1,15 +1,17 @@
 import {
   type ChannelError,
   ChannelId,
+  type ChannelMember,
+  type ChannelMemberRef,
   type ChannelMessage,
   type ChannelParticipant,
   type ChannelRef,
   OrchestratorMcpFailure,
-  ThreadId,
   UnknownUnionMember,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 
+import { channelTextFor } from "../../../channels/channelMentions.ts";
 import * as Channels from "../../../channels/ChannelService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -23,7 +25,7 @@ import {
 import { ChannelToolkit } from "./tools.ts";
 
 /** Past this a post gets a note, never a refusal. */
-export const LONG_CHANNEL_MESSAGE_CHARS = 1500;
+const LONG_CHANNEL_MESSAGE_CHARS = 1500;
 
 const USER_HANDLE = "user";
 
@@ -60,26 +62,21 @@ const handleOf = (participant: ChannelMessage["author"]) =>
       ? USER_HANDLE
       : participant.threadId;
 
-const toolMessage = (message: ChannelMessage) => ({
+const toolMessage = (reader: ChannelMemberRef) => (message: ChannelMessage) => ({
   id: message.id,
   seq: message.seq,
   from: handleOf(message.author),
   at: message.createdAt,
-  text: message.amendment?.text ?? message.text,
-  ...(message.tags.length === 0 ? {} : { tags: message.tags.map(handleOf) }),
-  ...(message.amendment === undefined ? {} : { amendedFrom: message.text }),
+  text: channelTextFor(message.amendment?.text ?? message.text, reader),
+  ...(message.amendment === undefined ? {} : { amendedFrom: channelTextFor(message.text, reader) }),
 });
 
-const parseTags = (
-  environmentId: McpInvocationContext.McpInvocationScope["environmentId"],
-  tags: ReadonlyArray<string>,
-): ReadonlyArray<ChannelParticipant> =>
-  tags.map((tag) => {
-    const handle = tag.trim().replace(/^@/, "");
-    return handle.toLowerCase() === USER_HANDLE
-      ? { kind: "user" }
-      : { kind: "agent", environmentId, threadId: ThreadId.make(handle) };
-  });
+const toolMembers = (reader: ChannelMemberRef, members: ReadonlyArray<ChannelMember>) =>
+  members.map(({ threadId, title }) => ({
+    threadId,
+    title,
+    ...(threadId === reader.threadId ? { you: true as const } : {}),
+  }));
 
 const postNote = (text: string, deliveryHeld: boolean) => {
   const notes = [
@@ -113,25 +110,16 @@ const handlers = {
   ),
   t3_channel_post: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
-      const { scope, actor, channel, channels } = yield* context(input.channel);
+      const { actor, channel, channels } = yield* context(input.channel);
       if (channel === undefined) return yield* invalid("Pass `channel`.");
       if (input.amends !== undefined) {
-        if ((input.tags?.length ?? 0) > 0) {
-          return yield* invalid(
-            "An amendment cannot tag anyone. Post a new message to tag a member or the user.",
-          );
-        }
         const amended = yield* channels
           .amend(actor, { channel, messageId: input.amends, text: input.text })
           .pipe(Effect.mapError(channelFailure));
         return { messageId: amended.id, ...postNote(input.text, false) };
       }
       const posted = yield* channels
-        .post(actor, {
-          channel,
-          text: input.text,
-          tags: parseTags(scope.environmentId, input.tags ?? []),
-        })
+        .post(actor, { channel, text: input.text })
         .pipe(Effect.mapError(channelFailure));
       return { messageId: posted.message.id, ...postNote(input.text, posted.deliveryHeld) };
     }),
@@ -169,8 +157,8 @@ const handlers = {
         channelId: channel.channelId,
         name: page.name,
         description: page.description,
-        members: page.members.map(({ threadId, title }) => ({ threadId, title })),
-        messages: page.messages.map(toolMessage),
+        members: toolMembers(member, page.members),
+        messages: page.messages.map(toolMessage(member)),
         ...(page.before === null || unread ? {} : { older: page.before }),
         ...(unread && page.more ? { more: true } : {}),
       };
@@ -185,7 +173,7 @@ const handlers = {
         const page = yield* channels
           .memberRead(member, { channel, before: 0 })
           .pipe(Effect.mapError(channelFailure));
-        return { members: page.members.map(({ threadId, title }) => ({ threadId, title })) };
+        return { members: toolMembers(member, page.members) };
       }
       if (input.action === "leave") {
         yield* channels

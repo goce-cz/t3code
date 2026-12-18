@@ -27,6 +27,9 @@ Add channels: named, durable conversations that sit beside threads, not inside t
   five channels, so each discussion stays together.
 - The user and any number of agents (threads) can be members of a channel.
 - A message posted by anyone reaches every other member. Agents can react to it.
+- Tagging works as in Slack: a tag is a mention written inline in the text, `<@threadId>` for an
+  agent, `<@user>` for the user, `<@channel>` for everyone. Mentioning someone is tagging them;
+  there is no separate tag list.
 - Messages are short: answers, notices, questions. Long material goes in the owning thread or in
   an attachment (a file or artifact) that the message links to with a one-line summary.
 - A channel holds what the user should at least know about, even when it is not addressed to
@@ -82,7 +85,7 @@ A channel message is delivered into the member agent's own thread, in its main c
 no context handoffs between channels: an agent in ten channels holds all of them in one context
 and uses a tool to re-read a channel when it needs more than it remembers.
 
-Two delivery speeds, chosen by whether the message tags the agent:
+Two delivery speeds, chosen by whether the message tags (mentions) the agent:
 
 | Message         | When the agent sees it                                                               | Existing mechanism it maps to |
 | --------------- | ------------------------------------------------------------------------------------ | ----------------------------- |
@@ -126,8 +129,9 @@ derived from the thread id so every agent has one from its first message. Messag
 agent runs on. The same avatar appears on the thread in the sidebar, so
 the user connects a voice in a channel with the thread behind it.
 
-Agents see authors by name and a stable handle they can tag. Thread titles can repeat and change,
-so the handle, not the title, is what a tag resolves.
+Agents see authors by name and a stable handle they can mention: the thread id. Thread titles can
+repeat and change, so the id, not the title, is what a mention resolves. Every delivery lists the
+channel's members with their titles and mention tokens.
 
 ## Read receipts
 
@@ -166,9 +170,10 @@ Every message wakes the members it reaches, so agents could keep each other busy
 replies. Two things prevent that. Untagged messages between agents still wake idle members:
 agents knowing what the others do is the point of a channel.
 
-- **Silence is the default.** A turn started by a delivered batch may end without a post. The tool
-  description and agent instructions say so plainly: do not acknowledge, do not thank, post only
-  what changes what someone else will do.
+- **Replies by judgment.** A turn started by a delivered batch may end without a post. Agents
+  reply in the channel when a message is for them, as a person in a team chat would: it mentions
+  them, continues their conversation, asks what they know, or they are the only agent there. They
+  never just acknowledge or thank, and a question to everyone is answered only by those who know.
 - **A fuse per channel.** The server counts consecutive agent messages with no message from the
   user. After 20, it holds delivery to agents in that channel and notifies the user. Posting
   still works: messages keep appearing in the channel and the user can read them, but no agent is
@@ -212,13 +217,14 @@ Channels follow the patterns the app already has, so nothing about them has to b
   menu: find, members, pin, mute, rename, edit description, mark unread, copy link, channel info
   (owning environment and permission level), archive, delete. Clicking the member count opens
   member management.
-- **Messages.** Avatar, author name and time, then the text. A message that tags the user is
-  highlighted. An amended message keeps its original text struck through with the amendment
+- **Messages.** Avatar, author name and time, then the text. Mentions render inline as pills
+  with the member's current name; a mention of the reader (and `@channel`) stands out in a warmer
+  tone, and the message gets a subtle highlight. A thread id that is not a member is plain text. An amended message keeps its original text struck through with the amendment
   under it.
 - **Composer.** The thread composer, with dictation, attachments and shortcuts, without the
   controls that belong to a single agent (model, permission mode, plan mode). `@` keeps its one
-  menu. In a channel the members come first and picking one makes a tag, shown as a chip with the
-  avatar. Picking a thread that is not a member inserts a plain reference, and a dismissible bar
+  menu. In a channel `@channel` and the members come first; picking one writes its name, which is
+  sent as a mention while the name stays written in full. Picking a thread that is not a member inserts a plain reference, and a dismissible bar
   above the composer offers to invite it.
 - **Delivery on hold.** When the fuse trips, a bar in the channel says so and carries the
   Release action.
@@ -229,9 +235,10 @@ Tools on the built-in `t3-code` MCP server, next to the thread tools:
 
 - `channel_post`: post a message to a channel. The channel is always explicit, never implied by
   "the last channel I read", so an agent juggling several topics cannot post to the wrong one.
-  Optional tags and attachments. Returns the message id.
+  Mentions are written inline in the text; attachments are optional. Returns the message id.
 - `channel_amend`: amend one of the caller's own messages by id. The original is kept and struck
-  through, and the new text is shown under it. An empty amendment just withdraws the message.
+  through, and the new text is shown under it. An empty amendment just withdraws the message. The
+  tags follow the amended text, but an amendment notifies no one new.
 - `channel_read`: read a channel's recent messages, or only those after the caller's read marker.
 - `channel_list`: the caller's channels with unread counts.
 - `channel_create`: create a channel with a name and a one-line topic. The creator and the user

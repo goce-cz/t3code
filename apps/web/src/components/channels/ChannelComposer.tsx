@@ -1,14 +1,13 @@
 import {
-  channelMemberHandles,
   channelMemberKey,
   channelMentionQuery,
-  channelTagsInText,
+  channelMentionsToTokens,
 } from "@t3tools/client-runtime/state/channels";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import type { ChannelId, ChannelMember, ChannelMemberRef, EnvironmentId } from "@t3tools/contracts";
+import type { ChannelId, ChannelMember, EnvironmentId } from "@t3tools/contracts";
 import { useGT, useMessages } from "gt-react";
-import { ArrowUpIcon, PauseCircleIcon } from "lucide-react";
+import { ArrowUpIcon, AtSignIcon, PauseCircleIcon } from "lucide-react";
 import { useRef, useState, type ReactNode } from "react";
 
 import { cn } from "~/lib/utils";
@@ -28,12 +27,24 @@ import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
 import { ChannelAgentAvatar } from "./ChannelAvatar";
 
-interface TaggedMember {
-  readonly handle: string;
-  readonly member: ChannelMemberRef;
+interface PickedMention {
+  readonly name: string;
+  readonly token: string;
 }
 
-/** A plain composer for one channel: Enter sends, `@` tags a member as plain text. */
+type MentionCandidate =
+  | { readonly kind: "channel"; readonly key: string }
+  | { readonly kind: "member"; readonly key: string; readonly member: ChannelMember };
+
+const CHANNEL_MENTION = "@channel";
+
+const mentionNameOf = (member: ChannelMember) =>
+  `@${member.title.replace(/\s+/g, " ").trim() || member.threadId}`;
+
+/**
+ * A plain composer for one channel: Enter sends. A member picked from the `@` menu shows as its
+ * name and is sent as a mention token while that name stays written in full.
+ */
 export function ChannelComposer(props: {
   readonly environmentId: EnvironmentId;
   readonly channelId: ChannelId;
@@ -48,7 +59,7 @@ export function ChannelComposer(props: {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const [text, setText] = useState("");
   const [caret, setCaret] = useState(0);
-  const [tagged, setTagged] = useState<ReadonlyArray<TaggedMember>>([]);
+  const [picked, setPicked] = useState<ReadonlyArray<PickedMention>>([]);
   const [highlight, setHighlight] = useState(0);
   const [dismissedAt, setDismissedAt] = useState<number | null>(null);
   const [posting, setPosting] = useState(false);
@@ -63,32 +74,35 @@ export function ChannelComposer(props: {
     disabled: locked,
   });
 
-  const handles = channelMemberHandles(props.members);
   const mention = channelMentionQuery(text, caret);
-  const candidates =
+  const candidates: ReadonlyArray<MentionCandidate> =
     mention === null || dismissedAt === mention.start
       ? []
-      : props.members.filter((member) => {
-          const handle = handles.get(channelMemberKey(member)) ?? "";
-          return (
-            handle.startsWith(mention.query) || member.title.toLowerCase().includes(mention.query)
-          );
-        });
+      : [
+          ...("channel".startsWith(mention.query)
+            ? [{ kind: "channel" as const, key: "channel" }]
+            : []),
+          ...props.members
+            .filter((member) => member.title.toLowerCase().includes(mention.query))
+            .map((member) => ({
+              kind: "member" as const,
+              key: channelMemberKey(member),
+              member,
+            })),
+        ];
   const active = Math.min(highlight, Math.max(candidates.length - 1, 0));
 
-  const pick = (member: ChannelMember) => {
+  const pick = (candidate: MentionCandidate) => {
     if (mention === null) return;
-    const handle = handles.get(channelMemberKey(member)) ?? "agent";
-    const inserted = `@${handle} `;
+    const name = candidate.kind === "channel" ? CHANNEL_MENTION : mentionNameOf(candidate.member);
+    const token = candidate.kind === "channel" ? "<@channel>" : `<@${candidate.member.threadId}>`;
+    const inserted = `${name} `;
     const next = text.slice(0, mention.start) + inserted + text.slice(caret);
     const nextCaret = mention.start + inserted.length;
     setText(next);
     setCaret(nextCaret);
     setHighlight(0);
-    setTagged([
-      ...tagged,
-      { handle, member: { environmentId: member.environmentId, threadId: member.threadId } },
-    ]);
+    setPicked([...picked, { name, token }]);
     window.requestAnimationFrame(() => {
       const field = textareaRef.current;
       if (!field) return;
@@ -104,15 +118,14 @@ export function ChannelComposer(props: {
       environmentId,
       input: {
         channel: { ownerEnvironmentId: environmentId, channelId },
-        text: value,
-        tags: channelTagsInText(value, tagged).map((member) => ({ kind: "agent", ...member })),
+        text: channelMentionsToTokens(value, picked),
       },
     });
     setPosting(false);
     if (result._tag === "Success") {
       setText("");
       setCaret(0);
-      setTagged([]);
+      setPicked([]);
       window.requestAnimationFrame(() => textareaRef.current?.focus({ preventScroll: true }));
       return;
     }
@@ -151,8 +164,8 @@ export function ChannelComposer(props: {
                   aria-label={gt`Channel members`}
                   className="absolute inset-x-2 bottom-full z-20 mb-2 max-h-64 overflow-y-auto rounded-xl border bg-popover p-1 text-popover-foreground shadow-lg"
                 >
-                  {candidates.map((member, index) => (
-                    <li key={channelMemberKey(member)} role="presentation">
+                  {candidates.map((candidate, index) => (
+                    <li key={candidate.key} role="presentation">
                       <button
                         type="button"
                         role="option"
@@ -164,15 +177,29 @@ export function ChannelComposer(props: {
                         )}
                         onPointerDown={(event) => event.preventDefault()}
                         onMouseMove={() => setHighlight(index)}
-                        onClick={() => pick(member)}
+                        onClick={() => pick(candidate)}
                       >
-                        <ChannelAgentAvatar threadId={member.threadId} size="message" />
-                        <span dir="auto" className="min-w-0 flex-1 truncate">
-                          {member.title}
-                        </span>
-                        <span className="shrink-0 text-xs text-muted-foreground">
-                          @{handles.get(channelMemberKey(member))}
-                        </span>
+                        {candidate.kind === "channel" ? (
+                          <>
+                            <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-muted text-muted-foreground">
+                              <AtSignIcon aria-hidden className="size-4" />
+                            </span>
+                            <span className="shrink-0 font-medium">{CHANNEL_MENTION}</span>
+                            <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
+                              {gt`Everyone in this channel`}
+                            </span>
+                          </>
+                        ) : (
+                          <>
+                            <ChannelAgentAvatar
+                              threadId={candidate.member.threadId}
+                              size="message"
+                            />
+                            <span dir="auto" className="min-w-0 flex-1 truncate">
+                              {candidate.member.title}
+                            </span>
+                          </>
+                        )}
                       </button>
                     </li>
                   ))}
@@ -207,8 +234,8 @@ export function ChannelComposer(props: {
                         }
                         if (event.key === "Enter" || event.key === "Tab") {
                           event.preventDefault();
-                          const member = candidates[active];
-                          if (member) pick(member);
+                          const candidate = candidates[active];
+                          if (candidate) pick(candidate);
                           return;
                         }
                         if (event.key === "Escape" && mention !== null) {

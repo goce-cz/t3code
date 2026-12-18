@@ -89,6 +89,7 @@ export const ChannelMessage = Schema.Struct({
   author: ForwardCompatibleUnion(channelParticipantMembers, "kind"),
   /** The original text, kept when the message is amended. */
   text: Schema.String,
+  /** Who the mentions in the text tag (in the amendment's text once amended); `<@channel>` expanded. */
   tags: ForwardCompatibleUnionArray(channelParticipantMembers, "kind"),
   createdAt: IsoDateTime,
   amendment: Schema.optionalKey(ChannelMessageAmendment),
@@ -182,10 +183,17 @@ export const ChannelCreateInput = Schema.Struct({
 });
 export type ChannelCreateInput = typeof ChannelCreateInput.Type;
 
+/**
+ * A mention written in a message's text: `<@user>`, `<@channel>` (every member) or
+ * `<@threadId>`. The server derives a message's `tags` from them. A new RegExp per call, since
+ * a global pattern carries `lastIndex`.
+ */
+export const channelMentionPattern = () => /<@([^\s<>@]+)>/g;
+
+/** Mentions in `text` make the tags; there is no separate tag list. */
 export const ChannelPostInput = Schema.Struct({
   channel: ChannelRef,
   text: ChannelMessageText,
-  tags: Schema.Array(ChannelParticipant),
 });
 export type ChannelPostInput = typeof ChannelPostInput.Type;
 

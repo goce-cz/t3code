@@ -1,5 +1,7 @@
 import {
+  channelMentionPattern,
   isUnknownUnionMember,
+  ThreadId,
   WS_METHODS,
   type ChannelId,
   type ChannelMember,
@@ -273,40 +275,6 @@ export function channelReaderStanding(input: {
   return "pending";
 }
 
-function handleBase(title: string) {
-  const base = title
-    .normalize("NFKD")
-    .replace(/[̀-ͯ]/g, "")
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}]+/gu, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 32)
-    .replace(/-+$/, "");
-  return base.length > 0 ? base : "agent";
-}
-
-/**
- * The text a tag of each member shows in a message: its title as a slug, made unique within the
- * channel. The stored tag is the member ref; the handle is only what the reader sees.
- */
-export function channelMemberHandles(
-  members: ReadonlyArray<ChannelMember>,
-): ReadonlyMap<string, string> {
-  const counts = new Map<string, number>();
-  for (const member of members) {
-    const base = handleBase(member.title);
-    counts.set(base, (counts.get(base) ?? 0) + 1);
-  }
-  return new Map(
-    members.map((member) => {
-      const base = handleBase(member.title);
-      const unique = counts.get(base) === 1;
-      const suffix = member.threadId.replace(/[^a-z0-9]/gi, "").slice(-4);
-      return [channelMemberKey(member), unique ? base : `${base}-${suffix}`] as const;
-    }),
-  );
-}
-
 /** The `@` query at the caret, when the caret ends a word that starts with `@`. */
 export function channelMentionQuery(
   text: string,
@@ -318,23 +286,71 @@ export function channelMentionQuery(
   return { start: caret - match[2]!.length - 1, query: match[2]!.toLowerCase() };
 }
 
-/** Tags recorded while composing, kept only for handles still written in the text. */
-export function channelTagsInText(
-  text: string,
-  tagged: ReadonlyArray<{ readonly handle: string; readonly member: ChannelMemberRef }>,
-): ReadonlyArray<ChannelMemberRef> {
-  const seen = new Set<string>();
-  return tagged.flatMap(({ handle, member }) => {
-    const key = channelMemberKey(member);
-    if (seen.has(key)) return [];
-    const escaped = handle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    if (!new RegExp(`(^|\\s)@${escaped}(?![\\p{L}\\p{N}_-])`, "u").test(text)) return [];
-    seen.add(key);
-    return [{ environmentId: member.environmentId, threadId: member.threadId }];
-  });
+export type ChannelMentionTarget =
+  | { readonly kind: "user" }
+  | { readonly kind: "channel" }
+  | { readonly kind: "thread"; readonly threadId: ThreadId };
+
+export type ChannelTextSegment =
+  | { readonly kind: "text"; readonly text: string }
+  | { readonly kind: "mention"; readonly target: ChannelMentionTarget };
+
+/** A message's text as plain runs and the mention tokens between them. */
+export function splitChannelMentions(text: string): ReadonlyArray<ChannelTextSegment> {
+  const segments: Array<ChannelTextSegment> = [];
+  let at = 0;
+  for (const match of text.matchAll(channelMentionPattern())) {
+    if (match.index > at) segments.push({ kind: "text", text: text.slice(at, match.index) });
+    const target = match[1]!;
+    segments.push({
+      kind: "mention",
+      target:
+        target === "user" || target === "channel"
+          ? { kind: target }
+          : { kind: "thread", threadId: ThreadId.make(target) },
+    });
+    at = match.index + match[0].length;
+  }
+  if (at < text.length) segments.push({ kind: "text", text: text.slice(at) });
+  return segments;
 }
 
-export const CHANNEL_MARK_READ_THROTTLE_MS = 2_000;
+/**
+ * Messages from before mentions were inline carry tags their text does not show. Those, and only
+ * those, get the tags written in front of the text.
+ */
+export function withLegacyTagMentions(
+  text: string,
+  message: Pick<ChannelMessage, "text" | "tags" | "amendment">,
+): string {
+  const hasToken = (value: string) => channelMentionPattern().test(value);
+  if (hasToken(message.text) || hasToken(message.amendment?.text ?? "")) return text;
+  const tokens = message.tags.flatMap((tag) =>
+    isUnknownUnionMember(tag) ? [] : [tag.kind === "user" ? "<@user>" : `<@${tag.threadId}>`],
+  );
+  return tokens.length === 0 ? text : `${tokens.join(" ")} ${text}`;
+}
+
+/**
+ * Names the composer inserted from its `@` menu, replaced by their tokens where the exact name is
+ * still written. Each pick claims the first occurrence left, so a name typed by hand stays text.
+ */
+export function channelMentionsToTokens(
+  text: string,
+  picked: ReadonlyArray<{ readonly name: string; readonly token: string }>,
+): string {
+  let next = text;
+  for (const { name, token } of picked) {
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    next = next.replace(
+      new RegExp(`(?<![\\p{L}\\p{N}_<])${escaped}(?![\\p{L}\\p{N}_-])`, "u"),
+      () => token,
+    );
+  }
+  return next;
+}
+
+const CHANNEL_MARK_READ_THROTTLE_MS = 2_000;
 
 /**
  * When to tell the server the user has read up to the latest message: at once, after the

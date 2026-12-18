@@ -82,20 +82,28 @@ it.layer(layer)("ChannelService", (it) => {
         .pipe(Effect.flip);
       assert.include(refused.message, "exactly the channel's mode");
       const outsider = yield* channels
-        .post(agent("thread-auto"), { channel, text: "hi", tags: [] })
+        .post(agent("thread-auto"), { channel, text: "hi" })
         .pipe(Effect.flip);
       assert.include(outsider.message, "Only members");
-      const untaggable = yield* channels
-        .post(agent("thread-full-a"), { channel, text: "hi", tags: [agent("thread-full-b")] })
-        .pipe(Effect.flip);
-      assert.include(untaggable.message, "not a member");
+      const nonMember = yield* channels.post(agent("thread-full-a"), {
+        channel,
+        text: "hi <@thread-full-b>",
+      });
+      assert.deepStrictEqual(
+        [nonMember.message.text, nonMember.message.tags],
+        ["hi <@thread-full-b>", []],
+      );
+      yield* channels.markRead({ channel });
 
       const question = yield* channels.post(agent("thread-full-a"), {
         channel,
-        text: "Which branch?",
-        tags: [user],
+        text: "@user Which branch?",
       });
-      yield* channels.post(agent("thread-full-a"), { channel, text: "Tests pass.", tags: [] });
+      assert.deepStrictEqual(
+        [question.message.text, question.message.tags],
+        ["<@user> Which branch?", [user]],
+      );
+      yield* channels.post(agent("thread-full-a"), { channel, text: "Tests pass." });
       const unread = yield* shellOf(channel);
       assert.deepStrictEqual(
         [unread.memberCount, unread.unreadCount, unread.unreadTagCount],
@@ -118,8 +126,18 @@ it.layer(layer)("ChannelService", (it) => {
         messageId: question.message.id,
         text: "Answered above, no need.",
       });
-      assert.strictEqual(amended.text, "Which branch?");
+      assert.strictEqual(amended.text, "<@user> Which branch?");
       assert.strictEqual(amended.amendment?.text, "Answered above, no need.");
+      assert.deepStrictEqual(amended.tags, []);
+      const reasked = yield* channels.amend(agent("thread-full-a"), {
+        channel,
+        messageId: question.message.id,
+        text: "@channel Which branch, main or next?",
+      });
+      assert.deepStrictEqual(
+        [reasked.amendment?.text, reasked.tags],
+        ["<@channel> Which branch, main or next?", [user]],
+      );
 
       const own = yield* channels.create(agent("thread-auto"), {
         ownerEnvironmentId: environmentId,
@@ -132,7 +150,6 @@ it.layer(layer)("ChannelService", (it) => {
         .post(user, {
           channel: { ...channel, ownerEnvironmentId: EnvironmentId.make("environment-peer") },
           text: "hi",
-          tags: [],
         })
         .pipe(Effect.flip);
       assert.include(foreign.message, "owned by this environment");
@@ -154,7 +171,7 @@ it.layer(layer)("ChannelService", (it) => {
       });
       const postAs = (threadId: string, count: number) =>
         Effect.forEach(Array.from({ length: count }), () =>
-          channels.post(agent(threadId), { channel, text: "reply", tags: [] }),
+          channels.post(agent(threadId), { channel, text: "reply" }),
         );
 
       const subscribed = yield* Deferred.make<void>();
@@ -169,7 +186,7 @@ it.layer(layer)("ChannelService", (it) => {
 
       const beforeReset = yield* postAs("thread-full-a", 19);
       assert.isFalse(beforeReset.at(-1)?.deliveryHeld);
-      yield* channels.post(user, { channel, text: "Keep it short.", tags: [] });
+      yield* channels.post(user, { channel, text: "Keep it short." });
       const afterReset = yield* postAs("thread-full-b", 19);
       assert.isFalse(afterReset.at(-1)?.deliveryHeld);
       const [tripped] = yield* postAs("thread-full-a", 1);
@@ -201,7 +218,7 @@ it.layer(layer)("ChannelService", (it) => {
       });
       const channel = { ownerEnvironmentId: environmentId, channelId: created.channelId };
       yield* Effect.forEach(Array.from({ length: 60 }), (_, index) =>
-        channels.post(user, { channel, text: `message ${index + 1}`, tags: [] }),
+        channels.post(user, { channel, text: `message ${index + 1}` }),
       );
 
       const [snapshot] = yield* channels
@@ -219,9 +236,7 @@ it.layer(layer)("ChannelService", (it) => {
       );
 
       const large = "x".repeat(30 * 1024);
-      yield* Effect.forEach([1, 2, 3], () =>
-        channels.post(user, { channel, text: large, tags: [] }),
-      );
+      yield* Effect.forEach([1, 2, 3], () => channels.post(user, { channel, text: large }));
       const bounded = yield* channels.history(channel, 64);
       assert.deepStrictEqual(
         bounded.messages.map((message) => message.seq),
