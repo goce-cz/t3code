@@ -885,6 +885,9 @@ function summaryActionPriority(action: ToolGroupAction | T3McpToolSummaryAction)
     case "attachment-prepare":
     case "attachment-discard":
     case "attachment-send":
+    case "channel-create":
+    case "channel-post":
+    case "channel-members":
       return 0;
     case "other":
     case "update":

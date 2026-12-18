@@ -1,0 +1,151 @@
+import {
+  ChannelId,
+  ChannelMessageId,
+  IsoDateTime,
+  NonNegativeInt,
+  OrchestratorMcpFailure,
+  ThreadId,
+  TrimmedNonEmptyString,
+} from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
+import { McpSchema, Tool, Toolkit } from "effect/ai";
+
+import * as ChannelService from "../../../channels/ChannelService.ts";
+import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
+import * as McpInvocationContext from "../../McpInvocationContext.ts";
+
+// Channel tools act as the calling thread, so outside clients never see them. Delegated
+// subagents do: they take part once someone invites them.
+const dependencies = [
+  McpInvocationContext.McpInvocationContext,
+  ThreadManagementService.ThreadManagementService,
+  ChannelService.ChannelService,
+];
+
+const ChannelMember = Schema.Struct({ threadId: ThreadId, title: Schema.String });
+
+/** `from` and `tags` hold "user" or a member's thread id. */
+const ChannelToolMessage = Schema.Struct({
+  id: ChannelMessageId,
+  seq: NonNegativeInt,
+  from: Schema.String,
+  at: IsoDateTime,
+  text: Schema.String,
+  tags: Schema.optional(Schema.Array(Schema.String)),
+  /** The text before its author amended it; an empty `text` withdrew it. */
+  amendedFrom: Schema.optional(Schema.String),
+});
+
+const CreateTool = Tool.make("t3_channel_create", {
+  description:
+    "Create a channel for one task. You and the user are members; members must run in your runtime mode.",
+  parameters: Schema.Struct({
+    name: TrimmedNonEmptyString.check(Schema.isMaxLength(80)),
+    description: Schema.String.check(Schema.isMaxLength(500)).annotate({
+      description: "One line.",
+    }),
+  }),
+  success: Schema.Struct({ channelId: ChannelId, name: Schema.String }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies,
+})
+  .annotate(Tool.Title, "Create a channel")
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, false)
+  .annotate(Tool.OpenWorld, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+// Readonly like send_to_user: it only talks, so plan mode may ask its questions here.
+const PostTool = Tool.make("t3_channel_post", {
+  description:
+    "Post to a channel. Only what changes what others will do; never acknowledge or thank. Short, one point; link long material. `tags`: members' thread ids or \"user\", only when they must act (the user: an answer or decision). `amends`: your earlier message's id, e.g. a question no longer needing an answer.",
+  parameters: Schema.Struct({
+    channel: ChannelId,
+    text: Schema.String.check(Schema.isMaxLength(100_000)),
+    tags: Schema.optional(Schema.Array(Schema.String)),
+    amends: Schema.optional(ChannelMessageId),
+  }),
+  success: Schema.Struct({
+    messageId: ChannelMessageId,
+    note: Schema.optional(Schema.String),
+  }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies,
+})
+  .annotate(Tool.Title, "Post to a channel")
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, false)
+  .annotate(Tool.OpenWorld, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const ReadTool = Tool.make("t3_channel_read", {
+  description:
+    "No `channel`: your channels and unread counts. With one: its newest messages; `unread` for those after your read marker; `before` (a seq) pages back.",
+  parameters: Schema.Struct({
+    channel: Schema.optional(ChannelId),
+    unread: Schema.optional(Schema.Boolean),
+    before: Schema.optional(NonNegativeInt),
+  }),
+  success: Schema.Union([
+    Schema.Struct({
+      channels: Schema.Array(
+        Schema.Struct({
+          channelId: ChannelId,
+          name: Schema.String,
+          description: Schema.String,
+          unread: NonNegativeInt,
+          unreadTags: NonNegativeInt,
+          deliveryHeld: Schema.optional(Schema.Boolean),
+        }),
+      ),
+    }),
+    Schema.Struct({
+      channelId: ChannelId,
+      name: Schema.String,
+      description: Schema.String,
+      members: Schema.Array(ChannelMember),
+      messages: Schema.Array(ChannelToolMessage),
+      /** Pass as `before` for older messages. */
+      older: Schema.optional(NonNegativeInt),
+      /** Newer unread messages remain: read again with `unread`. */
+      more: Schema.optional(Schema.Boolean),
+    }),
+  ]),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies,
+})
+  .annotate(Tool.Title, "Read a channel")
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, false)
+  .annotate(Tool.OpenWorld, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const MembersTool = Tool.make("t3_channel_members", {
+  description:
+    "A channel's members: list, invite or remove a thread by `threadId`, or leave. Invitees must run in the channel's runtime mode.",
+  parameters: Schema.Struct({
+    channel: ChannelId,
+    action: Schema.Literals(["list", "invite", "remove", "leave"]),
+    threadId: Schema.optional(ThreadId),
+  }),
+  success: Schema.Union([
+    Schema.Struct({ members: Schema.Array(ChannelMember) }),
+    Schema.Struct({ invited: ChannelMember }),
+    Schema.Struct({ removed: ThreadId }),
+  ]),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies,
+})
+  .annotate(Tool.Title, "Manage channel members")
+  .annotate(Tool.Destructive, true)
+  .annotate(Tool.Idempotent, false)
+  .annotate(Tool.OpenWorld, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+export const ChannelToolkit = Toolkit.make(CreateTool, PostTool, ReadTool, MembersTool);

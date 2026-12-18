@@ -165,8 +165,43 @@ export class ChannelService extends Context.Service<
       readonly lastReadSeq: number;
     }) => Effect.Effect<void, ChannelError>;
     readonly releaseHold: (channel: ChannelRef) => Effect.Effect<void, ChannelError>;
+    /** The channels an agent is in, with what it has not read yet. */
+    readonly memberChannels: (
+      member: ChannelMemberRef,
+    ) => Effect.Effect<ReadonlyArray<MemberChannel>, ChannelError>;
+    /**
+     * What a member reads: the oldest messages after its read marker (`unread`), those before
+     * `before`, or the newest page. Only members read; the read marker stays where it was.
+     */
+    readonly memberRead: (
+      member: ChannelMemberRef,
+      input: {
+        readonly channel: ChannelRef;
+        readonly unread?: boolean | undefined;
+        readonly before?: number | undefined;
+      },
+    ) => Effect.Effect<MemberReadPage, ChannelError>;
   }
 >()("t3/channels/ChannelService") {}
+
+export interface MemberChannel {
+  readonly shell: ChannelShell;
+  readonly lastReadSeq: number;
+  /** Messages from others after the member's read marker. */
+  readonly unreadCount: number;
+  /** Of those, the ones that tag the member. */
+  readonly unreadTagCount: number;
+}
+
+export interface MemberReadPage extends ChannelMessagesPage {
+  readonly name: string;
+  readonly description: string;
+  readonly members: ReadonlyArray<ChannelMember>;
+  /** The member's read marker before this read. */
+  readonly lastReadSeq: number;
+  /** Messages newer than this page exist. */
+  readonly more: boolean;
+}
 
 type ChannelChange =
   | { readonly _tag: "shell"; readonly channelId: ChannelId }
@@ -1035,7 +1070,109 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
     );
   });
 
+  /** The oldest messages after `after`, bounded like `readPage`. */
+  const readPageAfter = Effect.fnUntraced(function* (
+    sql: SqlClient.SqlClient,
+    channelId: ChannelId,
+    after: number,
+  ) {
+    const rows = yield* sql<MessageRow>`
+      SELECT ${sql.literal(messageColumns)} FROM (
+        SELECT *, SUM(length(CAST(text AS BLOB)) + COALESCE(length(CAST(amended_text AS BLOB)), 0)
+            + length(tags_json)) OVER (ORDER BY seq) AS running_bytes
+        FROM (
+          SELECT * FROM channel_messages WHERE channel_id = ${channelId} AND seq > ${after}
+          ORDER BY seq LIMIT ${PAGE_MESSAGES}
+        )
+      )
+      WHERE running_bytes <= ${PAGE_BYTES} OR seq = (
+        SELECT MIN(seq) FROM channel_messages WHERE channel_id = ${channelId} AND seq > ${after}
+      )
+      ORDER BY seq
+    `.pipe(NodeSqliteClient.readOnly);
+    const messages = yield* Effect.forEach(rows, toMessage);
+    const oldest = messages[0]?.seq;
+    return { messages, before: oldest !== undefined && oldest > 1 ? oldest : null };
+  });
+
+  const memberChannels: ChannelService["Service"]["memberChannels"] = Effect.fn(
+    "ChannelService.memberChannels",
+  )(function* (member) {
+    const sql = yield* database;
+    return yield* Effect.gen(function* () {
+      const rows = yield* sql<{
+        readonly channelId: string;
+        readonly lastReadSeq: number;
+        readonly unreadCount: number;
+        readonly unreadTagCount: number;
+      }>`
+        SELECT m.channel_id AS "channelId", m.last_read_seq AS "lastReadSeq",
+          (SELECT COUNT(*) FROM channel_messages x
+            WHERE x.channel_id = m.channel_id AND x.seq > m.last_read_seq
+              AND NOT (x.author_kind = 'agent' AND x.author_environment_id = m.environment_id
+                AND x.author_thread_id = m.thread_id)) AS "unreadCount",
+          (SELECT COUNT(*) FROM channel_messages x
+            WHERE x.channel_id = m.channel_id AND x.seq > m.last_read_seq
+              AND EXISTS (SELECT 1 FROM json_each(x.tags_json) t
+                WHERE json_extract(t.value, '$.environmentId') = m.environment_id
+                  AND json_extract(t.value, '$.threadId') = m.thread_id)) AS "unreadTagCount"
+        FROM channel_members m
+        WHERE m.environment_id = ${member.environmentId} AND m.thread_id = ${member.threadId}
+      `.pipe(NodeSqliteClient.readOnly);
+      const result: Array<MemberChannel> = [];
+      for (const row of rows) {
+        const shell = yield* readShell(sql, ChannelId.make(row.channelId));
+        if (shell === undefined) continue;
+        result.push({
+          shell,
+          lastReadSeq: row.lastReadSeq,
+          unreadCount: row.unreadCount,
+          unreadTagCount: row.unreadTagCount,
+        });
+      }
+      return result;
+    }).pipe(storageError("Could not read the channels."));
+  });
+
+  const memberRead: ChannelService["Service"]["memberRead"] = Effect.fn(
+    "ChannelService.memberRead",
+  )(function* (member, input) {
+    const { channelId } = input.channel;
+    yield* requireLocal(input.channel);
+    const sql = yield* database;
+    const read = yield* Effect.gen(function* () {
+      const row = yield* readChannelRow(sql, channelId);
+      const [state] = yield* sql<{ readonly lastReadSeq: number }>`
+        SELECT last_read_seq AS "lastReadSeq" FROM channel_members
+        WHERE channel_id = ${channelId} AND environment_id = ${member.environmentId}
+          AND thread_id = ${member.threadId}
+      `;
+      if (state === undefined) {
+        return yield* fail("Only members of the channel can read it.", { channelId });
+      }
+      const [shell] = yield* sql<{ readonly name: string; readonly description: string }>`
+        SELECT name, description FROM channels WHERE channel_id = ${channelId}
+      `;
+      const page =
+        input.unread === true
+          ? yield* readPageAfter(sql, channelId, state.lastReadSeq)
+          : yield* readPage(sql, channelId, input.before ?? row.lastSeq + 1);
+      const newest = page.messages.at(-1)?.seq;
+      return {
+        name: shell?.name ?? "",
+        description: shell?.description ?? "",
+        ...page,
+        lastReadSeq: state.lastReadSeq,
+        more: newest !== undefined && newest < row.lastSeq,
+        members: yield* readMembers(sql, channelId),
+      };
+    }).pipe(storageError("Could not read the channel's messages.", channelId));
+    return { ...read, members: yield* Effect.forEach(read.members, withCurrentTitle) };
+  });
+
   return ChannelService.of({
+    memberChannels,
+    memberRead,
     subscribeChannels,
     subscribeChannel,
     history,

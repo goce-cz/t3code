@@ -96,6 +96,10 @@ export type T3McpToolSummaryAction =
   | "html-preview"
   | "html-render"
   | "send-to-user"
+  | "channel-create"
+  | "channel-post"
+  | "channel-read"
+  | "channel-members"
   | "feedback"
   | "tool-search";
 
@@ -486,6 +490,10 @@ const T3_MCP_TOOL_DEFINITIONS = {
   html_preview: tool(["Preview", "Previewing", "Previewed", "an HTML page"], "html-preview"),
   html_render: tool(["Render", "Rendering", "Rendered", "an HTML page"], "html-render"),
   send_to_user: tool(["Send", "Sending", "Sent", "a message"], "send-to-user"),
+  t3_channel_create: tool(["Create", "Creating", "Created", "a channel"], "channel-create"),
+  t3_channel_post: tool(["Post", "Posting", "Posted", "to a channel"], "channel-post"),
+  t3_channel_read: tool(["Read", "Reading", "Read", "channels"], "channel-read"),
+  t3_channel_members: tool(["Manage", "Managing", "Managed", "channel members"], "channel-members"),
   t3_feedback: tool(["Write", "Writing", "Wrote", "T3 feedback"], "feedback"),
   tool_search: tool(["Search", "Searching", "Searched", "T3 tools"], "tool-search"),
 } satisfies Record<string, T3McpToolDefinition>;

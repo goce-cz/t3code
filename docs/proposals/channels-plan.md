@@ -65,6 +65,12 @@ Each slice ends with `vp run check <paths>` clean and focused tests passing.
    unread and tag notifications.
 5. **Cross-machine.** A sync follower on the side that holds the peer link, a mirror on the other
    side, link-capped permission checks.
+   The channel's message column has the same maximum width as a thread's timeline, so a channel
+   does not stretch across a wide window.
+   **4b. Right panel.** The right panel belongs to a thread today and disappears on the channel
+   page. Clicking an agent in a channel opens that agent's thread in the right panel beside the
+   channel, the way subagent threads already open there. After that, a channel can itself open in
+   the right panel beside a thread or another channel.
 6. **Polish.** Rich composer with chips, the invite bar, attachments, agent avatars on thread
    rows, pin, find, copy link.
 

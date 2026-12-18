@@ -1159,6 +1159,98 @@ export function summarizeT3ToolCalls(
           );
       break;
     }
+    case "channel-create": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Created ${{ count }} channel`,
+                other: part`Created ${{ count }} channels`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to create ${{ count }} channel`,
+                other: part`Tried to create ${{ count }} channels`,
+              },
+            )}`,
+          );
+      break;
+    }
+    case "channel-post": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Posted ${{ count }} channel message`,
+                other: part`Posted ${{ count }} channel messages`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to post ${{ count }} channel message`,
+                other: part`Tried to post ${{ count }} channel messages`,
+              },
+            )}`,
+          );
+      break;
+    }
+    case "channel-read": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Read channels ${{ count }} time`,
+                other: part`Read channels ${{ count }} times`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to read channels ${{ count }} time`,
+                other: part`Tried to read channels ${{ count }} times`,
+              },
+            )}`,
+          );
+      break;
+    }
+    case "channel-members": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Managed channel members ${{ count }} time`,
+                other: part`Managed channel members ${{ count }} times`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to manage channel members ${{ count }} time`,
+                other: part`Tried to manage channel members ${{ count }} times`,
+              },
+            )}`,
+          );
+      break;
+    }
     // In on-request mode the user still decides whether to send, so this says "wrote", not "sent".
     case "feedback": {
       const count = selected.length;

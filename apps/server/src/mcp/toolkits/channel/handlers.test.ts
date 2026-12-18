@@ -1,0 +1,313 @@
+import { expect, it } from "@effect/vitest";
+import {
+  EnvironmentId,
+  EventId,
+  MessageId,
+  type OrchestrationV2DomainEvent,
+  type OrchestrationV2ThreadShell,
+  ProviderInstanceId,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import { McpSchema, McpServer } from "effect/ai";
+
+import * as McpToolkitSupport from "../../../../testkit/McpToolkitSupport.ts";
+import * as Channels from "../../../channels/ChannelService.ts";
+import * as ServerEnvironment from "../../../environment/ServerEnvironment.ts";
+import * as EventSink from "../../../orchestration-v2/EventSink.ts";
+import * as McpHttpServer from "../../McpHttpServer.ts";
+import * as McpInvocationContext from "../../McpInvocationContext.ts";
+import * as McpToolAccessTestkit from "../../McpToolAccess.testkit.ts";
+
+const environmentId = EnvironmentId.make("mcp-channel-environment");
+const lead = ThreadId.make("mcp-channel-lead");
+const peer = ThreadId.make("mcp-channel-peer");
+const narrow = ThreadId.make("mcp-channel-narrow");
+const fenced = ThreadId.make("mcp-channel-fenced");
+
+const threads: ReadonlyArray<OrchestrationV2ThreadShell> = [
+  McpToolAccessTestkit.liveThreadShell(lead, { activeRunId: RunId.make("run:lead") }),
+  McpToolAccessTestkit.liveThreadShell(peer, { activeRunId: RunId.make("run:peer") }),
+  McpToolAccessTestkit.liveThreadShell(narrow, {
+    runtimeMode: "approval-required",
+    activeRunId: RunId.make("run:narrow"),
+  }),
+  {
+    ...McpToolAccessTestkit.liveThreadShell(fenced, { activeRunId: RunId.make("run:fenced") }),
+    linkOrigin: { sessionId: "link-session", label: "Laptop", access: "auto-accept-edits" },
+  },
+];
+
+const seedThreads = Layer.effectDiscard(
+  Effect.gen(function* () {
+    const eventSink = yield* EventSink.EventSinkV2;
+    const events = threads.flatMap((shell, index): ReadonlyArray<OrchestrationV2DomainEvent> => [
+      {
+        id: EventId.make(`seed:channel:thread:${index}`),
+        type: "thread.created",
+        threadId: shell.id,
+        occurredAt: shell.createdAt,
+        payload: McpToolAccessTestkit.idleThreadProjection(shell).thread,
+      },
+      {
+        id: EventId.make(`seed:channel:run:${index}`),
+        type: "run.created",
+        threadId: shell.id,
+        runId: shell.activeRunId!,
+        occurredAt: shell.createdAt,
+        payload: {
+          id: shell.activeRunId!,
+          threadId: shell.id,
+          ordinal: 1,
+          providerInstanceId: shell.providerInstanceId,
+          modelSelection: shell.modelSelection,
+          providerThreadId: null,
+          userMessageId: MessageId.make(`msg:channel:${index}`),
+          rootNodeId: null,
+          activeAttemptId: null,
+          status: "running",
+          requestedAt: shell.createdAt,
+          startedAt: null,
+          completedAt: null,
+          checkpointId: null,
+          contextHandoffId: null,
+        },
+      },
+    ]);
+    yield* eventSink.write({ events });
+  }),
+);
+
+const layerBase = McpToolkitSupport.makeMcpTestBaseLayer({
+  prefix: "t3-mcp-channel-",
+  name: "mcp-channel",
+  environmentDescriptor: {
+    environmentId,
+    label: "Test",
+    platform: { os: "linux", arch: "x64" },
+    serverVersion: "0.0.0",
+    capabilities: { repositoryIdentity: false },
+  },
+});
+
+const layer = McpHttpServer.layerChannelToolkit.pipe(
+  Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+  Layer.provideMerge(Channels.layerMemory),
+  Layer.provideMerge(
+    Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
+      getEnvironmentId: Effect.succeed(environmentId),
+    }),
+  ),
+  Layer.provideMerge(seedThreads.pipe(Layer.provideMerge(layerBase))),
+);
+
+const client = McpSchema.McpServerClient.of({
+  clientId: 1,
+  protocolVersion: "2025-06-18",
+  clientCapabilities: {},
+  clientInfo: { name: "mcp-channel", version: "1" },
+  initializePayload: {
+    protocolVersion: "2025-06-18",
+    capabilities: {},
+    clientInfo: { name: "mcp-channel", version: "1" },
+  },
+  getClient: Effect.die("unused"),
+});
+
+const asThread = (threadId: ThreadId): McpInvocationContext.McpInvocationScope => ({
+  environmentId,
+  requestNamespace: `mcp-channel:${threadId}`,
+  thread: {
+    threadId,
+    providerSessionId: `session:${threadId}`,
+    providerInstanceId: ProviderInstanceId.make("codex"),
+  },
+  client: undefined,
+  issuedAt: 0,
+  capabilities: new Set(["orchestration"]),
+});
+
+const call = (
+  scope: McpInvocationContext.McpInvocationScope,
+  name: string,
+  args: Record<string, unknown>,
+) =>
+  Effect.gen(function* () {
+    const server = yield* McpServer.McpServer;
+    const result = yield* server
+      .callTool({ name, arguments: args })
+      .pipe(
+        Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+        Effect.provideService(McpSchema.McpServerClient, client),
+      );
+    const text = result.content[0];
+    const error: { readonly message: string } | undefined =
+      result.isError === true
+        ? { message: text?.type === "text" ? String(JSON.parse(text.text).message) : "" }
+        : undefined;
+    // Tool results are checked by shape below; their schemas are the toolkit's.
+    const ok = (result.isError === true ? undefined : result.structuredContent) as
+      | Record<string, any>
+      | undefined;
+    return { error, ok };
+  });
+
+it.layer(layer)("channel toolkit", (it) => {
+  it.effect("creates, posts and reads as the calling thread, and moves its read marker", () =>
+    Effect.gen(function* () {
+      const created = yield* call(asThread(lead), "t3_channel_create", {
+        name: "release",
+        description: "Ship 1.2",
+      });
+      const channel = created.ok!.channelId as string;
+      expect(
+        (yield* call(asThread(lead), "t3_channel_members", {
+          channel,
+          action: "invite",
+          threadId: peer,
+        })).ok,
+      ).toEqual({
+        invited: { threadId: peer, title: peer },
+      });
+
+      const posted = yield* call(asThread(lead), "t3_channel_post", {
+        channel,
+        text: "Can you take the changelog?",
+        tags: [peer, "user"],
+      });
+      expect(posted.ok?.note).toBeUndefined();
+      const long = yield* call(asThread(lead), "t3_channel_post", {
+        channel,
+        text: "x".repeat(2000),
+      });
+      expect(long.ok?.note).toContain("long for a channel");
+
+      expect((yield* call(asThread(peer), "t3_channel_read", {})).ok).toEqual({
+        channels: [
+          {
+            channelId: channel,
+            name: "release",
+            description: "Ship 1.2",
+            unread: 2,
+            unreadTags: 1,
+          },
+        ],
+      });
+      const read = yield* call(asThread(peer), "t3_channel_read", { channel, unread: true });
+      expect(read.ok).toMatchObject({
+        name: "release",
+        members: [{ threadId: lead }, { threadId: peer }],
+        messages: [
+          { from: lead, text: "Can you take the changelog?", tags: [peer, "user"] },
+          { from: lead },
+        ],
+      });
+      expect((yield* call(asThread(peer), "t3_channel_read", {})).ok?.channels[0]).toMatchObject({
+        unread: 0,
+        unreadTags: 0,
+      });
+      expect(
+        (yield* call(asThread(peer), "t3_channel_read", { channel, unread: true })).ok?.messages,
+      ).toEqual([]);
+
+      // Only the author amends.
+      const messageId = posted.ok!.messageId as string;
+      const foreign = yield* call(asThread(peer), "t3_channel_post", {
+        channel,
+        text: "Never mind",
+        amends: messageId,
+      });
+      expect(foreign.error?.message).toContain("Only the author");
+      const amended = yield* call(asThread(lead), "t3_channel_post", {
+        channel,
+        text: "",
+        amends: messageId,
+      });
+      expect(amended.ok).toEqual({ messageId });
+      const reread = yield* call(asThread(peer), "t3_channel_read", { channel });
+      expect(reread.ok?.messages[0]).toMatchObject({
+        text: "",
+        amendedFrom: "Can you take the changelog?",
+      });
+
+      // A non-member reads nothing and cannot post.
+      const outsider = yield* call(asThread(narrow), "t3_channel_read", { channel });
+      expect(outsider.error?.message).toContain("Only members");
+    }),
+  );
+
+  it.effect("refuses invites across permission levels and across link fences", () =>
+    Effect.gen(function* () {
+      const created = yield* call(asThread(lead), "t3_channel_create", {
+        name: "fences",
+        description: "",
+      });
+      const channel = created.ok!.channelId as string;
+      const acrossModes = yield* call(asThread(lead), "t3_channel_members", {
+        channel,
+        action: "invite",
+        threadId: narrow,
+      });
+      expect(acrossModes.error?.message).toContain("exactly the channel's mode");
+      const acrossLinks = yield* call(asThread(lead), "t3_channel_members", {
+        channel,
+        action: "invite",
+        threadId: fenced,
+      });
+      expect(acrossLinks.error?.message).toContain("started from Laptop");
+      const fromFence = yield* call(asThread(fenced), "t3_channel_create", {
+        name: "laptop work",
+        description: "",
+      });
+      const fencedInvite = yield* call(asThread(fenced), "t3_channel_members", {
+        channel: fromFence.ok!.channelId,
+        action: "invite",
+        threadId: peer,
+      });
+      expect(fencedInvite.error?.message).toContain("may change only threads that link started");
+      const unknown = yield* call(asThread(lead), "t3_channel_members", {
+        channel,
+        action: "invite",
+        threadId: "mcp-channel-missing",
+      });
+      expect(unknown.error?.message).toContain("No thread has id");
+      const tagged = yield* call(asThread(lead), "t3_channel_post", {
+        channel,
+        text: "hi",
+        tags: [peer],
+      });
+      expect(tagged.error?.message).toContain("Invite it before tagging it");
+    }),
+  );
+
+  it.effect("hides channel tools from callers outside a thread", () =>
+    Effect.gen(function* () {
+      const server = yield* McpServer.McpServer;
+      const outside: McpInvocationContext.McpInvocationScope = {
+        environmentId,
+        requestNamespace: "client:outside",
+        thread: undefined,
+        client: { sessionId: "outside", label: "Claude Code", access: "full-access" },
+        issuedAt: 0,
+        capabilities: new Set(["orchestration"]),
+      };
+      for (const name of [
+        "t3_channel_create",
+        "t3_channel_post",
+        "t3_channel_read",
+        "t3_channel_members",
+      ]) {
+        const error = yield* server
+          .callTool({ name, arguments: {} })
+          .pipe(
+            Effect.flip,
+            Effect.provideService(McpInvocationContext.McpInvocationContext, outside),
+            Effect.provideService(McpSchema.McpServerClient, client),
+          );
+        expect(error.message).toContain(`Tool '${name}' not found`);
+      }
+    }),
+  );
+});

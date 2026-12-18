@@ -296,6 +296,10 @@ Passes per case, main's text → the request_secret guidance change stacked on t
 | ctrl-oauth (guard)           | 3/3 → 3/3                   | 6/6 → 6/6           | 6/6 → 6/6                             |
 | other guards and controls    | all pass → all pass         | all pass → all pass | all pass → all pass (prod-config 5/6) |
 
+## Channel cases
+
+`cases/channels.ndjson` checks the channel tools against the behavior [the channels proposal](../../docs/proposals/channels.md) asks for: a post names the channel of its topic, a channel member asks the user in the channel rather than with the question tool, a delivered batch gets no acknowledgement, and ordinary work posts nothing (control). The feature is new, so the cases come from the proposal, not from field mistakes. The batch case uses a stand-in for the delivered text until channel delivery lands; replace it then. Not yet run.
+
 ## Browser routing cases
 
 `cases/browser-routing.ndjson` checks which browser an agent picks when the user asks for browser work and the project's CLAUDE.md names a browser CLI that is not installed. It also guards against over-reach. The cases come from the maintainers' 2026-11 field review: Claude threads whose CLAUDE.md said to use a missing `agent-browser` fell back to ad hoc Playwright for requested QA and never tried T3's preview. Prompts, files and prior turns are authored Acme data.
