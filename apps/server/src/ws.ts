@@ -158,6 +158,7 @@ import * as ServerConfig from "./config.ts";
 import * as EnvironmentTheme from "./environmentTheme.ts";
 import * as HomeWidgets from "./homeWidgets.ts";
 import * as Channels from "./channels/ChannelService.ts";
+import * as WebPushService from "./webPush/WebPushService.ts";
 import * as Keybindings from "./keybindings.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as ThreadManagementService from "./orchestration-v2/ThreadManagementService.ts";
@@ -3376,6 +3377,7 @@ const layerWsRpc = (
         const scheduledTasks = yield* ScheduledTasks.ScheduledTaskService;
         const homeWidgets = yield* HomeWidgets.HomeWidgetService;
         const channels = yield* Channels.ChannelService;
+        const webPush = yield* WebPushService.WebPushService;
         const workflows = yield* Workflows.Workflows;
         const workflowDefinitions = yield* WorkflowRuntime.WorkflowDefinitions;
         // The service's messages are built from its own attributes, so they are safe to send.
@@ -4028,6 +4030,11 @@ const layerWsRpc = (
             Effect.annotateCurrentSpan({ "channel.id": input.channel.channelId }).pipe(
               Effect.andThen(channels.delete(input.channel)),
             ),
+          [WS_METHODS.webPushGetPublicKey]: () =>
+            webPush.publicKey.pipe(Effect.map((publicKey) => ({ publicKey }))),
+          [WS_METHODS.webPushSubscribe]: (input) => webPush.subscribe(currentSessionId, input),
+          [WS_METHODS.webPushUnsubscribe]: (input) => webPush.unsubscribe(input.endpoint),
+          [WS_METHODS.webPushSendTest]: (input) => webPush.sendTest(input.endpoint),
           [WS_METHODS.channelsMarkRead]: (input) =>
             Effect.annotateCurrentSpan({ "channel.id": input.channel.channelId }).pipe(
               Effect.andThen(channels.markRead(input)),

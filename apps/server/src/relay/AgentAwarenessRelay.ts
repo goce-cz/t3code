@@ -73,7 +73,7 @@ function eventThreadId(event: OrchestrationV2DomainEvent): ThreadId {
   return event.threadId;
 }
 
-function shouldPublishAgentAwarenessEvent(
+export function shouldPublishAgentAwarenessEvent(
   event: OrchestrationV2DomainEvent,
   foreground: boolean,
 ): boolean {
@@ -332,10 +332,10 @@ interface SubagentWait extends SubagentRequestAwareness {
   readonly child: WaitingChild;
 }
 
-const waitingUser = (thread: AgentAwarenessThread | null) =>
+export const waitingUser = (thread: AgentAwarenessThread | null) =>
   thread !== null && thread.archivedAt === null ? subagentUserWait(thread) : null;
 
-function resolveAgentAwarenessRelayPublishSnapshot(input: {
+export function resolveAgentAwarenessRelayPublishSnapshot(input: {
   readonly environmentId: EnvironmentId;
   readonly thread: Option.Option<AgentAwarenessThread>;
   readonly project: Option.Option<Project>;
@@ -407,7 +407,7 @@ function snoozedCompletion(
   return isSnoozed(thread, completedAt);
 }
 
-function terminalWorkSinceStart(thread: AgentAwarenessThread, startedAt: number): boolean {
+export function terminalWorkSinceStart(thread: AgentAwarenessThread, startedAt: number): boolean {
   return (
     thread.latestRunCompletedAt != null &&
     DateTime.toEpochMillis(thread.latestRunCompletedAt) > startedAt

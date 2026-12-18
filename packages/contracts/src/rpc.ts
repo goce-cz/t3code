@@ -525,6 +525,13 @@ import {
   ChannelUpdateInput,
 } from "./channel.ts";
 import {
+  WebPushEndpointInput,
+  WebPushError,
+  WebPushGetPublicKeyInput,
+  WebPushPublicKey,
+  WebPushSubscription,
+} from "./webPush.ts";
+import {
   SecretRequestAnswerInput,
   SecretRequestError,
   SecretStorePastedInput,
@@ -757,6 +764,10 @@ export const WS_METHODS = {
   channelsInviteMember: "channels.inviteMember",
   channelsRemoveMember: "channels.removeMember",
   channelsReleaseHold: "channels.releaseHold",
+  webPushGetPublicKey: "webPush.getPublicKey",
+  webPushSubscribe: "webPush.subscribe",
+  webPushUnsubscribe: "webPush.unsubscribe",
+  webPushSendTest: "webPush.sendTest",
   scheduledTasksUpsert: "scheduledTasks.upsert",
   scheduledTasksSetEnabled: "scheduledTasks.setEnabled",
   scheduledTasksDelete: "scheduledTasks.delete",
@@ -2749,6 +2760,29 @@ const WsHomeWidgetsApplyEditsRpc = Rpc.make(WS_METHODS.homeWidgetsApplyEdits, {
 
 const ChannelRpcError = Schema.Union([ChannelError, EnvironmentAuthorizationError]);
 
+const WebPushRpcError = Schema.Union([WebPushError, EnvironmentAuthorizationError]);
+
+const WsWebPushGetPublicKeyRpc = Rpc.make(WS_METHODS.webPushGetPublicKey, {
+  payload: WebPushGetPublicKeyInput,
+  success: WebPushPublicKey,
+  error: WebPushRpcError,
+});
+
+const WsWebPushSubscribeRpc = Rpc.make(WS_METHODS.webPushSubscribe, {
+  payload: WebPushSubscription,
+  error: WebPushRpcError,
+});
+
+const WsWebPushUnsubscribeRpc = Rpc.make(WS_METHODS.webPushUnsubscribe, {
+  payload: WebPushEndpointInput,
+  error: WebPushRpcError,
+});
+
+const WsWebPushSendTestRpc = Rpc.make(WS_METHODS.webPushSendTest, {
+  payload: WebPushEndpointInput,
+  error: WebPushRpcError,
+});
+
 const WsChannelsSubscribeRpc = Rpc.make(WS_METHODS.channelsSubscribe, {
   payload: ChannelsSubscribeInput,
   success: ChannelsStreamEvent,
@@ -3018,6 +3052,10 @@ export const WsRpcGroup = RpcGroup.make(
   WsChannelsRemoveMemberRpc,
   WsChannelsReleaseHoldRpc,
   WsChannelsReactRpc,
+  WsWebPushGetPublicKeyRpc,
+  WsWebPushSubscribeRpc,
+  WsWebPushUnsubscribeRpc,
+  WsWebPushSendTestRpc,
   WsScheduledTasksUpsertRpc,
   WsScheduledTasksSetEnabledRpc,
   WsScheduledTasksDeleteRpc,

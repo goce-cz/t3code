@@ -104,6 +104,10 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.channelsInviteMember]: AuthOrchestrationOperateScope,
   [WS_METHODS.channelsRemoveMember]: AuthOrchestrationOperateScope,
   [WS_METHODS.channelsReleaseHold]: AuthOrchestrationOperateScope,
+  // Pushes carry thread and channel titles, which reading the environment already shows.
+  [WS_METHODS.webPushSubscribe]: AuthOrchestrationReadScope,
+  [WS_METHODS.webPushUnsubscribe]: AuthOrchestrationReadScope,
+  [WS_METHODS.webPushSendTest]: AuthOrchestrationReadScope,
   [WS_METHODS.scheduledTasksRunNow]: AuthOrchestrationOperateScope,
   [WS_METHODS.scheduledTasksRotateWebhookToken]: AuthOrchestrationOperateScope,
   [ORCHESTRATION_V2_WS_METHODS.stopWorkflow]: AuthOrchestrationOperateScope,

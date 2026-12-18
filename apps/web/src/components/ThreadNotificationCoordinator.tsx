@@ -37,9 +37,7 @@ import {
   hasDesktopNotifications,
   hasNotificationSound,
   playNotificationSound,
-  channelNotificationTag,
   setNotificationBadge,
-  threadNotificationTag,
   unlockNotificationAudio,
 } from "../threadNotifications";
 import { resolveBackgroundThreadRequest } from "./backgroundThreadAnnouncement";
@@ -61,6 +59,7 @@ import {
   resolveSidebarProjectScope,
 } from "../sidebarProjectGrouping";
 import { useUiStateStore } from "../uiStateStore";
+import { channelNotificationTag, threadNotificationTag } from "@t3tools/shared/notificationTags";
 import { environmentProjects } from "../state/projects";
 import { primaryEnvironmentIdAtom } from "../state/primaryEnvironment";
 

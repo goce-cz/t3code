@@ -71,6 +71,7 @@ export * from "./usage.ts";
 export * from "./scheduledTask.ts";
 export * from "./homeWidget.ts";
 export * from "./channel.ts";
+export * from "./webPush.ts";
 export * from "./milestones.ts";
 export * from "./workflow.ts";
 export * from "./worktreeMcp.ts";

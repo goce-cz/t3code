@@ -153,6 +153,8 @@ import * as Keybindings from "./keybindings.ts";
 import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
 import * as ServerOwnership from "./serverOwnership.ts";
 import * as AgentAwarenessRelay from "./relay/AgentAwarenessRelay.ts";
+import * as WebPushReactor from "./webPush/WebPushReactor.ts";
+import * as WebPushService from "./webPush/WebPushService.ts";
 import { hasCloudPublicConfig } from "./cloud/publicConfig.ts";
 import * as ServerSettings from "./serverSettings.ts";
 import * as ManagedLimits from "./policy/managedLimits.ts";
@@ -847,8 +849,15 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   ProviderInstallation.layer,
   ReplayMarkers.layer,
   Layer.effectDiscard(
-    ChannelDeliveryReactor.make.pipe(Effect.flatMap((reactor) => reactor.start())),
-  ).pipe(Layer.provideMerge(Channels.layer)),
+    Effect.gen(function* () {
+      yield* (yield* ChannelDeliveryReactor.make).start();
+      yield* (yield* WebPushReactor.WebPushReactor).start();
+    }),
+  ).pipe(
+    Layer.provide(WebPushReactor.layer),
+    Layer.provideMerge(Channels.layer),
+    Layer.provideMerge(WebPushService.layer),
+  ),
   Layer.effectDiscard(ProjectSettingsOverrideSweep.sweep),
   Layer.effectDiscard(
     Effect.gen(function* () {

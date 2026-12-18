@@ -362,6 +362,18 @@ export class ChannelService extends Context.Service<
     readonly releaseHold: (channel: ChannelRef) => Effect.Effect<void, ChannelError>;
     /** Channels whose members may have something new to deliver: posts, invites, releases. */
     readonly deliveryTriggers: Stream.Stream<ChannelId>;
+    /**
+     * Messages from agents that tag the user, muted channels included, from the moment this
+     * subscribes; the stream follows the scope.
+     */
+    readonly userMentions: Effect.Effect<
+      Stream.Stream<{
+        readonly channel: ChannelRef & { readonly name: string };
+        readonly message: ChannelMessage;
+      }>,
+      never,
+      Scope.Scope
+    >;
     readonly memberRefs: (
       channelId?: ChannelId,
     ) => Effect.Effect<ReadonlyArray<ChannelMemberRef>, ChannelError>;
@@ -2355,6 +2367,43 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (
     ),
   );
 
+  const userMentions: ChannelService["Service"]["userMentions"] = Effect.map(
+    PubSub.subscribe(changes),
+    (subscription) =>
+      Stream.fromSubscription(subscription).pipe(
+        Stream.filterMap((change) =>
+          change._tag === "event" &&
+          change.event.type === "message.posted" &&
+          "kind" in change.event.message.author &&
+          change.event.message.author.kind === "agent" &&
+          change.event.message.tags.some((tag) => "kind" in tag && tag.kind === "user")
+            ? Result.succeed({ channelId: change.channelId, message: change.event.message })
+            : Result.fail(change),
+        ),
+        Stream.mapEffect(({ channelId, message }) =>
+          database.pipe(
+            Effect.flatMap((sql) => readShell(sql, channelId)),
+            Effect.map((shell) =>
+              shell === undefined
+                ? []
+                : [
+                    {
+                      channel: {
+                        ownerEnvironmentId: shell.ownerEnvironmentId,
+                        channelId: shell.channelId,
+                        name: shell.name,
+                      },
+                      message,
+                    },
+                  ],
+            ),
+            Effect.orElseSucceed(() => []),
+          ),
+        ),
+        Stream.flatMap(Stream.fromIterable),
+      ),
+  );
+
   const memberRefs: ChannelService["Service"]["memberRefs"] = Effect.fn(
     "ChannelService.memberRefs",
   )(function* (channelId) {
@@ -4028,6 +4077,7 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (
 
   return ChannelService.of({
     deliveryTriggers,
+    userMentions,
     memberRefs,
     pendingDelivery,
     recordDelivery,
