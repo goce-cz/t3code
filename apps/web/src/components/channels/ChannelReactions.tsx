@@ -1,12 +1,22 @@
-import { channelMemberKey, reactionByUser } from "@t3tools/client-runtime/state/channels";
+import {
+  channelMemberTitle,
+  reactionByUser,
+  type ChannelViewState,
+} from "@t3tools/client-runtime/state/channels";
 import {
   ChannelReactionKind,
-  type ChannelMember,
   type ChannelParticipant,
   type ChannelReaction,
 } from "@t3tools/contracts";
 import { select, useGT } from "gt-react";
-import { CheckIcon, ThumbsDownIcon, ThumbsUpIcon, type LucideIcon } from "lucide-react";
+import {
+  CheckCheckIcon,
+  CheckIcon,
+  ClockIcon,
+  ThumbsDownIcon,
+  ThumbsUpIcon,
+  type LucideIcon,
+} from "lucide-react";
 
 import { cn } from "~/lib/utils";
 import { Button } from "../ui/button";
@@ -20,10 +30,13 @@ const REACTION_ICONS: Record<ChannelReactionKind, LucideIcon> = {
 
 export type ChannelReactionToggle = (kind: ChannelReactionKind, mine: boolean) => void;
 
-/** One pill per kind under a message: its symbol and count; the user's own is highlighted. */
+/**
+ * One pill per kind under a message: its symbol and count; the user's own is highlighted. Its
+ * tooltip lists who reacted and whether each reaction has reached the message's author yet.
+ */
 export function ChannelReactionPills(props: {
   readonly reactions: ReadonlyArray<ChannelReaction>;
-  readonly membersByKey: ReadonlyMap<string, ChannelMember>;
+  readonly names: Pick<ChannelViewState, "members" | "formerMembers">;
   readonly canReact: boolean;
   readonly onToggle: ChannelReactionToggle;
 }) {
@@ -31,7 +44,7 @@ export function ChannelReactionPills(props: {
   const nameOf = (reactor: ChannelParticipant) =>
     reactor.kind === "user"
       ? gt({ context: "the user, in a list of who reacted to a channel message" })`you`
-      : (props.membersByKey.get(channelMemberKey(reactor))?.title ?? gt`former member`);
+      : (channelMemberTitle(props.names, reactor) ?? gt`former member`);
   if (props.reactions.length === 0) return null;
   return (
     <div className="mt-1 flex flex-wrap gap-1">
@@ -39,6 +52,35 @@ export function ChannelReactionPills(props: {
         const Icon = REACTION_ICONS[reaction.kind];
         const mine = reactionByUser(reaction);
         const names = reaction.by.map(nameOf).join(", ");
+        const reactors = (
+          <ul className="flex flex-col gap-0.5">
+            {reaction.by.map((reactor) => (
+              <li
+                key={
+                  reactor.kind === "user" ? "user" : `${reactor.environmentId}:${reactor.threadId}`
+                }
+                className="flex items-center gap-1"
+              >
+                <span dir="auto" className="truncate">
+                  {nameOf(reactor)}
+                </span>
+                {reactor.delivered === true ? (
+                  <CheckCheckIcon
+                    role="img"
+                    aria-label={gt`Reached the author`}
+                    className="size-3 shrink-0"
+                  />
+                ) : reactor.delivered === false ? (
+                  <ClockIcon
+                    role="img"
+                    aria-label={gt`Not delivered to the author yet`}
+                    className="size-3 shrink-0 opacity-60"
+                  />
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        );
         const label = gt`${{ names }} reacted with ${select(
           { kind: reaction.kind },
           {
@@ -51,7 +93,7 @@ export function ChannelReactionPills(props: {
         return (
           <SharedTooltipTrigger
             key={reaction.kind}
-            label={label}
+            label={reactors}
             side="top"
             render={
               <button

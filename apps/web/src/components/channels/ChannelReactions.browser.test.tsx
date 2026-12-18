@@ -19,7 +19,13 @@ const reactions = [
     kind: "thumbs_up" as const,
     by: [{ kind: "user" as const }, { kind: "agent" as const, ...reviewer }],
   },
-  { kind: "check" as const, by: [{ kind: "agent" as const, ...reviewer }] },
+  {
+    kind: "check" as const,
+    by: [
+      { kind: "agent" as const, ...reviewer, delivered: true },
+      { kind: "user" as const, delivered: false },
+    ],
+  },
 ];
 
 it("shows a pill per kind with who reacted, and toggles the user's own", async () => {
@@ -29,7 +35,7 @@ it("shows a pill per kind with who reacted, and toggles the user's own", async (
       <div className="group/message relative p-20">
         <ChannelReactionPills
           reactions={reactions}
-          membersByKey={new Map([[`${environmentId}\u0000${reviewer.threadId}`, reviewer]])}
+          names={{ members: [reviewer], formerMembers: [] }}
           canReact
           onToggle={onToggle}
         />
@@ -41,17 +47,24 @@ it("shows a pill per kind with who reacted, and toggles the user's own", async (
   const mine = screen.getByRole("button", { name: "you, Reviewer reacted with thumbs up" });
   await expect.element(mine).toHaveAttribute("aria-pressed", "true");
   await expect.element(mine).toHaveTextContent("2");
-  const theirs = screen.getByRole("button", { name: "Reviewer reacted with a check mark" });
-  await expect.element(theirs).toHaveAttribute("aria-pressed", "false");
-  await userEvent.hover(theirs);
-  await expect.element(page.getByText("Reviewer reacted with a check mark").last()).toBeVisible();
+  const checked = screen.getByRole("button", { name: "Reviewer, you reacted with a check mark" });
+  await expect.element(checked).toHaveAttribute("aria-pressed", "true");
+  await userEvent.hover(checked);
+  // The tooltip lists only who reacted, and whether each reaction reached the author yet.
+  await expect.element(page.getByRole("img", { name: "Reached the author" })).toBeVisible();
+  await expect
+    .element(page.getByRole("img", { name: "Not delivered to the author yet" }))
+    .toBeVisible();
+  await expect
+    .element(page.getByText("Reviewer reacted with a check mark"))
+    .not.toBeInTheDocument();
 
   await userEvent.click(mine);
-  await userEvent.click(theirs);
+  await userEvent.click(checked);
   await userEvent.click(screen.getByRole("button", { name: "Thumbs down" }));
   expect(onToggle.mock.calls).toEqual([
     ["thumbs_up", true],
-    ["check", false],
+    ["check", true],
     ["thumbs_down", false],
   ]);
 });

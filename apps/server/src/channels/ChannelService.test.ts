@@ -22,6 +22,7 @@ const threadModes: Record<string, RuntimeMode> = {
   "thread-full-a": "full-access",
   "thread-full-b": "full-access",
   "thread-auto": "auto",
+  "thread-full-c": "full-access",
 };
 const agent = (threadId: string) => ({
   kind: "agent" as const,
@@ -231,10 +232,50 @@ it.layer(layer)("ChannelService", (it) => {
         kind: "check",
       });
       yield* channels.react(agent("thread-full-b"), { channel, message, kind: "thumbs_up" });
+      const waiting = { delivered: false };
       assert.deepStrictEqual(yield* reactionsNow, [
-        { kind: "thumbs_up", by: [agent("thread-full-b")] },
-        { kind: "check", by: [user, agent("thread-full-b")] },
+        { kind: "thumbs_up", by: [{ ...agent("thread-full-b"), ...waiting }] },
+        {
+          kind: "check",
+          by: [
+            { ...user, ...waiting },
+            { ...agent("thread-full-b"), ...waiting },
+          ],
+        },
       ]);
+
+      // Delivering the reactions to the author marks them, and tells the channel's viewers.
+      const subscribed = yield* Deferred.make<void>();
+      const reached = yield* channels.subscribeChannel(channel).pipe(
+        Stream.tap(() => Deferred.succeed(subscribed, undefined)),
+        Stream.filter((event) => event.type === "reactions.changed"),
+        Stream.take(1),
+        Stream.runCollect,
+        Effect.forkChild,
+      );
+      yield* Deferred.await(subscribed);
+      yield* channels.recordDelivery(member("thread-full-a"), [
+        {
+          channelId: created.channelId,
+          throughSeq: posted.message.seq,
+          invite: false,
+          reactionsThrough: Number.MAX_SAFE_INTEGER,
+        },
+      ]);
+      const delivered = { delivered: true };
+      const afterDelivery = [
+        { kind: "thumbs_up" as const, by: [{ ...agent("thread-full-b"), ...delivered }] },
+        {
+          kind: "check" as const,
+          by: [
+            { ...user, ...delivered },
+            { ...agent("thread-full-b"), ...delivered },
+          ],
+        },
+      ];
+      assert.deepStrictEqual(yield* reactionsNow, afterDelivery);
+      const [event] = yield* Fiber.join(reached);
+      assert.deepStrictEqual(event?.type === "reactions.changed" && event.reactions, afterDelivery);
 
       const outsider = yield* channels
         .react(agent("thread-auto"), { channel, message, kind: "thumbs_down" })
@@ -254,8 +295,63 @@ it.layer(layer)("ChannelService", (it) => {
         remove: true,
       });
       assert.deepStrictEqual(yield* reactionsNow, [
-        { kind: "check", by: [agent("thread-full-b")] },
+        { kind: "check", by: [{ ...agent("thread-full-b"), delivered: true }] },
       ]);
+    }),
+  );
+
+  it.effect("keeps the names of members that left until they join again", () =>
+    Effect.gen(function* () {
+      const channels = yield* Channels.ChannelService;
+      const created = yield* channels.create(agent("thread-full-a"), {
+        ownerEnvironmentId: environmentId,
+        name: "leaving",
+        description: "",
+      });
+      const channel = { ownerEnvironmentId: environmentId, channelId: created.channelId };
+      yield* channels.inviteMember(user, { channel, member: member("thread-full-b") });
+      yield* channels.inviteMember(user, { channel, member: member("thread-full-c") });
+      yield* channels.post(agent("thread-full-b"), { channel, text: "Done." });
+      const snapshot = channels.subscribeChannel(channel).pipe(
+        Stream.runHead,
+        Effect.map((first) => {
+          assert(first._tag === "Some" && first.value.type === "snapshot");
+          return first.value;
+        }),
+      );
+      const formerTitles = snapshot.pipe(
+        Effect.map((first) =>
+          (first.formerMembers ?? []).map((former) => [former.threadId, former.title]),
+        ),
+      );
+
+      yield* channels.removeMember(user, { channel, member: member("thread-full-b") });
+      assert.deepStrictEqual(yield* formerTitles, [["thread-full-b", "Title of thread-full-b"]]);
+      const read = yield* channels.memberRead(member("thread-full-a"), { channel });
+      assert.deepStrictEqual(
+        [read.members.map((m) => m.threadId), read.formerMembers.map((m) => m.threadId)],
+        [["thread-full-a", "thread-full-c"], ["thread-full-b"]],
+      );
+
+      // A deleted thread is gone by the time it leaves; the title it last had stays.
+      yield* channels.refreshMemberTitle(member("thread-full-c"), "Investigate the flaky test");
+      delete threadModes["thread-full-c"];
+      yield* channels.removeThreadMemberships(member("thread-full-c"));
+      threadModes["thread-full-c"] = "full-access";
+      assert.deepStrictEqual(yield* formerTitles, [
+        ["thread-full-b", "Title of thread-full-b"],
+        ["thread-full-c", "Investigate the flaky test"],
+      ]);
+
+      yield* channels.inviteMember(user, { channel, member: member("thread-full-b") });
+      const rejoined = yield* snapshot;
+      assert.deepStrictEqual(
+        [
+          rejoined.members.map((m) => m.threadId),
+          (rejoined.formerMembers ?? []).map((m) => m.threadId),
+        ],
+        [["thread-full-a", "thread-full-b"], ["thread-full-c"]],
+      );
     }),
   );
 

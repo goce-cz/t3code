@@ -77,6 +77,14 @@ export const ChannelMember = Schema.Struct({
 });
 export type ChannelMember = typeof ChannelMember.Type;
 
+/** A thread that was a member and left or was removed, with the title it had then. */
+export const ChannelFormerMember = Schema.Struct({
+  ...ChannelMemberRef.fields,
+  title: Schema.String,
+  leftAt: IsoDateTime,
+});
+export type ChannelFormerMember = typeof ChannelFormerMember.Type;
+
 /**
  * A reaction on a message. Clients map the keys to symbols; a key this build does not know is
  * dropped where reactions arrive in lists, so a later kind does not break an older client.
@@ -84,10 +92,17 @@ export type ChannelMember = typeof ChannelMember.Type;
 export const ChannelReactionKind = Schema.Literals(["thumbs_up", "check", "thumbs_down"]);
 export type ChannelReactionKind = typeof ChannelReactionKind.Type;
 
+/** Whether the reaction reached the message's author; absent where this environment cannot tell. */
+const reactionDelivered = { delivered: Schema.optionalKey(Schema.Boolean) };
+const channelReactorMembers = [
+  Schema.Struct({ ...ChannelUserParticipant.fields, ...reactionDelivered }),
+  Schema.Struct({ ...ChannelAgentParticipant.fields, ...reactionDelivered }),
+] as const;
+
 /** One kind of reaction on a message and who reacted with it, oldest first. */
 export const ChannelReaction = Schema.Struct({
   kind: ChannelReactionKind,
-  by: ForwardCompatibleUnionArray(channelParticipantMembers, "kind"),
+  by: ForwardCompatibleUnionArray(channelReactorMembers, "kind"),
 });
 export type ChannelReaction = typeof ChannelReaction.Type;
 
@@ -140,6 +155,8 @@ const ChannelSnapshot = Schema.Struct({
   type: Schema.Literal("snapshot"),
   ...ChannelMessagesPage.fields,
   members: ForwardCompatibleArray(ChannelMember),
+  /** Threads that left; their messages keep their names. Absent from an older server. */
+  formerMembers: Schema.optionalKey(ForwardCompatibleArray(ChannelFormerMember)),
   userLastReadSeq: ChannelMessageSeq,
   /** The user's posts this mirror has queued for the owner, oldest first; seq 0 until accepted. */
   pendingPosts: Schema.optionalKey(ForwardCompatibleArray(ChannelMessage)),
@@ -159,6 +176,8 @@ const ChannelMemberChanged = Schema.Struct({
 const ChannelMemberRemoved = Schema.Struct({
   type: Schema.Literal("member.removed"),
   member: ChannelMemberRef,
+  /** The thread as a former member; also sent alone when a former member's title changes. */
+  former: Schema.optionalKey(ChannelFormerMember),
 });
 const ChannelReadMarkerMoved = Schema.Struct({
   type: Schema.Literal("readMarker.moved"),
@@ -321,6 +340,12 @@ const ChannelSyncMember = Schema.Struct({
   invitedBy: Schema.NullOr(ChannelParticipant),
 });
 
+const ChannelSyncFormerMember = Schema.Struct({
+  ...ChannelMemberRef.fields,
+  title: Schema.String,
+  leftAt: IsoDateTime,
+});
+
 /** Owner to mirror, for one channel shared with the receiving environment. */
 export const ChannelSyncOwned = Schema.Struct({
   channelId: ChannelId,
@@ -336,6 +361,8 @@ export const ChannelSyncOwned = Schema.Struct({
       deliveryHeld: Schema.Boolean,
       latestMessageAt: Schema.NullOr(IsoDateTime),
       members: Schema.Array(ChannelSyncMember),
+      /** The owner's former members, all of them; an older owner sends none. */
+      formerMembers: Schema.optionalKey(Schema.Array(ChannelSyncFormerMember)),
     }),
   ),
   /** New messages after the mirror's `afterSeq`, then older ones amended since its revision. */

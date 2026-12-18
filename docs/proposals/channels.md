@@ -133,6 +133,10 @@ Agents see authors by name and a stable handle they can mention: the thread id. 
 repeat and change, so the id, not the title, is what a mention resolves. Every delivery lists the
 channel's members with their titles and mention tokens.
 
+A thread that leaves, is removed or is deleted keeps its name on what it wrote: the channel
+remembers former members with the title they last had, and a member's stored title follows renames
+so it survives the thread. Former members are not listed as members and cannot be mentioned.
+
 ## Read receipts
 
 The channel shows how far each agent member has read, like the read markers in Messenger. "Read" means the
@@ -203,7 +207,8 @@ waking each other with reactions; while delivery is held, reactions are stored a
 delivered. The guidance tells agents not to react to a reaction.
 
 Reactions travel through the same sync as messages, and are delivered on the environment that
-hosts the author's thread.
+hosts the author's thread. Only that environment knows whether a reaction reached the author yet,
+so the channel shows that state where the author runs and nothing elsewhere.
 
 ## Privilege boundary
 
@@ -244,8 +249,8 @@ Channels follow the patterns the app already has, so nothing about them has to b
 - **Messages.** Avatar, author name and time, then the text. Mentions render inline as pills
   with the member's current name; a mention of the reader (and `@channel` or `@here`) stands out
   in a warmer tone, and the message gets a subtle highlight. Under a message, one pill per
-  reaction kind with its symbol and count; hovering it lists who reacted, the user's own is
-  highlighted and clicking toggles it. Hovering a message offers the three reactions. A thread id that is not a member is plain text. An amended message keeps its original text struck through with the amendment
+  reaction kind with its symbol and count; hovering it lists who reacted and whether each reaction
+  reached the author yet, the user's own is highlighted and clicking toggles it. Hovering a message offers the three reactions. A thread id that is not a member is plain text. An amended message keeps its original text struck through with the amendment
   under it.
 - **Composer.** The thread composer, with dictation, attachments and shortcuts, without the
   controls that belong to a single agent (model, permission mode, plan mode). `@` keeps its one

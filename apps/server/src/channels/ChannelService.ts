@@ -2,6 +2,7 @@ import {
   type AuthMcpClientAccess,
   AuthMcpClientAccess as AuthMcpClientAccessSchema,
   ChannelError,
+  type ChannelFormerMember,
   ChannelId,
   type ChannelMarkReadInput,
   type ChannelMember,
@@ -22,6 +23,7 @@ import {
   ChannelSyncOp,
   type ChannelSyncOwned,
   EnvironmentId,
+  isUnknownUnionMember,
   linkOriginIsFenced,
   type OrchestrationV2ThreadShell,
   RuntimeMode,
@@ -154,6 +156,20 @@ const SCHEMA_STEPS: ReadonlyArray<ReadonlyArray<string>> = [
     )`,
     `CREATE INDEX channel_reactions_by_channel ON channel_reactions (channel_id, reaction_id)`,
     `ALTER TABLE channel_members ADD COLUMN reactions_delivered_id INTEGER NOT NULL DEFAULT 0`,
+  ],
+  // Threads that left a channel, so what they wrote keeps their names; one row per thread.
+  [
+    `CREATE TABLE channel_former_members (
+      channel_id TEXT NOT NULL,
+      environment_id TEXT NOT NULL,
+      thread_id TEXT NOT NULL,
+      title TEXT NOT NULL,
+      left_at TEXT NOT NULL,
+      reactions_delivered_id INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (channel_id, environment_id, thread_id)
+    )`,
+    `CREATE INDEX channel_former_members_by_thread
+      ON channel_former_members (environment_id, thread_id)`,
   ],
 ];
 
@@ -298,6 +314,11 @@ export class ChannelService extends Context.Service<
         readonly reactionsThrough?: number | undefined;
       }>,
     ) => Effect.Effect<void, ChannelError>;
+    /** Keeps a thread's new title on its memberships here, so it outlives the thread. */
+    readonly refreshMemberTitle: (
+      member: ChannelMemberRef,
+      title: string,
+    ) => Effect.Effect<void, ChannelError>;
     /** Removes the thread from its channels; with `keepLevel`, only from those of another level. */
     readonly removeThreadMemberships: (
       member: ChannelMemberRef,
@@ -368,6 +389,7 @@ export interface PendingChannelDelivery {
   readonly earlierCount: number;
   /** The agent members, the receiving one included. */
   readonly members: ReadonlyArray<ChannelMember>;
+  readonly formerMembers: ReadonlyArray<ChannelFormerMember>;
   /** After the read marker, oldest first, at most `PENDING_MESSAGES`. */
   readonly messages: ReadonlyArray<ChannelMessage>;
   /** More messages exist after `messages`. */
@@ -391,6 +413,7 @@ export interface MemberReadPage extends ChannelMessagesPage {
   readonly name: string;
   readonly description: string;
   readonly members: ReadonlyArray<ChannelMember>;
+  readonly formerMembers: ReadonlyArray<ChannelFormerMember>;
   /** The member's read marker before this read. */
   readonly lastReadSeq: number;
   /** Messages newer than this page exist. */
@@ -453,6 +476,19 @@ interface MemberRow {
   readonly lastReadSeq: number;
 }
 
+interface FormerMemberRow {
+  readonly environmentId: string;
+  readonly threadId: string;
+  readonly title: string;
+  readonly leftAt: string;
+}
+
+const toFormerMember = (row: FormerMemberRow): ChannelFormerMember => ({
+  ...memberRef(row),
+  title: row.title,
+  leftAt: row.leftAt,
+});
+
 interface ReactionRow {
   readonly reactionId: number;
   readonly messageId: string;
@@ -489,8 +525,21 @@ const groupReactions = (rows: ReadonlyArray<ReactionRow>) =>
     return of.length === 0 ? [] : [{ kind, rows: of }];
   });
 
-const toReactions = (rows: ReadonlyArray<ReactionRow>): ReadonlyArray<ChannelReaction> =>
-  groupReactions(rows).map(({ kind, rows: of }) => ({ kind, by: of.map(reactorOf) }));
+/** Whether a reaction reached its message's author; undefined where this environment cannot tell. */
+type ReactionDelivery = (row: ReactionRow) => boolean | undefined;
+
+const toReactions = (
+  rows: ReadonlyArray<ReactionRow>,
+  delivered?: ReactionDelivery,
+): ReadonlyArray<ChannelReaction> =>
+  groupReactions(rows).map(({ kind, rows: of }) => ({
+    kind,
+    by: of.map((row) => {
+      const reactor = reactorOf(row);
+      const reached = delivered?.(row);
+      return reached === undefined ? reactor : { ...reactor, delivered: reached };
+    }),
+  }));
 
 const decodeRuntimeMode = Schema.decodeUnknownEffect(RuntimeMode);
 const decodeAccess = Schema.decodeUnknownEffect(AuthMcpClientAccessSchema);
@@ -965,9 +1014,13 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
       channelId,
       messages.map((message) => message.id),
     );
+    if (byMessage.size === 0) return messages;
+    const delivery = yield* reactionDelivery(sql, channelId);
     return messages.map((message): ChannelMessage => {
       const rows = byMessage.get(message.id);
-      return rows === undefined ? message : { ...message, reactions: toReactions(rows) };
+      return rows === undefined
+        ? message
+        : { ...message, reactions: toReactions(rows, delivery(message.author)) };
     });
   });
 
@@ -1011,7 +1064,9 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
     }
     const message = yield* toMessage(row);
     const reactions = (yield* reactionRowsByMessage(sql, channelId, [message.id])).get(message.id);
-    return reactions === undefined ? message : { ...message, reactions: toReactions(reactions) };
+    if (reactions === undefined) return message;
+    const delivery = yield* reactionDelivery(sql, channelId);
+    return { ...message, reactions: toReactions(reactions, delivery(message.author)) };
   });
 
   const readMembers = Effect.fnUntraced(function* (sql: SqlClient.SqlClient, channelId: ChannelId) {
@@ -1036,6 +1091,82 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
       ? currentTitle(row.threadId, row.title)
       : Effect.succeed(row.title)
     ).pipe(Effect.map((title) => ({ ...memberRef(row), title, lastReadSeq: row.lastReadSeq })));
+
+  const readFormerMembers = Effect.fnUntraced(function* (
+    sql: SqlClient.SqlClient,
+    channelId: ChannelId,
+  ) {
+    const rows = yield* sql<FormerMemberRow>`
+      SELECT environment_id AS "environmentId", thread_id AS "threadId", title,
+        left_at AS "leftAt"
+      FROM channel_former_members WHERE channel_id = ${channelId}
+      ORDER BY left_at, thread_id
+    `.pipe(NodeSqliteClient.readOnly);
+    return rows.map(toFormerMember);
+  });
+
+  /** Remembers a member that left under the title it had last, with its reaction cursor. */
+  const rememberFormerInTx = Effect.fnUntraced(function* (
+    sql: SqlClient.SqlClient,
+    channelId: ChannelId,
+    left: {
+      readonly environmentId: string;
+      readonly threadId: string;
+      readonly title: string;
+      readonly reactionsDeliveredId: number;
+    },
+  ) {
+    const title =
+      left.environmentId === localEnvironmentId
+        ? yield* currentTitle(left.threadId, left.title)
+        : left.title;
+    const leftAt = yield* now;
+    yield* sql`
+      INSERT INTO channel_former_members (channel_id, environment_id, thread_id, title, left_at,
+        reactions_delivered_id)
+      VALUES (${channelId}, ${left.environmentId}, ${left.threadId}, ${title}, ${leftAt},
+        ${left.reactionsDeliveredId})
+      ON CONFLICT DO UPDATE SET title = excluded.title, left_at = excluded.left_at,
+        reactions_delivered_id = excluded.reactions_delivered_id
+    `;
+    return { ...memberRef(left), title, leftAt } satisfies ChannelFormerMember;
+  });
+
+  /**
+   * Reaction cursors live where the author's thread runs: only reactions on messages by threads
+   * here (or by the user) can be judged, the rest stay unknown.
+   */
+  const reactionDelivery = Effect.fnUntraced(function* (
+    sql: SqlClient.SqlClient,
+    channelId: ChannelId,
+  ) {
+    const rows = yield* sql<{
+      readonly threadId: string;
+      readonly cursor: number;
+      readonly current: number;
+    }>`
+      SELECT thread_id AS "threadId", reactions_delivered_id AS "cursor", 1 AS "current"
+      FROM channel_members
+      WHERE channel_id = ${channelId} AND environment_id = ${localEnvironmentId}
+      UNION ALL
+      SELECT thread_id AS "threadId", reactions_delivered_id AS "cursor", 0 AS "current"
+      FROM channel_former_members
+      WHERE channel_id = ${channelId} AND environment_id = ${localEnvironmentId}
+    `.pipe(NodeSqliteClient.readOnly);
+    const cursors = new Map<string, number>();
+    for (const row of rows.toSorted((a, b) => a.current - b.current)) {
+      cursors.set(row.threadId, row.cursor);
+    }
+    return (author: ChannelMessage["author"]): ReactionDelivery =>
+      (row) => {
+        if (isUnknownUnionMember(author)) return undefined;
+        if (author.kind === "user") return true;
+        if (reactorKey(reactorOf(row)) === reactorKey(author)) return true;
+        if (author.environmentId !== localEnvironmentId) return undefined;
+        const cursor = cursors.get(author.threadId);
+        return cursor !== undefined && row.reactionId <= cursor;
+      };
+  });
 
   const postInTx = Effect.fnUntraced(function* (
     sql: SqlClient.SqlClient,
@@ -1192,7 +1323,10 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
           type: "reactions.changed",
           messageId: input.messageId,
           seq: message.seq,
-          reactions: toReactions(rows ?? []),
+          reactions: toReactions(
+            rows ?? [],
+            (yield* reactionDelivery(sql, channelId))(message.author),
+          ),
         },
       },
     ];
@@ -1239,26 +1373,43 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
         last_read_seq, joined_at, invited_by_json, synced_read_seq, reactions_delivered_id)
       VALUES (${channelId}, ${member.environmentId}, ${member.threadId}, ${fields.title},
         ${fields.lastReadSeq}, ${fields.joinedAt}, ${invitedBy}, ${fields.syncedReadSeq},
-        (SELECT COALESCE(MAX(reaction_id), 0) FROM channel_reactions))
+        COALESCE(
+          (SELECT reactions_delivered_id FROM channel_former_members
+            WHERE channel_id = ${channelId} AND environment_id = ${member.environmentId}
+              AND thread_id = ${member.threadId}),
+          (SELECT COALESCE(MAX(reaction_id), 0) FROM channel_reactions)))
       ON CONFLICT DO NOTHING
       RETURNING 1
     `;
+    if (inserted.length > 0) yield* forgetFormerInTx(sql, channelId, member);
     return inserted.length > 0;
   });
+
+  /** A thread that joins again is a member, no longer a former one. */
+  const forgetFormerInTx = (
+    sql: SqlClient.SqlClient,
+    channelId: ChannelId,
+    member: ChannelMemberRef,
+  ) => sql`
+    DELETE FROM channel_former_members
+    WHERE channel_id = ${channelId} AND environment_id = ${member.environmentId}
+      AND thread_id = ${member.threadId}
+  `;
 
   const removeMemberInTx = Effect.fnUntraced(function* (
     sql: SqlClient.SqlClient,
     channelId: ChannelId,
     member: ChannelMemberRef,
   ) {
-    const removed = yield* sql`
+    const [removed] = yield* sql<{ readonly title: string; readonly reactionsDeliveredId: number }>`
       DELETE FROM channel_members
       WHERE channel_id = ${channelId} AND environment_id = ${member.environmentId}
         AND thread_id = ${member.threadId}
-      RETURNING 1
+      RETURNING title, reactions_delivered_id AS "reactionsDeliveredId"
     `;
-    if (removed.length === 0) return [];
+    if (removed === undefined) return [];
     yield* touch(sql, channelId);
+    const former = yield* rememberFormerInTx(sql, channelId, { ...member, ...removed });
     return [
       {
         _tag: "event",
@@ -1266,6 +1417,7 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
         event: {
           type: "member.removed",
           member: { environmentId: member.environmentId, threadId: member.threadId },
+          former,
         },
       },
       { _tag: "shell", channelId },
@@ -1294,6 +1446,7 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
   ) {
     yield* sql`DELETE FROM channels WHERE channel_id = ${channelId}`;
     yield* sql`DELETE FROM channel_members WHERE channel_id = ${channelId}`;
+    yield* sql`DELETE FROM channel_former_members WHERE channel_id = ${channelId}`;
     yield* sql`DELETE FROM channel_messages WHERE channel_id = ${channelId}`;
     yield* sql`DELETE FROM channel_reactions WHERE channel_id = ${channelId}`;
     yield* sql`DELETE FROM channel_outbox WHERE channel_id = ${channelId}`;
@@ -1359,11 +1512,13 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
           `;
           const page = yield* readPage(sql, channelId, row.lastSeq + 1);
           const members = yield* readMembers(sql, channelId);
+          const formerMembers = yield* readFormerMembers(sql, channelId);
           const pendingPosts = yield* readPendingPosts(sql, channelId);
           return {
             row,
             page,
             members,
+            formerMembers,
             pendingPosts,
             userLastReadSeq: userState?.lastReadSeq ?? 0,
           };
@@ -1373,6 +1528,7 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
           type: "snapshot",
           ...snapshot.page,
           members,
+          ...(snapshot.formerMembers.length === 0 ? {} : { formerMembers: snapshot.formerMembers }),
           userLastReadSeq: snapshot.userLastReadSeq,
           ...(snapshot.pendingPosts.length === 0 ? {} : { pendingPosts: snapshot.pendingPosts }),
         };
@@ -1965,6 +2121,7 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
         lastReadSeq: state.lastReadSeq,
         more: newest !== undefined && newest < row.lastSeq,
         members: yield* readMembers(sql, channelId),
+        formerMembers: yield* readFormerMembers(sql, channelId),
       };
     }).pipe(storageError("Could not read the channel's messages.", channelId));
     return { ...read, members: yield* Effect.forEach(read.members, withCurrentTitle) };
@@ -2054,6 +2211,7 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
             toMessage,
           );
           const members = yield* readMembers(sql, ChannelId.make(row.channelId));
+          const formerMembers = yield* readFormerMembers(sql, ChannelId.make(row.channelId));
           const reactionRows = yield* sql<ReactionRow & { readonly messageText: string }>`
             SELECT r.reaction_id AS "reactionId", r.message_id AS "messageId",
               r.reactor_kind AS "reactorKind", r.reactor_environment_id AS "reactorEnvironmentId",
@@ -2083,6 +2241,7 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
           });
           return {
             members,
+            formerMembers,
             reactionsDeliveredId: row.reactionsDeliveredId,
             reactions,
             channel: {
@@ -2127,12 +2286,27 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
             RETURNING last_read_seq AS "lastReadSeq"
           `;
           if (entry.reactionsThrough !== undefined) {
-            yield* sql`
-              UPDATE channel_members
-              SET reactions_delivered_id = MAX(reactions_delivered_id, ${entry.reactionsThrough})
+            const [cursor] = yield* sql<{ readonly from: number }>`
+              SELECT reactions_delivered_id AS "from" FROM channel_members
               WHERE channel_id = ${entry.channelId} AND environment_id = ${member.environmentId}
                 AND thread_id = ${member.threadId}
             `;
+            if (cursor !== undefined && cursor.from < entry.reactionsThrough) {
+              yield* sql`
+                UPDATE channel_members SET reactions_delivered_id = ${entry.reactionsThrough}
+                WHERE channel_id = ${entry.channelId} AND environment_id = ${member.environmentId}
+                  AND thread_id = ${member.threadId}
+              `;
+              changes.push(
+                ...(yield* reactionsReachedInTx(
+                  sql,
+                  entry.channelId,
+                  member,
+                  cursor.from,
+                  entry.reactionsThrough,
+                )),
+              );
+            }
           }
           if (entry.invite) {
             yield* sql`
@@ -2162,12 +2336,124 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
     );
   });
 
+  /** The messages of `author` whose reactions just reached it, as they show now. */
+  const reactionsReachedInTx = Effect.fnUntraced(function* (
+    sql: SqlClient.SqlClient,
+    channelId: ChannelId,
+    author: ChannelMemberRef,
+    from: number,
+    through: number,
+  ) {
+    const rows = yield* sql<{ readonly id: string }>`
+      SELECT DISTINCT r.message_id AS "id" FROM channel_reactions r
+      JOIN channel_messages x ON x.channel_id = r.channel_id AND x.message_id = r.message_id
+      WHERE r.channel_id = ${channelId} AND r.reaction_id > ${from}
+        AND r.reaction_id <= ${through} AND x.author_kind = 'agent'
+        AND x.author_environment_id = ${author.environmentId}
+        AND x.author_thread_id = ${author.threadId}
+    `;
+    const changes: Array<ChannelChange> = [];
+    for (const row of rows) {
+      const message: ChannelMessage = yield* readMessage(
+        sql,
+        channelId,
+        ChannelMessageId.make(row.id),
+      );
+      changes.push({
+        _tag: "event",
+        channelId,
+        event: {
+          type: "reactions.changed",
+          messageId: message.id,
+          seq: message.seq,
+          reactions: message.reactions ?? [],
+        },
+      });
+    }
+    return changes;
+  });
+
+  const refreshMemberTitle: ChannelService["Service"]["refreshMemberTitle"] = Effect.fn(
+    "ChannelService.refreshMemberTitle",
+  )(function* (member, title) {
+    const sql = yield* database;
+    // Most metadata updates leave the title alone; only a real rename takes the writer.
+    const stale = yield* sql`
+      SELECT 1 FROM channel_members
+      WHERE environment_id = ${member.environmentId} AND thread_id = ${member.threadId}
+        AND title <> ${title}
+      UNION ALL
+      SELECT 1 FROM channel_former_members
+      WHERE environment_id = ${member.environmentId} AND thread_id = ${member.threadId}
+        AND title <> ${title}
+      LIMIT 1
+    `.pipe(NodeSqliteClient.readOnly, storageError("Could not read the channel members."));
+    if (stale.length === 0) return;
+    return yield* commit("Could not keep the thread's title.", undefined, (sql) =>
+      Effect.gen(function* () {
+        // A mirror resends the member's marker, which carries the title to the owner.
+        const renamed = yield* sql<{
+          readonly channelId: string;
+          readonly lastReadSeq: number;
+          readonly owner: string;
+        }>`
+          UPDATE channel_members SET title = ${title},
+            synced_read_seq = CASE WHEN (SELECT owner_environment_id FROM channels c
+              WHERE c.channel_id = channel_members.channel_id) = ${localEnvironmentId}
+              THEN synced_read_seq ELSE -1 END
+          WHERE environment_id = ${member.environmentId} AND thread_id = ${member.threadId}
+            AND title <> ${title}
+          RETURNING channel_id AS "channelId", last_read_seq AS "lastReadSeq",
+            (SELECT owner_environment_id FROM channels c
+              WHERE c.channel_id = channel_members.channel_id) AS "owner"
+        `;
+        const formerRenamed = yield* sql<FormerMemberRow & { readonly channelId: string }>`
+          UPDATE channel_former_members SET title = ${title}
+          WHERE environment_id = ${member.environmentId} AND thread_id = ${member.threadId}
+            AND title <> ${title} AND channel_id IN (SELECT channel_id FROM channels
+              WHERE owner_environment_id = ${localEnvironmentId})
+          RETURNING channel_id AS "channelId", environment_id AS "environmentId",
+            thread_id AS "threadId", title, left_at AS "leftAt"
+        `;
+        const changes: Array<ChannelChange> = [];
+        for (const row of renamed) {
+          const channelId = ChannelId.make(row.channelId);
+          if (row.owner === localEnvironmentId) yield* touch(sql, channelId);
+          changes.push({
+            _tag: "event",
+            channelId,
+            event: {
+              type: "member.changed",
+              member: { ...member, title, lastReadSeq: row.lastReadSeq },
+            },
+          });
+        }
+        for (const row of formerRenamed) {
+          const channelId = ChannelId.make(row.channelId);
+          yield* touch(sql, channelId);
+          changes.push({
+            _tag: "event",
+            channelId,
+            event: { type: "member.removed", member, former: toFormerMember(row) },
+          });
+        }
+        if (renamed.some((row) => row.owner !== localEnvironmentId)) changes.push({ _tag: "sync" });
+        return { result: undefined, changes };
+      }),
+    );
+  });
+
   const removeThreadMemberships: ChannelService["Service"]["removeThreadMemberships"] = Effect.fn(
     "ChannelService.removeThreadMemberships",
   )(function* (member, keepLevel) {
     return yield* commit("Could not remove the thread from its channels.", undefined, (sql) =>
       Effect.gen(function* () {
-        const removed = yield* sql<{ readonly channelId: string; readonly owner: string }>`
+        const removed = yield* sql<{
+          readonly channelId: string;
+          readonly owner: string;
+          readonly title: string;
+          readonly reactionsDeliveredId: number;
+        }>`
           DELETE FROM channel_members
           WHERE environment_id = ${member.environmentId} AND thread_id = ${member.threadId}
             ${
@@ -2176,13 +2462,15 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
                 : sql`AND channel_id IN (SELECT channel_id FROM channels
                     WHERE permission_level <> ${keepLevel})`
             }
-          RETURNING channel_id AS "channelId",
+          RETURNING channel_id AS "channelId", title,
+            reactions_delivered_id AS "reactionsDeliveredId",
             (SELECT owner_environment_id FROM channels c
               WHERE c.channel_id = channel_members.channel_id) AS "owner"
         `;
         const changes: Array<ChannelChange> = [];
         for (const row of removed) {
           const channelId = ChannelId.make(row.channelId);
+          const former = yield* rememberFormerInTx(sql, channelId, { ...member, ...row });
           if (row.owner === localEnvironmentId) yield* touch(sql, channelId);
           else {
             yield* enqueue(sql, channelId, {
@@ -2203,6 +2491,7 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
               event: {
                 type: "member.removed",
                 member: { environmentId: member.environmentId, threadId: member.threadId },
+                former,
               },
             },
             { _tag: "shell", channelId },
@@ -2378,6 +2667,7 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
             };
           }),
         ),
+        formerMembers: yield* readFormerMembers(sql, channelId),
       },
       messages: yield* syncMessages(sql, channelId, [...amended, ...sent]),
       ...(more ? {} : { revision: row.revision }),
@@ -2682,6 +2972,7 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
           ${member.lastReadSeq}, ${member.joinedAt})
         ON CONFLICT DO UPDATE SET title = excluded.title, last_read_seq = excluded.last_read_seq
       `;
+      if (previous === undefined) yield* forgetFormerInTx(sql, channelId, memberRef(member));
       if (previous === undefined || previous.title !== member.title) {
         changes.push({
           _tag: "event",
@@ -2705,16 +2996,35 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
     }
     for (const [key, previous] of before) {
       if (listed.has(key) || joining.has(key)) continue;
-      yield* sql`
-        DELETE FROM channel_members
-        WHERE channel_id = ${channelId} AND environment_id = ${previous.environmentId}
-          AND thread_id = ${previous.threadId}
-      `;
-      changes.push({
-        _tag: "event",
-        channelId,
-        event: { type: "member.removed", member: memberRef(previous) },
-      });
+      changes.push(...(yield* removeMemberInTx(sql, channelId, memberRef(previous))));
+    }
+    // Former members: the owner's, under the titles it knows; a reaction cursor here stays.
+    if (state.formerMembers !== undefined) {
+      const held = new Map(
+        (yield* readFormerMembers(sql, channelId)).map((former) => [memberKey(former), former]),
+      );
+      for (const former of state.formerMembers) {
+        const key = memberKey(former);
+        const previous = held.get(key);
+        held.delete(key);
+        if (joining.has(key) || (yield* isMember(sql, channelId, former))) continue;
+        if (previous?.title === former.title && previous.leftAt === former.leftAt) continue;
+        yield* sql`
+          INSERT INTO channel_former_members (channel_id, environment_id, thread_id, title,
+            left_at, reactions_delivered_id)
+          VALUES (${channelId}, ${former.environmentId}, ${former.threadId}, ${former.title},
+            ${former.leftAt}, (SELECT COALESCE(MAX(reaction_id), 0) FROM channel_reactions))
+          ON CONFLICT DO UPDATE SET title = excluded.title, left_at = excluded.left_at
+        `;
+        changes.push({
+          _tag: "event",
+          channelId,
+          event: { type: "member.removed", member: memberRef(former), former },
+        });
+      }
+      for (const [key, stale] of held) {
+        if (!leaving.has(key)) yield* forgetFormerInTx(sql, channelId, stale);
+      }
     }
     // Messages keep the owner's seqs, so every environment shows one order.
     for (const message of delta.messages) {
@@ -2745,7 +3055,12 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
         (yield* syncReactionsInTx(sql, channelId, message.id, syncedReactions, reacting));
       const rows = (yield* reactionRowsByMessage(sql, channelId, [message.id])).get(message.id);
       const current: ChannelMessage =
-        rows === undefined ? fields : { ...fields, reactions: toReactions(rows) };
+        rows === undefined
+          ? fields
+          : {
+              ...fields,
+              reactions: toReactions(rows, (yield* reactionDelivery(sql, channelId))(author)),
+            };
       if (held === undefined) {
         changes.push({
           _tag: "event",
@@ -3010,6 +3325,12 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
     if (row !== undefined) {
       for (const marker of report.readMarkers) {
         const lastReadSeq = Math.min(marker.lastReadSeq, row.lastSeq);
+        const reader = { environmentId: peer.environmentId, threadId: marker.threadId };
+        const [held] = yield* sql<{ readonly title: string }>`
+          SELECT title FROM channel_members
+          WHERE channel_id = ${channelId} AND environment_id = ${peer.environmentId}
+            AND thread_id = ${marker.threadId}
+        `;
         const moved = yield* sql<{ readonly lastReadSeq: number }>`
           UPDATE channel_members SET title = ${marker.title},
             last_read_seq = MAX(last_read_seq, ${lastReadSeq})
@@ -3022,15 +3343,17 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
           changes.push({
             _tag: "event",
             channelId,
-            event: {
-              type: "readMarker.moved",
-              reader: {
-                kind: "agent",
-                environmentId: peer.environmentId,
-                threadId: marker.threadId,
-              },
-              lastReadSeq: updated.lastReadSeq,
-            },
+            event:
+              held !== undefined && held.title !== marker.title
+                ? {
+                    type: "member.changed",
+                    member: { ...reader, title: marker.title, lastReadSeq: updated.lastReadSeq },
+                  }
+                : {
+                    type: "readMarker.moved",
+                    reader: { kind: "agent", ...reader },
+                    lastReadSeq: updated.lastReadSeq,
+                  },
           });
         }
       }
@@ -3104,6 +3427,7 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
     memberRefs,
     pendingDelivery,
     recordDelivery,
+    refreshMemberTitle,
     removeThreadMemberships,
     memberChannels,
     memberRead,

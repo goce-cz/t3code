@@ -125,6 +125,10 @@ const ReadTool = Tool.make("t3_channel_read", {
       name: Schema.String,
       description: Schema.String,
       members: Schema.Array(ChannelMember),
+      /** Threads that left, named in these messages. */
+      left: Schema.optional(
+        Schema.Array(Schema.Struct({ threadId: ThreadId, title: Schema.String })),
+      ),
       messages: Schema.Array(ChannelToolMessage),
       /** Pass as `before` for older messages. */
       older: Schema.optional(NonNegativeInt),

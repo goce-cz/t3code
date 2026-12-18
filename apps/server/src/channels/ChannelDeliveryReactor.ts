@@ -156,6 +156,8 @@ export function channelDeliveryText(
       `#${pending.name} (${pending.channel.channelId})`,
       channelMembersLine(member, pending.members),
     ];
+    // Former members are not listed, but what they wrote keeps their names.
+    const named = [...pending.members, ...pending.formerMembers];
     const line = (message: ChannelMessage) => {
       const text =
         message.amendment === undefined
@@ -163,10 +165,10 @@ export function channelDeliveryText(
           : message.amendment.text === ""
             ? "(withdrawn)"
             : `(amended) ${message.amendment.text}`;
-      return `[${message.seq}] ${nameOf(message.author, member, pending.members)}: ${indent(channelTextFor(text, member))}`;
+      return `[${message.seq}] ${nameOf(message.author, member, named)}: ${indent(channelTextFor(text, member))}`;
     };
     if (invite && pending.invitedBy !== null) {
-      const by = nameOf(pending.invitedBy, member, pending.members);
+      const by = nameOf(pending.invitedBy, member, named);
       lines.push(`${by === "the user" ? "The user" : by} invited you to this channel.`);
       if (pending.description.trim() !== "") {
         lines.push(`Topic: ${indent(pending.description.trim())}`);
@@ -188,7 +190,7 @@ export function channelDeliveryText(
       }
     }
     lines.push(...messages.map(line));
-    lines.push(...reactions.map((reaction) => reactionLine(reaction, member, pending.members)));
+    lines.push(...reactions.map((reaction) => reactionLine(reaction, member, named)));
     return lines.join("\n");
   });
   return [
@@ -452,12 +454,23 @@ export const make = Effect.gen(function* () {
       Effect.catch((error) => Effect.logWarning("channel delivery sweep failed", { error })),
     );
 
+  const keepTitle = (threadId: OrchestrationV2DomainEvent["threadId"], title: string) =>
+    channels
+      .refreshMemberTitle({ environmentId: localEnvironmentId, threadId }, title)
+      .pipe(Effect.catch((error) => Effect.logWarning("channel title refresh failed", { error })));
+
   const isForegroundItem = makeForegroundWorkTracker();
   // Only events after which the thread may have stopped working, or its membership changed.
   const processEvent = (event: OrchestrationV2DomainEvent): Effect.Effect<void> => {
     const foreground = isForegroundItem(event);
     switch (event.type) {
+      case "thread.metadata-updated":
+        return keepTitle(event.threadId, event.payload.title);
       case "thread.deleted":
+        // The title outlives the thread: the channels it leaves keep naming it.
+        return keepTitle(event.threadId, event.payload.title).pipe(
+          Effect.andThen(recheckThread(event.threadId)),
+        );
       case "thread.unarchived":
       case "thread.runtime-mode-updated":
       case "thread.pull-request-link-updated":

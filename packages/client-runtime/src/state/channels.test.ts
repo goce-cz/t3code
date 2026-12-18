@@ -16,6 +16,7 @@ import {
   channelMentionQuery,
   channelDraftMessage,
   channelMentionChip,
+  channelMemberTitle,
   EMPTY_CHANNEL_DRAFT_MENTIONS,
   inviteChannelReference,
   withChannelMentionChip,
@@ -232,6 +233,35 @@ describe("reduceChannelStream", () => {
     expect(state?.members.map((held) => held.threadId)).toEqual(["b"]);
     expect(state?.userLastReadSeq).toBe(1);
     expect(state?.deliveryHeld).toBe(true);
+  });
+
+  it("names a member that left by the title it left with until it joins again", () => {
+    const a = { environmentId, threadId: ThreadId.make("a") };
+    const left = { ...a, title: "Fix the build", leftAt: "2026-12-02T00:00:00.000Z" };
+    let state: ChannelViewState | null = snapshot([message(1)], [member("a", 0, "Fixing")]);
+    expect(channelMemberTitle(state, a)).toBe("Fixing");
+    state = reduceChannelStream(state, { type: "member.removed", member: a, former: left });
+    expect([state?.members, channelMemberTitle(state!, a)]).toEqual([[], "Fix the build"]);
+    expect(channelMemberTitle(state!, { threadId: a.threadId })).toBe("Fix the build");
+    expect(channelMemberTitle(state!, { ...a, threadId: ThreadId.make("never") })).toBeNull();
+    state = reduceChannelStream(state, { type: "member.changed", member: member("a", 1, "Back") });
+    expect([state?.formerMembers, channelMemberTitle(state!, a)]).toEqual([[], "Back"]);
+  });
+
+  it("takes a reaction's delivery to its author as it changes", () => {
+    const reviewer = { kind: "agent" as const, environmentId, threadId: ThreadId.make("r") };
+    let state: ChannelViewState | null = snapshot([message(1)]);
+    const reacted = (delivered: boolean) =>
+      reduceChannelStream(state, {
+        type: "reactions.changed",
+        messageId: message(1).id,
+        seq: 1,
+        reactions: [{ kind: "check", by: [{ ...reviewer, delivered }] }],
+      });
+    state = reacted(false);
+    expect(state?.messages[0]?.reactions?.[0]?.by[0]).toMatchObject({ delivered: false });
+    state = reacted(true);
+    expect(state?.messages[0]?.reactions?.[0]?.by[0]).toMatchObject({ delivered: true });
   });
 });
 
