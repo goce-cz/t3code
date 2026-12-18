@@ -43,6 +43,7 @@ import { ChannelAgentAvatar } from "./ChannelAvatar";
 
 type MentionCandidate =
   | { readonly kind: "channel"; readonly key: string }
+  | { readonly kind: "here"; readonly key: string }
   | { readonly kind: "member"; readonly key: string; readonly member: ChannelMember }
   | {
       readonly kind: "thread";
@@ -52,6 +53,7 @@ type MentionCandidate =
     };
 
 const CHANNEL_MENTION = "@channel";
+const HERE_MENTION = "@here";
 const NO_SKILLS: never[] = [];
 
 const mentionNameOf = (title: string, fallback: string) =>
@@ -139,6 +141,7 @@ export function ChannelComposer(props: {
       ? []
       : [
           ...("channel".startsWith(query) ? [{ kind: "channel" as const, key: "channel" }] : []),
+          ...("here".startsWith(query) ? [{ kind: "here" as const, key: "here" }] : []),
           ...props.members
             .filter((member) => member.title.toLowerCase().includes(query))
             .map((member) => ({
@@ -180,10 +183,12 @@ export function ChannelComposer(props: {
       const chip =
         candidate.kind === "channel"
           ? channelMentionChip("<@channel>", CHANNEL_MENTION)
-          : channelMentionChip(
-              `<@${candidate.member.threadId}>`,
-              mentionNameOf(candidate.member.title, candidate.member.threadId),
-            );
+          : candidate.kind === "here"
+            ? channelMentionChip("<@here>", HERE_MENTION)
+            : channelMentionChip(
+                `<@${candidate.member.threadId}>`,
+                mentionNameOf(candidate.member.title, candidate.member.threadId),
+              );
       inserted = `${chip.markdown} `;
       setDraft(withChannelMentionChip(draft, chip));
     }
@@ -346,14 +351,18 @@ export function ChannelComposer(props: {
                         onMouseMove={() => setHighlight(index)}
                         onClick={() => pick(candidate)}
                       >
-                        {candidate.kind === "channel" ? (
+                        {candidate.kind === "channel" || candidate.kind === "here" ? (
                           <>
                             <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-muted text-muted-foreground">
                               <AtSignIcon aria-hidden className="size-4" />
                             </span>
-                            <span className="shrink-0 font-medium">{CHANNEL_MENTION}</span>
+                            <span className="shrink-0 font-medium">
+                              {candidate.kind === "channel" ? CHANNEL_MENTION : HERE_MENTION}
+                            </span>
                             <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
-                              {gt`Everyone in this channel`}
+                              {candidate.kind === "channel"
+                                ? gt`Everyone in this channel`
+                                : gt`Everyone not settled`}
                             </span>
                           </>
                         ) : (

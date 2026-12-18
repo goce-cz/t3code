@@ -86,12 +86,14 @@ function ChannelMention(props: {
 }) {
   const gt = useGT();
   const { target } = props;
-  if (target.kind === "user" || target.kind === "channel") {
+  if (target.kind === "user" || target.kind === "channel" || target.kind === "here") {
     return (
       <span className={cn(pillClassName, "bg-warning/16 text-warning-foreground")}>
         {target.kind === "user"
           ? gt({ context: "a tag of the user in a channel message" })`@you`
-          : gt({ context: "a mention that notifies every member of a channel" })`@channel`}
+          : target.kind === "channel"
+            ? gt({ context: "a mention that notifies every member of a channel" })`@channel`
+            : gt({ context: "a mention that notifies every channel member not settled" })`@here`}
       </span>
     );
   }

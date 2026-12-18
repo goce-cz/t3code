@@ -95,6 +95,7 @@ export function ChannelConversation({
   const setArchived = useAtomCommand(channelEnvironment.setArchived, { reportFailure: false });
   const update = useAtomCommand(channelEnvironment.update, { reportFailure: false });
   const remove = useAtomCommand(channelEnvironment.delete, { reportFailure: false });
+  const react = useAtomCommand(channelEnvironment.react);
   const [dialog, setDialog] = useState<ChannelDialog | null>(null);
   const [atEnd, setAtEnd] = useState(true);
   const [releasing, setReleasing] = useState(false);
@@ -368,9 +369,22 @@ export function ChannelConversation({
         <ChannelMessageList
           environmentId={environmentId}
           messages={view.messages}
+          pendingPosts={view.pendingPosts}
           members={members}
           timestampFormat={timestampFormat}
           deliveryHeld={deliveryHeld}
+          canReact={canOperate}
+          onReact={(message, kind, mine) =>
+            void react({
+              environmentId,
+              input: {
+                channel: ref,
+                messageId: message.id,
+                kind,
+                ...(mine ? { remove: true } : {}),
+              },
+            })
+          }
           canLoadOlder={view.before !== null && !view.loadingOlder}
           loadingOlder={view.loadingOlder}
           onLoadOlder={loadOlder}

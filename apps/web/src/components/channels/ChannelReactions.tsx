@@ -1,0 +1,130 @@
+import { channelMemberKey, reactionByUser } from "@t3tools/client-runtime/state/channels";
+import {
+  ChannelReactionKind,
+  type ChannelMember,
+  type ChannelParticipant,
+  type ChannelReaction,
+} from "@t3tools/contracts";
+import { select, useGT } from "gt-react";
+import { CheckIcon, ThumbsDownIcon, ThumbsUpIcon, type LucideIcon } from "lucide-react";
+
+import { cn } from "~/lib/utils";
+import { Button } from "../ui/button";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+
+const REACTION_ICONS: Record<ChannelReactionKind, LucideIcon> = {
+  thumbs_up: ThumbsUpIcon,
+  check: CheckIcon,
+  thumbs_down: ThumbsDownIcon,
+};
+
+export type ChannelReactionToggle = (kind: ChannelReactionKind, mine: boolean) => void;
+
+/** One pill per kind under a message: its symbol and count; the user's own is highlighted. */
+export function ChannelReactionPills(props: {
+  readonly reactions: ReadonlyArray<ChannelReaction>;
+  readonly membersByKey: ReadonlyMap<string, ChannelMember>;
+  readonly canReact: boolean;
+  readonly onToggle: ChannelReactionToggle;
+}) {
+  const gt = useGT();
+  const nameOf = (reactor: ChannelParticipant) =>
+    reactor.kind === "user"
+      ? gt({ context: "the user, in a list of who reacted to a channel message" })`you`
+      : (props.membersByKey.get(channelMemberKey(reactor))?.title ?? gt`former member`);
+  if (props.reactions.length === 0) return null;
+  return (
+    <div className="mt-1 flex flex-wrap gap-1">
+      {props.reactions.map((reaction) => {
+        const Icon = REACTION_ICONS[reaction.kind];
+        const mine = reactionByUser(reaction);
+        const names = reaction.by.map(nameOf).join(", ");
+        const label = gt`${{ names }} reacted with ${select(
+          { kind: reaction.kind },
+          {
+            thumbs_up: "thumbs up",
+            check: "a check mark",
+            thumbs_down: "thumbs down",
+            other: "a reaction",
+          },
+        )}`;
+        return (
+          <SharedTooltipTrigger
+            key={reaction.kind}
+            label={label}
+            side="top"
+            render={
+              <button
+                type="button"
+                aria-label={label}
+                aria-pressed={mine}
+                disabled={!props.canReact}
+                className={cn(
+                  "inline-flex h-6 items-center gap-1 rounded-full border px-2 text-xs font-medium tabular-nums focus-visible:outline-2 focus-visible:outline-ring",
+                  mine
+                    ? "border-info/40 bg-info/12 text-info-foreground"
+                    : "border-border bg-muted/40 text-muted-foreground",
+                  props.canReact && "cursor-pointer hover:bg-accent hover:text-foreground",
+                )}
+                onClick={() => props.onToggle(reaction.kind, mine)}
+              />
+            }
+          >
+            <Icon aria-hidden className="size-3.5" />
+            {reaction.by.length}
+          </SharedTooltipTrigger>
+        );
+      })}
+    </div>
+  );
+}
+
+/** The three reactions, offered while the pointer is over a message or focus is inside it. */
+export function ChannelReactionPicker(props: {
+  readonly reactions: ReadonlyArray<ChannelReaction>;
+  readonly onToggle: ChannelReactionToggle;
+}) {
+  const gt = useGT();
+  return (
+    <div
+      role="toolbar"
+      aria-label={gt`React to this message`}
+      className="absolute end-2 -top-3 z-10 flex gap-0.5 rounded-md border bg-popover p-0.5 opacity-0 shadow-xs transition-opacity group-hover/message:opacity-100 focus-within:opacity-100"
+    >
+      {ChannelReactionKind.literals.map((kind) => {
+        const Icon = REACTION_ICONS[kind];
+        const mine = props.reactions.some(
+          (reaction) => reaction.kind === kind && reactionByUser(reaction),
+        );
+        const label = gt`${select(
+          { kind },
+          {
+            thumbs_up: "Thumbs up",
+            check: "Check mark",
+            thumbs_down: "Thumbs down",
+            other: "React",
+          },
+        )}`;
+        return (
+          <SharedTooltipTrigger
+            key={kind}
+            label={label}
+            side="top"
+            render={
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-micro"
+                aria-label={label}
+                aria-pressed={mine}
+                onClick={() => props.onToggle(kind, mine)}
+              />
+            }
+          >
+            <Icon aria-hidden />
+          </SharedTooltipTrigger>
+        );
+      })}
+    </div>
+  );
+}
