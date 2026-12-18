@@ -43,6 +43,10 @@ const ChannelToolMessage = Schema.Struct({
   amendedFrom: Schema.optional(Schema.String),
   /** Who reacted, by kind: "user" or thread ids. */
   reactions: Schema.optional(Schema.Record(Schema.String, Schema.Array(Schema.String))),
+  /** File names; a delivery brings the files themselves. */
+  attachments: Schema.optional(Schema.Array(Schema.String)),
+  /** The files are on another environment and never reach this thread. */
+  attachmentsElsewhere: Schema.optional(Schema.Literal(true)),
 });
 
 const CreateTool = Tool.make("t3_channel_create", {

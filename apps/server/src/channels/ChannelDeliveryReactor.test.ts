@@ -1,7 +1,13 @@
+// oxlint-disable effecttsgo/node-builtin-import -- seeds an upload and checks stored files synchronously
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
   type ChannelRef,
+  ChatAttachmentId,
   type CommandId,
   EnvironmentId,
   type OrchestrationV2ThreadShell,
@@ -13,9 +19,15 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 
+import {
+  createPendingAttachmentId,
+  parseThreadSegmentFromAttachmentId,
+} from "../attachmentStore.ts";
+import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import * as DocumentText from "../provider/DocumentText.ts";
 import * as Reactor from "./ChannelDeliveryReactor.ts";
 import * as Channels from "./ChannelService.ts";
 
@@ -97,7 +109,28 @@ const layer = Layer.effect(Reactor.ChannelDeliveryReactor, Reactor.make).pipe(
       } as unknown as Orchestrator.OrchestratorV2["Service"]),
     ),
   ),
+  Layer.provideMerge(
+    Layer.mergeAll(
+      ServerConfig.layerTest(process.cwd(), { prefix: "t3-channel-delivery-" }),
+      DocumentText.layer,
+    ).pipe(Layer.provideMerge(NodeServices.layer)),
+  ),
 );
+
+/** An image uploaded to this environment, not yet sent anywhere. */
+const stageUpload = Effect.fn("test.stageUpload")(function* (name: string) {
+  const { attachmentsDir } = yield* ServerConfig.ServerConfig;
+  const id = createPendingAttachmentId();
+  NodeFS.mkdirSync(attachmentsDir, { recursive: true });
+  NodeFS.writeFileSync(NodePath.join(attachmentsDir, `${id}.png`), new Uint8Array([1, 2, 3]));
+  return {
+    type: "image" as const,
+    id: ChatAttachmentId.make(id),
+    name,
+    mimeType: "image/png",
+    sizeBytes: 3,
+  };
+});
 
 const agent = (threadId: string) => ({
   kind: "agent" as const,
@@ -458,6 +491,55 @@ it.layer(layer)("ChannelDeliveryReactor", (it) => {
       assert.notInclude(delivered[1]?.text ?? "", "deploy?");
       assert.include(delivered[1]?.text ?? "", "anyone?");
       assert.strictEqual(yield* markerOf("retry-b"), posted.message.seq + 1);
+    }),
+  );
+
+  it.effect("each member receives its own copies of a message's files, the same on a retry", () =>
+    Effect.gen(function* () {
+      const { channels, channel, reactor } = yield* setUp(["files-a", "files-b"]);
+      const { attachmentsDir } = yield* ServerConfig.ServerConfig;
+      const posted = yield* channels.post(user, {
+        channel,
+        text: "The plan",
+        attachments: [yield* stageUpload("plan.png")],
+      });
+      const [stored] = posted.message.attachments ?? [];
+      assert(stored !== undefined);
+      assert.strictEqual(
+        parseThreadSegmentFromAttachmentId(stored.id),
+        channel.channelId.replace(":", "-"),
+      );
+      crashAfterNextSend = true;
+      yield* reactor.recheck(member("files-b"));
+      yield* reactor.drain;
+      yield* reactor.recheck(member("files-b"));
+      yield* reactor.drain;
+      yield* reactor.recheck(member("files-a"));
+      yield* reactor.drain;
+
+      const [toB] = sentTo("files-b");
+      const [toA] = sentTo("files-a");
+      assert.include(
+        toB?.text ?? "",
+        'the user: The plan\n  Attached (with this message): "plan.png".',
+      );
+      const copies = [toA?.attachments[0], toB?.attachments[0]];
+      assert.deepStrictEqual(
+        copies.map((copy) => copy && parseThreadSegmentFromAttachmentId(copy.id)),
+        ["files-a", "files-b"],
+      );
+      for (const copy of copies) {
+        assert.isTrue(NodeFS.existsSync(NodePath.join(attachmentsDir, `${copy?.id}.png`)));
+      }
+      // The crash left one copy, which the replayed delivery kept.
+      assert.strictEqual(
+        NodeFS.readdirSync(attachmentsDir).filter((entry) => entry.startsWith("files-b-")).length,
+        1,
+      );
+
+      yield* channels.delete(channel);
+      assert.isFalse(NodeFS.existsSync(NodePath.join(attachmentsDir, `${stored.id}.png`)));
+      assert.isTrue(NodeFS.existsSync(NodePath.join(attachmentsDir, `${copies[1]?.id}.png`)));
     }),
   );
 

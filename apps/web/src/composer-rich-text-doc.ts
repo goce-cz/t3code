@@ -62,7 +62,7 @@ export type IsKnownModel = (instanceId: string, model: string) => boolean;
 interface ChipResolver {
   skill: (name: string) => SkillMeta | null;
   model: IsKnownModel;
-  /** False where `@word` is not a file, so it stays text. */
+  /** False where `@word` is not a file, so it stays text; a markdown file link is still a chip. */
   mention?: boolean;
 }
 
@@ -838,7 +838,7 @@ function atomJsonForSegment(
   chips: ChipResolver,
 ): AtomJson | null {
   if (segment.type === "mention") {
-    if (chips.mention === false) return null;
+    if (chips.mention === false && segment.source.startsWith("@")) return null;
     return {
       type: "composer-mention",
       attrs: { path: segment.path, source: segment.source },

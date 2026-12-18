@@ -529,6 +529,22 @@ describe("model mention chips", () => {
   });
 });
 
+describe("file mentions off", () => {
+  it("leaves `@word` as text but still chips a file link", () => {
+    const value = "Ask @Reviewer about [App.tsx](/repo/src/App.tsx) now";
+    const doc = ProseMirrorNode.fromJSON(
+      schema,
+      buildDocJson(value, () => null, { fileMentions: false }),
+    );
+    const paths: unknown[] = [];
+    doc.descendants((node) => {
+      if (node.type.name === "composer-mention") paths.push(node.attrs.path);
+    });
+    expect(paths).toEqual(["/repo/src/App.tsx"]);
+    expect(serializeEditorDoc(doc).value).toBe(value);
+  });
+});
+
 describe("pasting into a path query", () => {
   const skillLabelFor = (name: string) => ({ label: name, description: null });
 

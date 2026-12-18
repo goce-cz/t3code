@@ -22,6 +22,7 @@ import {
   type ChannelSyncMirrored,
   ChannelSyncOp,
   type ChannelSyncOwned,
+  ChatAttachment,
   EnvironmentId,
   isUnknownUnionMember,
   linkOriginIsFenced,
@@ -34,7 +35,9 @@ import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Result from "effect/Result";
@@ -47,6 +50,14 @@ import * as Stream from "effect/Stream";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import { releaseClaimedAttachments } from "../orchestration-v2/AttachmentClaims.ts";
+import * as DocumentText from "../provider/DocumentText.ts";
+import {
+  type AttachmentStorage,
+  claimChannelAttachments,
+  copyChannelAttachmentsForThread,
+  removeChannelAttachments,
+} from "./channelAttachments.ts";
 import { channelMentionTags, normalizeChannelMentions } from "./channelMentions.ts";
 
 /** Consecutive agent messages without one from the user before agents stop being woken. */
@@ -171,6 +182,11 @@ const SCHEMA_STEPS: ReadonlyArray<ReadonlyArray<string>> = [
     `CREATE INDEX channel_former_members_by_thread
       ON channel_former_members (environment_id, thread_id)`,
   ],
+  // Files posted with a message, and the linked environment holding them when it is not this one.
+  [
+    `ALTER TABLE channel_messages ADD COLUMN attachments_json TEXT`,
+    `ALTER TABLE channel_messages ADD COLUMN attachments_on TEXT`,
+  ],
 ];
 
 type Actor = ChannelParticipant;
@@ -219,12 +235,16 @@ export class ChannelService extends Context.Service<
         readonly permissionLevel?: RuntimeMode | undefined;
       },
     ) => Effect.Effect<ChannelShell, ChannelError>;
-    /** On a mirror the post is queued for the owner and comes back `pending`. */
+    /**
+     * On a mirror the post is queued for the owner and comes back `pending`. Uploads among the
+     * attachments are claimed for the channel; their bytes stay on this environment.
+     */
     readonly post: (
       actor: Actor,
       input: {
         readonly channel: ChannelRef;
         readonly text: string;
+        readonly attachments?: ReadonlyArray<ChatAttachment> | undefined;
       },
     ) => Effect.Effect<ChannelPostResult, ChannelError>;
     /**
@@ -314,6 +334,15 @@ export class ChannelService extends Context.Service<
         readonly reactionsThrough?: number | undefined;
       }>,
     ) => Effect.Effect<void, ChannelError>;
+    /**
+     * The thread's own copies of channel files for the message `key` delivers, which the thread
+     * may delete with itself. Files this environment does not hold are left out.
+     */
+    readonly copyAttachmentsForThread: (
+      threadId: ThreadId,
+      key: string,
+      attachments: ReadonlyArray<ChatAttachment>,
+    ) => Effect.Effect<ReadonlyArray<ChatAttachment>>;
     /** Keeps a thread's new title on its memberships here, so it outlives the thread. */
     readonly refreshMemberTitle: (
       member: ChannelMemberRef,
@@ -426,6 +455,8 @@ type ChannelChange =
       readonly _tag: "deleted";
       readonly channelId: ChannelId;
       readonly ownerEnvironmentId: EnvironmentId;
+      /** Its files on this environment, removed once the deletion committed. */
+      readonly attachments: ReadonlyArray<ChatAttachment>;
     }
   | { readonly _tag: "event"; readonly channelId: ChannelId; readonly event: ChannelEvent }
   // Only wakes sync: a mirror queued something for its owner.
@@ -467,6 +498,8 @@ interface MessageRow {
   readonly createdAt: string;
   readonly amendedText: string | null;
   readonly amendedAt: string | null;
+  readonly attachmentsJson: string | null;
+  readonly attachmentsOn: string | null;
 }
 
 interface MemberRow {
@@ -550,6 +583,9 @@ const ParticipantJson = Schema.fromJsonString(ChannelParticipant);
 const decodeParticipant = Schema.decodeUnknownEffect(ParticipantJson);
 const encodeParticipant = Schema.encodeEffect(ParticipantJson);
 const encodeIds = Schema.encodeEffect(Schema.fromJsonString(Schema.Array(Schema.String)));
+const AttachmentsJson = Schema.fromJsonString(Schema.Array(ChatAttachment));
+const decodeAttachments = Schema.decodeUnknownEffect(AttachmentsJson);
+const encodeAttachments = Schema.encodeEffect(AttachmentsJson);
 const OpJson = Schema.fromJsonString(ChannelSyncOp);
 const decodeOp = Schema.decodeUnknownEffect(OpJson);
 const encodeOp = Schema.encodeEffect(OpJson);
@@ -639,7 +675,10 @@ const openDatabase = Effect.fn("ChannelService.openDatabase")(function* (filenam
   return sql;
 });
 
-const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: string) {
+const makeWithFilename = Effect.fn("ChannelService.make")(function* (
+  filename: string,
+  storage: Option.Option<Context.Context<AttachmentStorage>>,
+) {
   const threads = yield* ThreadManagement.ThreadManagementService;
   const random = yield* SecureRandom.SecureRandom;
   const localEnvironmentId = yield* (yield* ServerEnvironment.ServerEnvironmentIdentity)
@@ -660,6 +699,14 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
     PubSub.publishAll(changes, items).pipe(Effect.asVoid);
 
   const now = DateTime.now.pipe(Effect.map(DateTime.formatIso));
+
+  const withStorage = <A, E>(
+    effect: Effect.Effect<A, E, AttachmentStorage>,
+  ): Effect.Effect<A, E | ChannelError> =>
+    Option.match(storage, {
+      onNone: () => Effect.fail(fail("This server does not store channel attachments.")),
+      onSome: (context) => Effect.provide(effect, context),
+    });
 
   const storageError =
     (message: string, channelId?: ChannelId) =>
@@ -692,6 +739,12 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
       storageError(message, channelId),
       Effect.tap((value) => publish(value.changes)),
     );
+    const removed = committed.changes.flatMap((change) =>
+      change._tag === "deleted" ? change.attachments : [],
+    );
+    if (removed.length > 0) {
+      yield* withStorage(removeChannelAttachments(removed)).pipe(Effect.ignore);
+    }
     return committed.result;
   }, Effect.uninterruptible);
 
@@ -966,13 +1019,20 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
       ...(row.amendedAt === null
         ? {}
         : { amendment: { text: row.amendedText ?? "", amendedAt: row.amendedAt } }),
+      ...(row.attachmentsJson === null
+        ? {}
+        : { attachments: yield* decodeAttachments(row.attachmentsJson) }),
+      ...(row.attachmentsOn === null
+        ? {}
+        : { attachmentsElsewhere: EnvironmentId.make(row.attachmentsOn) }),
     } satisfies ChannelMessage;
   });
 
   const messageColumns = `message_id AS "id", seq, author_kind AS "authorKind",
     author_environment_id AS "authorEnvironmentId", author_thread_id AS "authorThreadId", text,
     tags_json AS "tagsJson", created_at AS "createdAt", amended_text AS "amendedText",
-    amended_at AS "amendedAt"`;
+    amended_at AS "amendedAt", attachments_json AS "attachmentsJson",
+    attachments_on AS "attachmentsOn"`;
 
   const readReactionRows = Effect.fnUntraced(function* (
     sql: SqlClient.SqlClient,
@@ -1033,7 +1093,7 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
     const rows = yield* sql<MessageRow>`
       SELECT ${sql.literal(messageColumns)} FROM (
         SELECT *, SUM(length(CAST(text AS BLOB)) + COALESCE(length(CAST(amended_text AS BLOB)), 0)
-            + length(tags_json)) OVER (ORDER BY seq DESC) AS running_bytes
+            + length(tags_json) + COALESCE(length(attachments_json), 0)) OVER (ORDER BY seq DESC) AS running_bytes
         FROM (
           SELECT * FROM channel_messages WHERE channel_id = ${channelId} AND seq < ${before}
           ORDER BY seq DESC LIMIT ${PAGE_MESSAGES}
@@ -1175,18 +1235,27 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
     written: string,
     messageId: ChannelMessageId,
     createdAt: string,
+    files: {
+      readonly attachments: ReadonlyArray<ChatAttachment>;
+      /** The linked environment holding them; undefined when this one does. */
+      readonly on?: EnvironmentId | undefined;
+    },
   ) {
     const row = yield* readChannelRow(sql, channelId);
     const { text, tags, tagsJson } = yield* mentionsOf(sql, channelId, actor, written);
     const seq = row.lastSeq + 1;
     const revision = yield* touch(sql, channelId);
+    const attached = files.attachments.length > 0;
     yield* sql`
       INSERT INTO channel_messages (channel_id, seq, message_id, author_kind,
-        author_environment_id, author_thread_id, text, tags_json, tags_user, created_at, revision)
+        author_environment_id, author_thread_id, text, tags_json, tags_user, created_at, revision,
+        attachments_json, attachments_on)
       VALUES (${channelId}, ${seq}, ${messageId}, ${actor.kind},
         ${actor.kind === "agent" ? actor.environmentId : null},
         ${actor.kind === "agent" ? actor.threadId : null}, ${text}, ${tagsJson},
-        ${tags.some((tag) => tag.kind === "user") ? 1 : 0}, ${createdAt}, ${revision})
+        ${tags.some((tag) => tag.kind === "user") ? 1 : 0}, ${createdAt}, ${revision},
+        ${attached ? yield* encodeAttachments(files.attachments) : null},
+        ${attached ? (files.on ?? null) : null})
     `;
     const wasHeld = row.deliveryHeld === 1;
     const consecutive = actor.kind === "user" ? 0 : row.consecutiveAgentMessages + 1;
@@ -1209,7 +1278,16 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
             RETURNING 1
           `.pipe(Effect.map((rows) => rows.length > 0))
         : false;
-    const message: ChannelMessage = { id: messageId, seq, author: actor, text, tags, createdAt };
+    const message: ChannelMessage = {
+      id: messageId,
+      seq,
+      author: actor,
+      text,
+      tags,
+      createdAt,
+      ...(attached ? { attachments: files.attachments } : {}),
+      ...(attached && files.on !== undefined ? { attachmentsElsewhere: files.on } : {}),
+    };
     const events: Array<ChannelEvent> = [{ type: "message.posted", message }];
     if (actor.kind === "user" || movedAgentMarker) {
       events.push({ type: "readMarker.moved", reader: actor, lastReadSeq: seq });
@@ -1439,11 +1517,39 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
   });
 
   /** Forgets a mirrored channel here. */
+  /** The files this environment holds for the channel: its messages' and its queued posts'. */
+  const localAttachments = Effect.fnUntraced(function* (
+    sql: SqlClient.SqlClient,
+    channelId: ChannelId,
+  ) {
+    const rows = yield* sql<{ readonly attachmentsJson: string }>`
+      SELECT attachments_json AS "attachmentsJson" FROM channel_messages
+      WHERE channel_id = ${channelId} AND attachments_json IS NOT NULL AND attachments_on IS NULL
+    `;
+    const held = yield* Effect.forEach(rows, (row) => decodeAttachments(row.attachmentsJson));
+    const queued = (yield* readPendingOps(sql, channelId)).flatMap((op) =>
+      op.kind === "post" ? (op.attachments ?? []) : [],
+    );
+    return [...held.flat(), ...queued];
+  });
+
+  const readPendingOps = Effect.fnUntraced(function* (
+    sql: SqlClient.SqlClient,
+    channelId: ChannelId,
+  ) {
+    const rows = yield* sql<{ readonly opJson: string }>`
+      SELECT op_json AS "opJson" FROM channel_outbox
+      WHERE channel_id = ${channelId} ORDER BY op_seq
+    `;
+    return yield* Effect.forEach(rows, (row) => decodeOp(row.opJson));
+  });
+
   const dropInTx = Effect.fnUntraced(function* (
     sql: SqlClient.SqlClient,
     channelId: ChannelId,
     owner: EnvironmentId,
   ) {
+    const attachments = yield* localAttachments(sql, channelId);
     yield* sql`DELETE FROM channels WHERE channel_id = ${channelId}`;
     yield* sql`DELETE FROM channel_members WHERE channel_id = ${channelId}`;
     yield* sql`DELETE FROM channel_former_members WHERE channel_id = ${channelId}`;
@@ -1451,8 +1557,17 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
     yield* sql`DELETE FROM channel_reactions WHERE channel_id = ${channelId}`;
     yield* sql`DELETE FROM channel_outbox WHERE channel_id = ${channelId}`;
     return [
-      { _tag: "deleted", channelId, ownerEnvironmentId: owner },
+      { _tag: "deleted", channelId, ownerEnvironmentId: owner, attachments },
     ] satisfies ReadonlyArray<ChannelChange>;
+  });
+
+  const copyAttachmentsForThread: ChannelService["Service"]["copyAttachmentsForThread"] = Effect.fn(
+    "ChannelService.copyAttachmentsForThread",
+  )(function* (threadId, key, attachments) {
+    if (attachments.length === 0) return [];
+    return yield* withStorage(copyChannelAttachmentsForThread(threadId, key, attachments)).pipe(
+      Effect.orElseSucceed(() => []),
+    );
   });
 
   const subscribeChannels: ChannelService["Service"]["subscribeChannels"] = () =>
@@ -1630,12 +1745,31 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
       const { channelId } = input.channel;
       const messageId = ChannelMessageId.make(`channel-message:${yield* random.uuidV4()}`);
       const createdAt = yield* now;
+      const claimed =
+        input.attachments === undefined || input.attachments.length === 0
+          ? { attachments: [], claimedPaths: [] }
+          : yield* withStorage(claimChannelAttachments(channelId, input.attachments)).pipe(
+              Effect.mapError((error) =>
+                typeof error === "string" ? fail(error, { channelId }) : error,
+              ),
+            );
+      const { attachments } = claimed;
       return yield* commit("Could not post the message.", channelId, (sql) =>
         Effect.gen(function* () {
           const { owned } = yield* resolveChannel(sql, input.channel);
           yield* requireActorMember(sql, channelId, actor);
           if (owned) {
-            const posted = yield* postInTx(sql, channelId, actor, input.text, messageId, createdAt);
+            const posted = yield* postInTx(
+              sql,
+              channelId,
+              actor,
+              input.text,
+              messageId,
+              createdAt,
+              {
+                attachments,
+              },
+            );
             const result: ChannelPostResult = {
               message: posted.message,
               deliveryHeld: posted.deliveryHeld,
@@ -1651,9 +1785,18 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
             author: actor,
             text,
             createdAt,
+            ...(attachments.length > 0 ? { attachments } : {}),
           });
           const result: ChannelPostResult = {
-            message: { id: messageId, seq: 0, author: actor, text, tags, createdAt },
+            message: {
+              id: messageId,
+              seq: 0,
+              author: actor,
+              text,
+              tags,
+              createdAt,
+              ...(attachments.length > 0 ? { attachments } : {}),
+            },
             deliveryHeld: row.deliveryHeld === 1,
             pending: true,
           };
@@ -1670,6 +1813,12 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
           }
           return { result, changes };
         }),
+      ).pipe(
+        Effect.tapError(() =>
+          claimed.claimedPaths.length === 0
+            ? Effect.void
+            : withStorage(releaseClaimedAttachments(claimed.claimedPaths)).pipe(Effect.ignore),
+        ),
       );
     },
   );
@@ -2035,7 +2184,7 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
     const rows = yield* sql<MessageRow>`
       SELECT ${sql.literal(messageColumns)} FROM (
         SELECT *, SUM(length(CAST(text AS BLOB)) + COALESCE(length(CAST(amended_text AS BLOB)), 0)
-            + length(tags_json)) OVER (ORDER BY seq) AS running_bytes
+            + length(tags_json) + COALESCE(length(attachments_json), 0)) OVER (ORDER BY seq) AS running_bytes
         FROM (
           SELECT * FROM channel_messages WHERE channel_id = ${channelId} AND seq > ${after}
           ORDER BY seq LIMIT ${PAGE_MESSAGES}
@@ -2516,8 +2665,11 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
     );
     return yield* Effect.forEach(rows, (row) =>
       toMessage(row).pipe(
-        Effect.map((message) => ({
+        Effect.map(({ attachmentsElsewhere, ...message }) => ({
           ...message,
+          ...(message.attachments === undefined
+            ? {}
+            : { attachmentsOn: attachmentsElsewhere ?? localEnvironmentId }),
           reactions: groupReactions(byMessage.get(row.id) ?? []).map(({ kind, rows: of }) => ({
             kind,
             by: of.map((reaction) => ({ reactor: reactorOf(reaction), at: reaction.createdAt })),
@@ -2532,25 +2684,21 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
     sql: SqlClient.SqlClient,
     channelId: ChannelId,
   ) {
-    const rows = yield* sql<{ readonly opJson: string }>`
-      SELECT op_json AS "opJson" FROM channel_outbox
-      WHERE channel_id = ${channelId} ORDER BY op_seq
-    `;
-    const posts: Array<ChannelMessage> = [];
-    for (const row of rows) {
-      const op = yield* decodeOp(row.opJson);
-      if (op.kind === "post" && op.author.kind === "user") {
-        posts.push({
-          id: op.messageId,
-          seq: 0,
-          author: op.author,
-          text: op.text,
-          tags: [],
-          createdAt: op.createdAt,
-        });
-      }
-    }
-    return posts;
+    return (yield* readPendingOps(sql, channelId)).flatMap((op): Array<ChannelMessage> =>
+      op.kind === "post" && op.author.kind === "user"
+        ? [
+            {
+              id: op.messageId,
+              seq: 0,
+              author: op.author,
+              text: op.text,
+              tags: [],
+              createdAt: op.createdAt,
+              ...(op.attachments === undefined ? {} : { attachments: op.attachments }),
+            },
+          ]
+        : [],
+    );
   });
 
   /** As owner: one channel's delta for `peer`, or undefined when it has nothing new. */
@@ -3032,19 +3180,30 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
         SELECT amended_at AS "amendedAt" FROM channel_messages
         WHERE channel_id = ${channelId} AND seq = ${message.seq}
       `;
-      const { reactions: syncedReactions, ...fields } = message;
+      const { reactions: syncedReactions, attachmentsOn, ...synced } = message;
+      // Its own posts come back from the owner with their files here.
+      const elsewhere =
+        synced.attachments === undefined || attachmentsOn === localEnvironmentId
+          ? undefined
+          : (attachmentsOn ?? peer.environmentId);
+      const fields: ChannelMessage = {
+        ...synced,
+        ...(elsewhere === undefined ? {} : { attachmentsElsewhere: elsewhere }),
+      };
       const tags = message.tags;
       const tagsJson = yield* encodeTags(tags);
       const author = message.author;
       yield* sql`
         INSERT INTO channel_messages (channel_id, seq, message_id, author_kind,
           author_environment_id, author_thread_id, text, tags_json, tags_user, created_at,
-          amended_text, amended_at)
+          amended_text, amended_at, attachments_json, attachments_on)
         VALUES (${channelId}, ${message.seq}, ${message.id}, ${author.kind},
           ${author.kind === "agent" ? author.environmentId : null},
           ${author.kind === "agent" ? author.threadId : null}, ${message.text}, ${tagsJson},
           ${tags.some((tag) => tag.kind === "user") ? 1 : 0}, ${message.createdAt},
-          ${message.amendment?.text ?? null}, ${message.amendment?.amendedAt ?? null})
+          ${message.amendment?.text ?? null}, ${message.amendment?.amendedAt ?? null},
+          ${synced.attachments === undefined ? null : yield* encodeAttachments(synced.attachments)},
+          ${elsewhere ?? null})
         ON CONFLICT (channel_id, seq) DO UPDATE SET tags_json = excluded.tags_json,
           tags_user = excluded.tags_user, amended_text = excluded.amended_text,
           amended_at = excluded.amended_at
@@ -3175,6 +3334,7 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
           op.text,
           op.messageId,
           op.createdAt,
+          { attachments: op.attachments ?? [], on: peer.environmentId },
         );
         changes.push(...posted.changes);
         return;
@@ -3448,6 +3608,7 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
     markRead,
     advanceReadMarker,
     releaseHold,
+    copyAttachmentsForThread,
     sync: { prepare, receive, nextChange },
   });
 });
@@ -3458,8 +3619,29 @@ export const layer = Layer.effect(
   Effect.gen(function* () {
     const { dbPath } = yield* ServerConfig.ServerConfig;
     const path = yield* Path.Path;
-    return yield* makeWithFilename(path.join(path.dirname(dbPath), "channels.sqlite"));
+    return yield* makeWithFilename(
+      path.join(path.dirname(dbPath), "channels.sqlite"),
+      Option.some(yield* Effect.context<AttachmentStorage>()),
+    );
   }),
 );
 
-export const layerMemory = Layer.effect(ChannelService, makeWithFilename(":memory:"));
+/** Takes attachments only where the test provides their storage. */
+export const layerMemory = Layer.effect(
+  ChannelService,
+  Effect.gen(function* () {
+    const storage = Option.all({
+      config: yield* Effect.serviceOption(ServerConfig.ServerConfig),
+      fileSystem: yield* Effect.serviceOption(FileSystem.FileSystem),
+      documents: yield* Effect.serviceOption(DocumentText.DocumentText),
+    }).pipe(
+      Option.map(({ config, fileSystem, documents }) =>
+        Context.make(ServerConfig.ServerConfig, config).pipe(
+          Context.add(FileSystem.FileSystem, fileSystem),
+          Context.add(DocumentText.DocumentText, documents),
+        ),
+      ),
+    );
+    return yield* makeWithFilename(":memory:", storage);
+  }),
+);

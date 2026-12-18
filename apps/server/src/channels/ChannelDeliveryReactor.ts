@@ -4,7 +4,9 @@ import {
   type ChannelMemberRef,
   type ChannelMessage,
   type ChannelParticipant,
+  type ChatAttachment,
   CommandId,
+  getProviderAttachmentLimitError,
   MessageId,
   type OrchestrationV2ChannelDelivery,
   type OrchestrationV2DomainEvent,
@@ -99,6 +101,25 @@ const nameOf = (
     : `${JSON.stringify(title)} <@${participant.threadId}>`;
 };
 
+/** Attachments the message carries for a reader: none once withdrawn. */
+const attachmentsOf = (message: ChannelMessage): ReadonlyArray<ChatAttachment> =>
+  message.amendment?.text === "" ? [] : (message.attachments ?? []);
+
+/** The files that travel with a delivery: those this environment holds. */
+const deliveredAttachments = (message: ChannelMessage) =>
+  message.attachmentsElsewhere === undefined ? attachmentsOf(message) : [];
+
+/** Names the message's files; `delivered` when they come with this delivery. */
+function attachmentsLine(message: ChannelMessage, delivered: boolean): string | null {
+  const attachments = attachmentsOf(message);
+  if (attachments.length === 0) return null;
+  const names = attachments.map((attachment) => JSON.stringify(attachment.name)).join(", ");
+  if (message.attachmentsElsewhere !== undefined) {
+    return `Attached on another environment, not available here: ${names}.`;
+  }
+  return delivered ? `Attached (with this message): ${names}.` : `Attached: ${names}.`;
+}
+
 export interface DeliveredChannel {
   readonly pending: Channels.PendingChannelDelivery;
   /** Messages by others to show, oldest first. */
@@ -158,14 +179,16 @@ export function channelDeliveryText(
     ];
     // Former members are not listed, but what they wrote keeps their names.
     const named = [...pending.members, ...pending.formerMembers];
-    const line = (message: ChannelMessage) => {
+    const line = (message: ChannelMessage, delivered: boolean) => {
       const text =
         message.amendment === undefined
           ? message.text
           : message.amendment.text === ""
             ? "(withdrawn)"
             : `(amended) ${message.amendment.text}`;
-      return `[${message.seq}] ${nameOf(message.author, member, named)}: ${indent(channelTextFor(text, member))}`;
+      const attached = attachmentsLine(message, delivered);
+      const body = attached === null ? text : text === "" ? attached : `${text}\n${attached}`;
+      return `[${message.seq}] ${nameOf(message.author, member, named)}: ${indent(channelTextFor(body, member))}`;
     };
     if (invite && pending.invitedBy !== null) {
       const by = nameOf(pending.invitedBy, member, named);
@@ -184,12 +207,12 @@ export function channelDeliveryText(
           earlier.length < earlierCount
             ? `Earlier messages (last ${earlier.length} of ${earlierCount}; older ones with t3_channel_read):`
             : "Earlier messages:",
-          ...earlier.map(line),
+          ...earlier.map((message) => line(message, false)),
         );
         if (messages.length > 0) lines.push("Since you joined:");
       }
     }
-    lines.push(...messages.map(line));
+    lines.push(...messages.map((message) => line(message, true)));
     lines.push(...reactions.map((reaction) => reactionLine(reaction, member, named)));
     return lines.join("\n");
   });
@@ -214,6 +237,7 @@ function planChannelDelivery(
   const { settled } = state;
   const channels: Array<DeliveredChannel> = [];
   let used = 0;
+  const attached: Array<ChatAttachment> = [];
   let truncated = false;
   for (const entry of pending) {
     if (truncated) break;
@@ -244,11 +268,21 @@ function planChannelDelivery(
     for (const message of candidates) {
       if (!isMember(message.author, member)) {
         const size = (message.amendment?.text ?? message.text).length + 200;
-        if (used + size > DELIVERY_TEXT_BUDGET && (used > 0 || messages.length > 0)) {
+        const files = deliveredAttachments(message);
+        // A provider turn takes so many files; the rest wait for the next delivery.
+        const overLimits =
+          files.length > 0 &&
+          attached.length > 0 &&
+          getProviderAttachmentLimitError([...attached, ...files]) !== undefined;
+        if (
+          (used + size > DELIVERY_TEXT_BUDGET || overLimits) &&
+          (used > 0 || messages.length > 0)
+        ) {
           truncated = true;
           break;
         }
         used += size;
+        attached.push(...files);
         messages.push(message);
       }
       throughSeq = message.seq;
@@ -364,13 +398,18 @@ export const make = Effect.gen(function* () {
       })),
     };
     const ids = channelDeliveryIds(member, current);
+    const attachments = yield* channels.copyAttachmentsForThread(
+      member.threadId,
+      ids.messageId,
+      shown.flatMap((entry) => entry.messages.flatMap(deliveredAttachments)),
+    );
     const sent = yield* threads.sendToThread({
       projectId: shell.projectId,
       commandId: ids.commandId,
       threadId: member.threadId,
       messageId: ids.messageId,
       text: channelDeliveryText(member, shown, plan.truncated),
-      attachments: [],
+      attachments,
       // Never "steer": that fails on an idle thread. The orchestrator never restarts for it.
       mode: "auto",
       channelDelivery,

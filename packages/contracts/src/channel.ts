@@ -12,6 +12,7 @@ import {
   ThreadId,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
+import { ChatAttachment, PROVIDER_SEND_TURN_MAX_ATTACHMENTS } from "./chatAttachment.ts";
 import { RuntimeMode } from "./providerPolicy.ts";
 
 // Ids stay environment-qualified so members and owners on linked environments need no rewrite.
@@ -46,6 +47,9 @@ export const ChannelMessageSeq = NonNegativeInt;
 const ChannelName = TrimmedNonEmptyString.check(Schema.isMaxLength(80));
 const ChannelDescription = Schema.String.check(Schema.isMaxLength(500));
 const ChannelMessageText = Schema.String.check(Schema.isMaxLength(100_000));
+const ChannelAttachments = Schema.Array(ChatAttachment).check(
+  Schema.isMaxLength(PROVIDER_SEND_TURN_MAX_ATTACHMENTS),
+);
 
 export const ChannelShell = Schema.Struct({
   ...ChannelRef.fields,
@@ -126,6 +130,13 @@ export const ChannelMessage = Schema.Struct({
   amendment: Schema.optionalKey(ChannelMessageAmendment),
   /** One entry per kind with at least one reactor; absent when there are none. */
   reactions: Schema.optionalKey(ChannelReactions),
+  /** Files posted with the message, stored like a thread's attachments; absent when none. */
+  attachments: Schema.optionalKey(ChannelAttachments),
+  /**
+   * The linked environment that holds the attachments' bytes, when the environment serving this
+   * message does not: they are shown and delivered only there.
+   */
+  attachmentsElsewhere: Schema.optionalKey(EnvironmentId),
 });
 export type ChannelMessage = typeof ChannelMessage.Type;
 
@@ -243,10 +254,14 @@ export type ChannelCreateInput = typeof ChannelCreateInput.Type;
  */
 export const channelMentionPattern = () => /<@([^\s<>@]+)>/g;
 
-/** Mentions in `text` make the tags; there is no separate tag list. */
+/**
+ * Mentions in `text` make the tags; there is no separate tag list. Attachments are uploads
+ * (`attachments.createUploadUrl`), which the channel claims as it posts.
+ */
 export const ChannelPostInput = Schema.Struct({
   channel: ChannelRef,
   text: ChannelMessageText,
+  attachments: Schema.optionalKey(ChannelAttachments),
 });
 export type ChannelPostInput = typeof ChannelPostInput.Type;
 
@@ -329,6 +344,9 @@ const ChannelSyncMessage = Schema.Struct({
       }),
     ),
   ),
+  attachments: Schema.optionalKey(ChannelAttachments),
+  /** The environment that holds the attachments' bytes; the files themselves do not travel. */
+  attachmentsOn: Schema.optionalKey(EnvironmentId),
 });
 
 const ChannelSyncMember = Schema.Struct({
@@ -394,6 +412,8 @@ const channelSyncOpMembers = [
     author: ChannelParticipant,
     text: ChannelMessageText,
     createdAt: IsoDateTime,
+    /** Stored on the sending mirror, which keeps the bytes. */
+    attachments: Schema.optionalKey(ChannelAttachments),
   }),
   op("amend", {
     messageId: ChannelMessageId,

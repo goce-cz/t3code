@@ -32,6 +32,7 @@ import { Spinner } from "../ui/spinner";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { ChannelAgentAvatar, ChannelUserAvatar } from "./ChannelAvatar";
 import { channelMentionMarkdown, renderChannelMention } from "./ChannelMention";
+import { ChannelMessageAttachments } from "./ChannelMessageAttachments";
 import { ChannelReactionPicker, ChannelReactionPills } from "./ChannelReactions";
 
 export type ChannelReactHandler = (
@@ -42,6 +43,7 @@ export type ChannelReactHandler = (
 
 export function ChannelMessageList(props: {
   readonly environmentId: EnvironmentId;
+  readonly channelId: string;
   readonly messages: ReadonlyArray<ChannelMessage>;
   /** The user's posts waiting for the channel's owner, shown after the messages. */
   readonly pendingPosts: ReadonlyArray<ChannelMessage>;
@@ -124,6 +126,7 @@ export function ChannelMessageList(props: {
       renderItem={({ item }) => (
         <ChannelMessageRow
           environmentId={props.environmentId}
+          channelId={props.channelId}
           message={item}
           authorTitle={
             !isUnknownUnionMember(item.author) && item.author.kind === "agent"
@@ -147,6 +150,7 @@ export function ChannelMessageList(props: {
 
 function ChannelMessageRow(props: {
   readonly environmentId: EnvironmentId;
+  readonly channelId: string;
   readonly message: ChannelMessage;
   readonly authorTitle: string | null;
   readonly names: Pick<ChannelViewState, "members" | "formerMembers">;
@@ -287,6 +291,11 @@ function ChannelMessageRow(props: {
               renderContextReference={renderChannelMention(original.targets, mentionContext)}
             />
           )}
+          <ChannelMessageAttachments
+            environmentId={props.environmentId}
+            channelId={props.channelId}
+            message={message}
+          />
           <ChannelReactionPills
             reactions={message.reactions ?? []}
             names={props.names}

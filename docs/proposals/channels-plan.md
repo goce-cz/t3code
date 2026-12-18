@@ -71,8 +71,8 @@ Each slice ends with `vp run check <paths>` clean and focused tests passing.
    page. Clicking an agent in a channel opens that agent's thread in the right panel beside the
    channel, the way subagent threads already open there. After that, a channel can itself open in
    the right panel beside a thread or another channel.
-6. **Polish.** Rich composer with chips, the invite bar, attachments, agent avatars on thread
-   rows, pin, find, copy link.
+6. **Polish.** Rich composer with chips, the invite bar, attachments and file references (see
+   below), agent avatars on thread rows, pin, find, copy link.
 
 Slices 2 and 4 depend only on 1 and touch different packages. Slice 3 depends on 1. Slice 5
 depends on 3.
@@ -182,3 +182,37 @@ of the channel as sending.
 **Left out:** an agent's pending posts are not shown before acceptance; no forwarding through a third
 environment (members must be on the owner or on a directly linked environment); user-only state
 is not synced; a peer environment id is not bound to one session.
+
+## Attachments and file references
+
+**Storage.** A channel message carries `ChatAttachment` records, the thread schema unchanged. The
+composer uploads files the way a thread draft does (pending uploads on the channel's
+environment); `ChannelService.post` claims them into ids whose owner segment is the channel id
+(`channel-<uuid>-<uuid>`), in the same attachments directory. The records sit in
+`channel_messages.attachments_json` (schema step 6). Deleting a channel removes its files.
+
+**Delivery.** A thread deletes every file its messages reference, so a delivery never hands a
+thread the channel's own ids. `ChannelDeliveryReactor` copies the delivered messages' files into
+ids owned by the member thread, derived from the delivery's message id, so a retried delivery
+reuses the copies. The copies go to `sendToThread` as ordinary user attachments, so each
+provider receives them as it would a file the user attached; the batch text names each message's
+files. A batch stops early when adding a message's files would break the provider's per-turn
+limits; the rest go in the next delivery. `t3_channel_read` lists file names only.
+
+**Cross-machine.** Only the records sync. Bytes live on the environment that took the upload:
+ChannelSync carries `attachmentsOn` with a message's files, and the side that does not hold
+them shows the message with `attachmentsElsewhere` (the holder's environment id). The client
+draws a placeholder naming that machine, and delivery there tells the agent the files exist but
+are not available. Moving bytes would need a push through the remote
+`t3_attachment_prepare_upload` when the caller holds them and a pull through a signed asset URL
+when the callee does; thread attachments do not cross links either today (handoff pushes,
+launches in linked environments carry none).
+
+**File references.** A channel has no project. The `@` menu offers, after members and threads
+that are not members, files from the folders (project root or worktree) of the member threads on
+this environment, grouped by project. A pick inserts the same markdown file link the thread
+composer does, with the absolute path, since the channel spans projects and the reader's cwd is
+not the author's. Files are searched only once the query has a character.
+
+**Slash commands.** None. Every thread composer command acts on a thread or its provider
+(`/model`, `/side`, `/btw`, `/clear`, provider commands); skills belong to a provider session.
