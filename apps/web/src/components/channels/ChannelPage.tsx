@@ -1,0 +1,444 @@
+import { RegistryContext, useAtomValue } from "@effect/atom-react";
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { planChannelMarkRead } from "@t3tools/client-runtime/state/channels";
+import {
+  type AtomCommandResult,
+  isAtomCommandInterrupted,
+  settlePromise,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
+import type {
+  ChannelId,
+  ChannelMemberRef,
+  ContextMenuItem,
+  EnvironmentId,
+} from "@t3tools/contracts";
+import { useNavigate, useParams } from "@tanstack/react-router";
+import { part, plural, T, useGT, useMessages } from "gt-react";
+import { ChevronDownIcon } from "lucide-react";
+import { useContext, useEffect, useRef, useState, type MouseEvent } from "react";
+
+import { contextMenuSourceOf } from "../../contextMenuSource";
+import { isElectron } from "../../env";
+import { useClientSettings } from "../../hooks/useSettings";
+import { workspaceAreaProps } from "../../lib/workspaceFocus";
+import { readLocalApi } from "../../localApi";
+import { channelEnvironment, useListedChannel } from "../../state/channels";
+import { environmentSummaries } from "../../state/presentation";
+import { useAtomCommand } from "../../state/use-atom-command";
+import { WorkspaceBreadcrumb, WorkspaceBreadcrumbItem } from "../WorkspaceBreadcrumb";
+import { WorkspacePageHeader } from "../WorkspacePageHeader";
+import { SidebarInset } from "../ui/sidebar";
+import { Spinner } from "../ui/spinner";
+import { toastManager } from "../ui/toast";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { ChannelComposer, ChannelHoldBanner } from "./ChannelComposer";
+import { ChannelInfoDialog, ChannelMembersDialog, ChannelTextDialog } from "./ChannelDialogs";
+import { ChannelMessageList } from "./ChannelMessageList";
+import { openChannelMemberThread } from "./channelNavigation";
+
+type ChannelMenuId =
+  | "members"
+  | "mute"
+  | "unmute"
+  | "rename"
+  | "description"
+  | "info"
+  | "archive"
+  | "unarchive"
+  | "delete";
+
+type ChannelDialog = "members" | "rename" | "description" | "info";
+
+export function ChannelPage() {
+  const params = useParams({ from: "/_chat/channels/$environmentId/$channelId" });
+  const environmentId = params.environmentId as EnvironmentId;
+  const channelId = params.channelId as ChannelId;
+  return (
+    <SidebarInset
+      {...workspaceAreaProps("channel", 1)}
+      className="h-dvh min-h-0 overflow-hidden overscroll-y-none"
+    >
+      <ChannelView
+        key={`${environmentId}\u0000${channelId}`}
+        environmentId={environmentId}
+        channelId={channelId}
+      />
+    </SidebarInset>
+  );
+}
+
+function ChannelNotice(props: { readonly children: React.ReactNode }) {
+  return (
+    <div className="flex min-h-0 flex-1 items-center justify-center px-6 text-center text-sm text-muted-foreground">
+      {props.children}
+    </div>
+  );
+}
+
+function ChannelView({
+  environmentId,
+  channelId,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly channelId: ChannelId;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const navigate = useNavigate();
+  const registry = useContext(RegistryContext);
+  const listed = useListedChannel(environmentId, channelId);
+  const view = useAtomValue(channelEnvironment.view(environmentId, channelId));
+  const environments = useAtomValue(environmentSummaries.environmentsAtom);
+  const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
+  const confirmDelete = useClientSettings((settings) => settings.confirmThreadDelete);
+  const canOperate = useAtomValue(channelEnvironment.post.permissionAtom(environmentId));
+  const markRead = useAtomCommand(channelEnvironment.markRead, { reportFailure: false });
+  const history = useAtomCommand(channelEnvironment.history, { reportFailure: false });
+  const releaseHold = useAtomCommand(channelEnvironment.releaseHold, { reportFailure: false });
+  const setMuted = useAtomCommand(channelEnvironment.setMuted, { reportFailure: false });
+  const setArchived = useAtomCommand(channelEnvironment.setArchived, { reportFailure: false });
+  const update = useAtomCommand(channelEnvironment.update, { reportFailure: false });
+  const remove = useAtomCommand(channelEnvironment.delete, { reportFailure: false });
+  const [dialog, setDialog] = useState<ChannelDialog | null>(null);
+  const [atEnd, setAtEnd] = useState(true);
+  const [releasing, setReleasing] = useState(false);
+  const sent = useRef({ seq: 0, at: 0 });
+
+  const channel = listed.channel;
+  const state = view.state;
+  const ref = { ownerEnvironmentId: environmentId, channelId };
+  const latestSeq = view.messages.at(-1)?.seq ?? 0;
+  const userLastReadSeq = state?.userLastReadSeq ?? 0;
+  const ready = state !== null;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tells the server, throttled, that the user has seen the latest message while it is on screen
+  useEffect(() => {
+    if (!atEnd || !canOperate || !ready) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const tick = () => {
+      if (timer !== undefined) clearTimeout(timer);
+      timer = undefined;
+      if (document.visibilityState !== "visible" || !document.hasFocus()) return;
+      const now = Date.now();
+      const plan = planChannelMarkRead({
+        latestSeq,
+        userLastReadSeq,
+        sentSeq: sent.current.seq,
+        sentAt: sent.current.at,
+        now,
+      });
+      if (plan.kind === "later") {
+        timer = setTimeout(tick, plan.delayMs);
+        return;
+      }
+      if (plan.kind === "none") return;
+      sent.current = { seq: plan.seq, at: now };
+      void markRead({
+        environmentId,
+        input: { channel: { ownerEnvironmentId: environmentId, channelId }, lastReadSeq: plan.seq },
+      }).then((result) => {
+        if (result._tag === "Failure" && sent.current.seq === plan.seq) {
+          sent.current = { seq: 0, at: sent.current.at };
+        }
+      });
+    };
+    tick();
+    window.addEventListener("focus", tick);
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      if (timer !== undefined) clearTimeout(timer);
+      window.removeEventListener("focus", tick);
+      document.removeEventListener("visibilitychange", tick);
+    };
+  }, [atEnd, canOperate, ready, latestSeq, userLastReadSeq, environmentId, channelId, markRead]);
+
+  const failureToast = (title: string, result: AtomCommandResult<unknown, unknown>) => {
+    if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
+    toastManager.add({
+      type: "error",
+      title,
+      description: thrownErrorMessage(squashAtomCommandFailure(result), m) ?? undefined,
+    });
+  };
+  const openMember = (member: ChannelMemberRef) => openChannelMemberThread(navigate, member);
+
+  if (listed.status === "unavailable") {
+    return (
+      <ChannelPageFrame title={null}>
+        <ChannelNotice>
+          <T>This channel's environment is not connected or does not support channels.</T>
+        </ChannelNotice>
+      </ChannelPageFrame>
+    );
+  }
+  if (listed.status === "missing") {
+    return (
+      <ChannelPageFrame title={null}>
+        <ChannelNotice>
+          <T>This channel no longer exists.</T>
+        </ChannelNotice>
+      </ChannelPageFrame>
+    );
+  }
+  if (channel === null) {
+    return (
+      <ChannelPageFrame title={null}>
+        <ChannelNotice>
+          <Spinner size="sm" />
+        </ChannelNotice>
+      </ChannelPageFrame>
+    );
+  }
+
+  const members = state?.members ?? [];
+  const memberCount = state === null ? channel.memberCount : members.length;
+  const deliveryHeld = state?.deliveryHeld ?? channel.deliveryHeld;
+  const environmentLabel =
+    environments.find((environment) => environment.environmentId === environmentId)
+      ?.environmentLabel ?? environmentId;
+
+  const runMenu = async (action: ChannelMenuId) => {
+    const api = readLocalApi();
+    switch (action) {
+      case "members":
+      case "rename":
+      case "description":
+      case "info":
+        setDialog(action);
+        return;
+      case "mute":
+      case "unmute": {
+        const result = await setMuted({
+          environmentId,
+          input: { channel: ref, muted: action === "mute" },
+        });
+        if (result._tag === "Failure") failureToast(gt`Could not change notifications`, result);
+        return;
+      }
+      case "archive":
+      case "unarchive": {
+        const result = await setArchived({
+          environmentId,
+          input: { channel: ref, archived: action === "archive" },
+        });
+        if (result._tag === "Failure") failureToast(gt`Could not archive the channel`, result);
+        return;
+      }
+      case "delete": {
+        if (confirmDelete && api) {
+          const confirmed = await settlePromise(() =>
+            api.dialogs.confirm(
+              [
+                gt`Delete channel "${{ name: channel.name }}"?`,
+                gt`This permanently deletes its messages for everyone in it.`,
+              ].join("\n"),
+              { variant: "destructive" },
+            ),
+          );
+          if (confirmed._tag === "Failure" || !confirmed.value) return;
+        }
+        const result = await remove({ environmentId, input: { channel: ref } });
+        if (result._tag === "Failure") {
+          failureToast(gt`Could not delete the channel`, result);
+          return;
+        }
+        void navigate({ to: "/" });
+        return;
+      }
+    }
+  };
+
+  const openMenu = (event: MouseEvent<HTMLButtonElement>) => {
+    const api = readLocalApi();
+    if (!api) return;
+    const rect = event.currentTarget.getBoundingClientRect();
+    const items: ContextMenuItem<ChannelMenuId>[] = [
+      { id: "members", label: gt`Members…`, icon: "user-plus" },
+      {
+        id: channel.muted ? "unmute" : "mute",
+        label: channel.muted ? gt`Unmute channel` : gt`Mute channel`,
+        disabled: !canOperate,
+      },
+      { id: "rename", label: gt`Rename channel`, icon: "pencil", disabled: !canOperate },
+      { id: "description", label: gt`Edit description`, disabled: !canOperate },
+      { id: "info", label: gt`Channel info`, icon: "settings" },
+      {
+        id: channel.archived ? "unarchive" : "archive",
+        label: channel.archived ? gt`Unarchive channel` : gt`Archive channel`,
+        icon: "archive",
+        separatorBefore: true,
+        disabled: !canOperate,
+      },
+      {
+        id: "delete",
+        label: gt`Delete channel`,
+        icon: "trash",
+        destructive: true,
+        disabled: !canOperate,
+      },
+    ];
+    void settlePromise(() =>
+      api.contextMenu.show(items, { x: rect.left, y: rect.bottom + 4 }, contextMenuSourceOf(event)),
+    ).then((clicked) => {
+      if (clicked._tag === "Success" && clicked.value !== null) void runMenu(clicked.value);
+    });
+  };
+
+  const saveText = async (kind: "rename" | "description", value: string) => {
+    const result = await update({
+      environmentId,
+      input: { channel: ref, ...(kind === "rename" ? { name: value } : { description: value }) },
+    });
+    if (result._tag === "Success") return null;
+    return (
+      thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt`The change could not be saved.`
+    );
+  };
+
+  const release = async () => {
+    setReleasing(true);
+    const result = await releaseHold({ environmentId, input: { channel: ref } });
+    setReleasing(false);
+    if (result._tag === "Failure") failureToast(gt`Could not release the channel`, result);
+  };
+
+  const loadOlder = () => {
+    void channelEnvironment
+      .loadOlder(registry, environmentId, channelId, (input) => history(input))
+      .then((result) => {
+        if (result?._tag === "Failure") failureToast(gt`Could not load older messages`, result);
+      });
+  };
+
+  return (
+    <ChannelPageFrame
+      title={
+        <div className="flex min-w-0 items-center gap-3">
+          <button
+            type="button"
+            className="flex min-w-0 shrink-0 cursor-pointer items-center gap-1 rounded-md px-1 font-medium text-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
+            aria-haspopup="menu"
+            onClick={openMenu}
+            onContextMenu={(event) => {
+              event.preventDefault();
+              openMenu(event);
+            }}
+          >
+            <span dir="auto" className="truncate">
+              #{channel.name}
+            </span>
+            <ChevronDownIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+          </button>
+          {channel.description ? (
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <span
+                    dir="auto"
+                    className="hidden min-w-0 truncate text-sm text-muted-foreground sm:block"
+                  />
+                }
+              >
+                {channel.description}
+              </TooltipTrigger>
+              <TooltipPopup side="bottom">{channel.description}</TooltipPopup>
+            </Tooltip>
+          ) : null}
+          <button
+            type="button"
+            className="shrink-0 cursor-pointer rounded-md px-1 text-sm text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+            onClick={() => setDialog("members")}
+          >
+            {gt`${plural({ count: memberCount }, { one: part`${{ count: memberCount }} member`, other: part`${{ count: memberCount }} members` })}`}
+          </button>
+        </div>
+      }
+    >
+      {state === null ? (
+        <ChannelNotice>
+          {view.failed ? <T>The channel could not be loaded.</T> : <Spinner size="sm" />}
+        </ChannelNotice>
+      ) : (
+        <ChannelMessageList
+          environmentId={environmentId}
+          messages={view.messages}
+          members={members}
+          timestampFormat={timestampFormat}
+          canLoadOlder={view.before !== null && !view.loadingOlder}
+          loadingOlder={view.loadingOlder}
+          onLoadOlder={loadOlder}
+          onAtEndChange={setAtEnd}
+          onOpenMember={openMember}
+        />
+      )}
+      <ChannelComposer
+        environmentId={environmentId}
+        channelId={channelId}
+        channelName={channel.name}
+        members={members}
+        blocked={canOperate ? null : gt`This connection cannot post in channels.`}
+        banner={
+          deliveryHeld ? (
+            <ChannelHoldBanner
+              text={gt`Delivery to agents is paused after 20 agent messages in a row. Messages still appear here.`}
+              releaseLabel={gt({ context: "verb, resumes delivery to agents" })`Release`}
+              releasing={releasing}
+              canRelease={canOperate}
+              onRelease={() => void release()}
+            />
+          ) : null
+        }
+      />
+      {dialog === "members" ? (
+        <ChannelMembersDialog
+          environmentId={environmentId}
+          channelId={channelId}
+          members={members}
+          permissionLevel={channel.permissionLevel}
+          canEdit={canOperate}
+          onOpenMember={(member) => {
+            setDialog(null);
+            openMember(member);
+          }}
+          onClose={() => setDialog(null)}
+        />
+      ) : dialog === "rename" || dialog === "description" ? (
+        <ChannelTextDialog
+          kind={dialog}
+          initial={dialog === "rename" ? channel.name : channel.description}
+          save={(value) => saveText(dialog, value)}
+          onClose={() => setDialog(null)}
+        />
+      ) : dialog === "info" ? (
+        <ChannelInfoDialog
+          name={channel.name}
+          environmentLabel={environmentLabel}
+          permissionLevel={channel.permissionLevel}
+          onClose={() => setDialog(null)}
+        />
+      ) : null}
+    </ChannelPageFrame>
+  );
+}
+
+function ChannelPageFrame(props: {
+  readonly title: React.ReactNode;
+  readonly children: React.ReactNode;
+}) {
+  const gt = useGT();
+  return (
+    <div className="flex min-h-0 flex-1 flex-col bg-background">
+      <WorkspacePageHeader electron={isElectron} className="relative bg-background">
+        <WorkspaceBreadcrumb ariaLabel={gt`Channel breadcrumb`}>
+          <WorkspaceBreadcrumbItem current>
+            <h1 className="min-w-0 [-webkit-app-region:no-drag]">
+              {props.title ?? <T context="page title, a channel">Channel</T>}
+            </h1>
+          </WorkspaceBreadcrumbItem>
+        </WorkspaceBreadcrumb>
+      </WorkspacePageHeader>
+      {props.children}
+    </div>
+  );
+}

@@ -1,4 +1,5 @@
-import { getMessages, msg, mSource } from "gt-react";
+import { getMessages, msg, mSource, part, plural } from "gt-react";
+import { channelKey, newChannelTags } from "@t3tools/client-runtime/state/channels";
 import type { MessageResolver } from "../i18n/messages";
 import {
   type EnvironmentThreadShell,
@@ -14,6 +15,7 @@ import type { ClientSettings } from "@t3tools/contracts/settings";
 import * as Option from "effect/Option";
 import type { AtomRegistry } from "effect/reactivity";
 import {
+  AtSignIcon,
   CircleAlertIcon,
   CircleCheckIcon,
   MessageCircleQuestionIcon,
@@ -24,11 +26,18 @@ import { getClientSettings, subscribeClientSettings } from "../hooks/useSettings
 import { isWindowsPlatform } from "../lib/utils";
 import { environmentSummaries } from "../state/presentation";
 import { environmentShell } from "../state/shell";
+import {
+  channelEnvironment,
+  channelEnvironmentIdsAtom,
+  listedChannelsAtom,
+  type ListedChannel,
+} from "../state/channels";
 import { environmentThreadShells } from "../state/threads";
 import {
   hasDesktopNotifications,
   hasNotificationSound,
   playNotificationSound,
+  channelNotificationTag,
   setNotificationBadge,
   threadNotificationTag,
   unlockNotificationAudio,
@@ -89,6 +98,13 @@ export function startThreadNotifications(
     }
   >();
   const watched = new Map<EnvironmentId, WatchedEnvironment>();
+  // Desktop notifications for tags of the user in channels, by channel key, with the tags they count.
+  const channelPending = new Map<string, { notification: Notification; count: number }>();
+  const syncBadge = () => {
+    let count = pending.size;
+    for (const entry of channelPending.values()) count += entry.count;
+    setNotificationBadge(count);
+  };
   let notificationSequence = 0;
   let scopedProjectKeys: ReadonlySet<string> | null = null;
   const inProjectScope = (environmentId: EnvironmentId, thread: EnvironmentThreadShell) =>
@@ -109,7 +125,7 @@ export function startThreadNotifications(
       notification,
       visitedAtMs: visitedAtMs(thread),
     });
-    setNotificationBadge(pending.size);
+    syncBadge();
   };
   // Visits are only recorded while a window is focused, so a later visit means another client read it.
   const closeVisitedPending = (environmentId: EnvironmentId, thread: EnvironmentThreadShell) => {
@@ -118,7 +134,7 @@ export function startThreadNotifications(
     if (entry === undefined || !(visitedAtMs(thread) > entry.visitedAtMs)) return;
     entry.notification.close();
     pending.delete(tag);
-    setNotificationBadge(pending.size);
+    syncBadge();
   };
   // Toast ids by thread key, so hiding or opening a thread, or removing its environment, closes them.
   const openToasts = new Map<string, Array<ToastId>>();
@@ -168,11 +184,13 @@ export function startThreadNotifications(
       entry.notification.close();
       pending.delete(tag);
     }
-    if (count !== pending.size) setNotificationBadge(pending.size);
+    if (count !== pending.size) syncBadge();
   };
   const clearPending = () => {
     for (const { notification } of pending.values()) notification.close();
     pending.clear();
+    for (const { notification } of channelPending.values()) notification.close();
+    channelPending.clear();
     setNotificationBadge(0);
   };
 
@@ -463,7 +481,7 @@ export function startThreadNotifications(
       entry.notification.close();
       pending.delete(tag);
     }
-    if (count !== pending.size) setNotificationBadge(pending.size);
+    if (count !== pending.size) syncBadge();
   };
 
   // Listeners that only exist for some notification modes, rebuilt when the mode changes.
@@ -527,6 +545,125 @@ export function startThreadNotifications(
     registry.subscribe(environmentProjects.projectsAtom, syncProjectScope),
     registry.subscribe(primaryEnvironmentIdAtom, syncProjectScope),
   ];
+  // Unread tags per channel as last seen, per environment. A list seen for the first time, also
+  // after a reconnect, is only a baseline: what arrived meanwhile is already in the sidebar badge.
+  const channelTags = new Map<EnvironmentId, Map<string, number>>();
+  const openedChannelKey = () => {
+    const params = (router.state.matches.at(-1)?.params ?? {}) as {
+      environmentId?: string;
+      channelId?: string;
+    };
+    return params.environmentId && params.channelId
+      ? channelKey({ ownerEnvironmentId: params.environmentId, channelId: params.channelId })
+      : null;
+  };
+  const presentChannelTag = (shell: ListedChannel, added: number, m: MessageResolver) => {
+    const { notificationMode: mode, inAppNotificationsEnabled } = getClientSettings();
+    const title = m(msg`You were tagged in #${{ channel: shell.name }}`);
+    const body = m(
+      msg`${plural({ count: added }, { one: part`${{ count: added }} new mention`, other: part`${{ count: added }} new mentions` })}`,
+    );
+    if (hasNotificationSound(mode)) {
+      void playNotificationSound("input", () =>
+        hasNotificationSound(getClientSettings().notificationMode),
+      );
+    }
+    const openChannel = () =>
+      void router.navigate({
+        to: "/channels/$environmentId/$channelId",
+        params: { environmentId: shell.environmentId, channelId: shell.channelId },
+      });
+    const focused = document.visibilityState === "visible" && document.hasFocus();
+    if (inAppNotificationsEnabled && focused) {
+      const toastId: ToastId = toastManager.add({
+        type: "info",
+        title,
+        description: body,
+        data: {
+          hideCopyButton: true,
+          leadingIcon: <AtSignIcon aria-hidden className="size-4 text-info-foreground" />,
+        },
+        actionProps: {
+          children: m(msg("Open channel")),
+          onClick: () => {
+            toastManager.close(toastId);
+            openChannel();
+          },
+        },
+      });
+      return;
+    }
+    if (
+      !hasDesktopNotifications(mode) ||
+      focused ||
+      typeof Notification === "undefined" ||
+      Notification.permission !== "granted"
+    )
+      return;
+    const key = channelKey(shell);
+    const previous = channelPending.get(key);
+    previous?.notification.close();
+    const tag = channelNotificationTag(shell.environmentId, shell.channelId);
+    try {
+      const notification = new Notification(title, {
+        body,
+        tag: isWindowsPlatform(navigator.platform) ? `${tag}-${(notificationSequence += 1)}` : tag,
+        silent: true,
+      });
+      channelPending.set(key, { notification, count: (previous?.count ?? 0) + added });
+      syncBadge();
+      notification.addEventListener("click", () => {
+        notification.close();
+        window.focus();
+        void window.desktopBridge?.revealWindow().catch(() => undefined);
+        openChannel();
+      });
+    } catch {
+      // Some browsers expose Notification but reject desktop presentation.
+    }
+  };
+  const observeChannels = () => {
+    const opened = openedChannelKey();
+    const listed = registry.get(listedChannelsAtom);
+    const fresh: Array<{ readonly shell: ListedChannel; readonly added: number }> = [];
+    const seen = new Set<EnvironmentId>();
+    for (const environmentId of registry.get(channelEnvironmentIdsAtom)) {
+      const result = registry.get(channelEnvironment.list(environmentId));
+      if (result._tag !== "Success" || result.value === null) continue;
+      seen.add(environmentId);
+      const shells = listed.filter((channel) => channel.environmentId === environmentId);
+      const previous = channelTags.get(environmentId);
+      channelTags.set(
+        environmentId,
+        new Map(shells.map((channel) => [channelKey(channel), channel.unreadTagCount])),
+      );
+      if (previous === undefined) continue;
+      for (const { shell, added } of newChannelTags(previous, shells)) {
+        if (channelKey(shell) !== opened) fresh.push({ shell, added });
+      }
+    }
+    for (const environmentId of channelTags.keys()) {
+      if (!seen.has(environmentId)) channelTags.delete(environmentId);
+    }
+    let changed = false;
+    for (const [key, entry] of channelPending) {
+      if ((listed.find((channel) => channelKey(channel) === key)?.unreadTagCount ?? 0) > 0)
+        continue;
+      entry.notification.close();
+      channelPending.delete(key);
+      changed = true;
+    }
+    if (changed) syncBadge();
+    const { notificationMode, inAppNotificationsEnabled } = getClientSettings();
+    if (fresh.length === 0 || (notificationMode === "off" && !inAppNotificationsEnabled)) return;
+    void getMessages().then((m) => {
+      for (const { shell, added } of fresh) presentChannelTag(shell, added, m);
+    });
+  };
+  const unsubscribeChannels = registry.subscribe(listedChannelsAtom, observeChannels, {
+    immediate: true,
+  });
+
   const onSettings = () => {
     syncProjectScope();
     applyMode();
@@ -549,6 +686,8 @@ export function startThreadNotifications(
   onSettings();
 
   return () => {
+    unsubscribeChannels();
+    for (const { notification } of channelPending.values()) notification.close();
     unsubscribeSettings();
     unsubscribeProjectScope();
     for (const unsubscribe of unsubscribeProjects) unsubscribe();

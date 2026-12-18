@@ -1557,6 +1557,86 @@
       }
     ]
   ],
+  "ec7bf5ca1f2052b9": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Created ", ["count"], " channel"],
+        "other": ["Created ", ["count"], " channels"]
+      }
+    ]
+  ],
+  "6c111b42a932c2a0": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to create ", ["count"], " channel"],
+        "other": ["Tried to create ", ["count"], " channels"]
+      }
+    ]
+  ],
+  "e6d33bce95adadb0": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Posted ", ["count"], " channel message"],
+        "other": ["Posted ", ["count"], " channel messages"]
+      }
+    ]
+  ],
+  "e520920456dc9d92": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to post ", ["count"], " channel message"],
+        "other": ["Tried to post ", ["count"], " channel messages"]
+      }
+    ]
+  ],
+  "26ffdc2db959f70d": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Read channels ", ["count"], " time"],
+        "other": ["Read channels ", ["count"], " times"]
+      }
+    ]
+  ],
+  "c66a9f70121f0cfd": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to read channels ", ["count"], " time"],
+        "other": ["Tried to read channels ", ["count"], " times"]
+      }
+    ]
+  ],
+  "e2f1ecb657090213": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Managed channel members ", ["count"], " time"],
+        "other": ["Managed channel members ", ["count"], " times"]
+      }
+    ]
+  ],
+  "287925905be8ab5a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to manage channel members ", ["count"], " time"],
+        "other": ["Tried to manage channel members ", ["count"], " times"]
+      }
+    ]
+  ],
   "8c1d2bab52241228": [
     [
       "count",
@@ -8818,6 +8898,18 @@
   "3cfff9baf0809826": "Prośba gościa",
   "fdfb7966ab932a7c": "Wymagane dane",
   "c14ef1651db95d7f": "Otwórz wątek",
+  "7c84fc0ced88584a": ["You were tagged in #", ["channel"]],
+  "b12acfb4daf044b9": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " new mention"],
+        "other": [["count"], " new mentions"]
+      }
+    ]
+  ],
+  "8be6d10f8f322503": "Open channel",
   "70bdebaa3d291d3b": "Wątek niedostępny",
   "f3de0e2fedbaace6": "Nie udało się wczytać tego wątku",
   "a351ebbdcf1a3f7a": "Ten wątek znajduje się w środowisku, z którym ta aplikacja nie jest połączona.",
@@ -9298,7 +9390,11 @@
           [
             "term",
             "select",
-            { "cr": "change requesty", "mr": "merge requesty", "other": "pull requesty" }
+            {
+              "cr": "change requesty",
+              "mr": "merge requesty",
+              "other": "pull requesty"
+            }
           ]
         ],
         "many": [
@@ -9307,7 +9403,11 @@
           [
             "term",
             "select",
-            { "cr": "change requestów", "mr": "merge requestów", "other": "pull requestów" }
+            {
+              "cr": "change requestów",
+              "mr": "merge requestów",
+              "other": "pull requestów"
+            }
           ]
         ],
         "one": [
@@ -9316,7 +9416,11 @@
           [
             "term",
             "select",
-            { "cr": "change request", "mr": "merge request", "other": "pull request" }
+            {
+              "cr": "change request",
+              "mr": "merge request",
+              "other": "pull request"
+            }
           ]
         ],
         "other": [
@@ -9325,7 +9429,11 @@
           [
             "term",
             "select",
-            { "cr": "change requesta", "mr": "merge requesta", "other": "pull requesta" }
+            {
+              "cr": "change requesta",
+              "mr": "merge requesta",
+              "other": "pull requesta"
+            }
           ]
         ]
       }
@@ -10359,6 +10467,11 @@
   "984c25ffcae69300": "Dodaj backend",
   "08570ee0982df89d": "Parowanie...",
   "3bbae7c96b6cbfc3": "Otwórz aplikację",
+  "bb950a0623f435ac": "The message could not be posted",
+  "1c9faf32c0db7371": "Channel members",
+  "26967476818f6a7b": ["Message ", ["channel"]],
+  "dc013a537a03958f": ["Message #", ["channel"]],
+  "254b21c777d4c3ee": "Posting message",
   "4ece402ab42212cd": [["seconds"], "s"],
   "8e4c1631604e90ae": [["minutes"], "m ", ["seconds"], "s"],
   "bd43ef78050fc7b2": [["hours"], "h ", ["minutes"], "m"],
@@ -10437,6 +10550,8 @@
   "80391d61ed9e0839": "Wznów wątek",
   "c15fea239e040477": "Otwórz kompozytor, aby skompaktować i wysłać",
   "6ed1f6ebea9e3f63": "Wyślij wiadomość",
+  "e3a8a766763b5873": "The channel could not be created.",
+  "919a41ec52e9da4a": "Channel name",
   "ec537f9a128255ed": "Migawka nie jest już dostępna.",
   "ea6854b703167275": "Migawka nie jest gotowa do skopiowania.",
   "27462e1470f4846e": "Przygotowywanie wprowadzania głosowego",
@@ -13150,6 +13265,41 @@
   "32906eedaf3f26c6": ["Zatrzymaj ", ["name"]],
   "933754876d6ccd32": "Zatrzymaj",
   "b7fc3c8b11777d62": ["Otwórz ", ["name"]],
+  "b68247f40c392bb8": ["Read by ", ["names"]],
+  "adacb4cf1952568a": "No messages yet. Tag a member with @ to ask it something.",
+  "d5d2b6c41bfcb4d8": "Withdrawn",
+  "7ebe434f8bac0da4": "Could not change notifications",
+  "acafcc7206608a46": "Could not archive the channel",
+  "ab5c5f4e99e47fd5": ["Delete channel \"", ["name"], "\"?"],
+  "97cff9bdbc210d52": "This permanently deletes its messages for everyone in it.",
+  "2abf1bcfa12c67f0": "Could not delete the channel",
+  "58802c038dbe47a6": "Members…",
+  "228a7cc2e7d8c596": "Unmute channel",
+  "7d1c95c066ad0a27": "Mute channel",
+  "6368cafff12e109b": "Channel info",
+  "23e27d9941e1880b": "Unarchive channel",
+  "7ae504bb98dc7da5": "Archive channel",
+  "730eb9c92d704c80": "Delete channel",
+  "8e9c71853105a9b9": "Could not release the channel",
+  "34b53aaa3965cd3a": "Could not load older messages",
+  "e9476900a798567a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " member"],
+        "other": [["count"], " members"]
+      }
+    ]
+  ],
+  "322de2c8967804ca": "This connection cannot post in channels.",
+  "c44d81e3bff79cbd": "Delivery to agents is paused after 20 agent messages in a row. Messages still appear here.",
+  "f9b246fbc851dd26": "Release",
+  "9219cb6fe423a91a": "Channel breadcrumb",
+  "0354d4a21ba8268e": "This channel's environment is not connected or does not support channels.",
+  "ede934bc92aabbe8": "This channel no longer exists.",
+  "05f1f8637def223b": "The channel could not be loaded.",
+  "5cd1027db10986df": "Channel",
   "c85769280573010d": ["Uruchom ", ["name"]],
   "3e25582e410be2d4": "Otwórz",
   "106257ae43a893f4": "Uruchom",
@@ -13923,7 +14073,18 @@
   "d37430d49c7b81e2": "Przypisani",
   "6c153c606975ca7d": "Zmiana przypisanych wymaga dostępu do triage w tym trackerze.",
   "43fd78982dfdb01f": "Opis",
+  "6adf0797a93eef56": "What is this channel about?",
+  "60079cfb8fe5de80": "Permission level",
+  "9660c4d1d724ebfc": "Owner environment",
+  "2e6c75d9a13ca039": "New channel",
+  "724f4da02fd73d7a": "Agents can join only when they run with the channel's permission level.",
+  "784f0d734085b8aa": "Permission level",
+  "2f139b7193577ff3": "Owner environment",
+  "91157a082e2087ad": "Create channel",
+  "f52ac22dea15f746": "Rename channel",
   "5409427d66947407": "Edytuj opis",
+  "e742197e9396467e": "The change could not be saved.",
+  "a1bf8a0e5b37e6ea": ["You are in every channel. Agents must run with ", ["mode"], " to join."],
   "0b1272e86761a7d9": "_Brak opisu._",
   "7a35b2050efbd057": ["Aktywność (", ["count"], ")"],
   "7bab2b82defa0500": "Nie możesz tutaj komentować.",
@@ -14770,7 +14931,17 @@
   "ec4bf0bce12d6b9c": "Podlinkowywanie...",
   "3e42814d5a07cf27": "Podlinkuj",
   "2fa87a620c5db1e0": "Podlinkuj pull requesta",
-  "d623762e04508b76": [{ "i": 1, "v": "v" }, " chce scalić do ", { "i": 2, "v": "v" }],
+  "d623762e04508b76": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " chce scalić do ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
   "0c29d9cc83d6b7a4": "Nie udało się zapisać dostępu opiekuna",
   "0132728080519974": [
     "Nie udało się skopiować linku do ",
@@ -16623,7 +16794,14 @@
   "90084d8fffa782d8": "Powiązane przez Ciebie",
   "d7ed527e069220cf": "Utworzone z tego wątku",
   "8f6d43742110dd63": "Powiązane przez agenta",
-  "a3d03da7c8b9912e": ["powiązano", " ", { "i": 1, "v": "v" }],
+  "a3d03da7c8b9912e": [
+    "powiązano",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "3b86a20ad2f01d95": "Znalezione w stacku",
   "edd5611a96a67013": "Odrzucone",
   "3d6039f3e56f6448": "Oczekiwanie na stan hosta",
@@ -17402,7 +17580,12 @@
     [
       "count",
       "plural",
-      { "few": "sekundy", "many": "sekund", "one": "sekunda", "other": "sekundy" }
+      {
+        "few": "sekundy",
+        "many": "sekund",
+        "one": "sekunda",
+        "other": "sekundy"
+      }
     ]
   ],
   "ec045fc4902f8611": "Interwał sprawdzania stanu dostawcy",
@@ -20298,6 +20481,13 @@
   "1a1bbef01a4c2aaf": "Miejsce docelowe",
   "5c4e7c23312b0d86": "Wątek docelowy",
   "8b479a8cc85ec5d8": "Szukaj w wątkach",
+  "204b3bdea37df660": "Only agents that run with this permission level can be members.",
+  "77778bad196b035f": "Members",
+  "eeed83a8707a6423": "No agents yet.",
+  "83f6962a80b77729": "Invite a thread",
+  "76ef8a13053d23d5": "No threads to invite.",
+  "8717fd44f61c0995": "You",
+  "5c678f0caebe7eb0": "Former member",
   "93b04434101c9bf1": "Szukaj we wszystkich wątkach...",
   "541e21fa1e96b792": "Zaplanowane zadanie jest niekompletne",
   "e27927a14d0cbb8a": "Dodaj tytuł, prompt, projekt i model.",
@@ -23041,6 +23231,18 @@
   "a294d1740aa48375": "Naciśnij skrót…",
   "9648647691fbd9e4": "Zmień skrót",
   "5d79960ab601b701": "Wybierz skrót",
+  "956cca1875a610d9": "Channels",
+  "ef84de1d6d09d9da": "Muted",
+  "d533a820eb5806d0": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " unread mention"],
+        "other": [["count"], " unread mentions"]
+      }
+    ]
+  ],
   "2fbd421139ce3c29": "Wstecz",
   "c4828c33d09ed09c": "Do przodu",
   "18600b36873c0a35": "Strona główna T3 Code",
@@ -25426,8 +25628,21 @@
   "a0a40e4f3b7652dd": [["label"], ": wpisy"],
   "6bfbb7478e35f0f6": "słownik",
   "08af79b31299d04c": [
-    { "i": 1, "v": "v" },
-    { "t": "span", "i": 2, "c": [" przez ", { "i": 3, "v": "v" }] }
+    {
+      "i": 1,
+      "v": "v"
+    },
+    {
+      "t": "span",
+      "i": 2,
+      "c": [
+        " przez ",
+        {
+          "i": 3,
+          "v": "v"
+        }
+      ]
+    }
   ],
   "1d39176684bf17b3": "Nie udało się wstawić instrukcji umiejętności. Wybierz kompletny, czytelny lokalny plik umiejętności.",
   "c626556267b04869": "Nie wysłano podyktowanej wiadomości. Zabezpiecz lub usuń klucze w pierwotnej wersji roboczej i wyślij ponownie.",

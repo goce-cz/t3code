@@ -408,6 +408,14 @@
       "types": "./src/state/issues.ts",
       "default": "./src/state/issues.ts"
     },
+    "./state/channels": {
+      "types": "./src/state/channels.ts",
+      "default": "./src/state/channels.ts"
+    },
+    "./state/thread-avatar": {
+      "types": "./src/state/threadAvatar.ts",
+      "default": "./src/state/threadAvatar.ts"
+    },
     "./state/pull-requests": {
       "types": "./src/state/pullRequests.ts",
       "default": "./src/state/pullRequests.ts"

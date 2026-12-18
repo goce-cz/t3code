@@ -1,0 +1,249 @@
+import {
+  ChannelId,
+  ChannelMessageId,
+  EnvironmentId,
+  ThreadId,
+  type ChannelMember,
+  type ChannelMessage,
+  type ChannelShell,
+} from "@t3tools/contracts";
+import { describe, expect, it } from "vite-plus/test";
+
+import {
+  channelMemberHandles,
+  channelMentionQuery,
+  channelReadMarkers,
+  channelShowsUnread,
+  channelTagsInText,
+  mergeChannelMessages,
+  newChannelTags,
+  planChannelMarkRead,
+  reduceChannelList,
+  reduceChannelStream,
+  sidebarChannels,
+  type ChannelViewState,
+} from "./channels.ts";
+
+const environmentId = EnvironmentId.make("environment-1");
+const channelId = ChannelId.make("channel:a");
+
+function shell(overrides: Partial<ChannelShell> = {}): ChannelShell {
+  return {
+    ownerEnvironmentId: environmentId,
+    channelId,
+    name: "release",
+    description: "",
+    permissionLevel: "full-access",
+    memberCount: 0,
+    muted: false,
+    pinned: false,
+    archived: false,
+    unreadCount: 0,
+    unreadTagCount: 0,
+    latestMessageAt: null,
+    deliveryHeld: false,
+    createdAt: "2026-12-01T00:00:00.000Z",
+    ...overrides,
+  };
+}
+
+function message(seq: number, overrides: Partial<ChannelMessage> = {}): ChannelMessage {
+  return {
+    id: ChannelMessageId.make(`message-${seq}`),
+    seq,
+    author: { kind: "user" },
+    text: `message ${seq}`,
+    tags: [],
+    createdAt: "2026-12-01T00:00:00.000Z",
+    ...overrides,
+  };
+}
+
+function member(thread: string, lastReadSeq: number, title = thread): ChannelMember {
+  return { environmentId, threadId: ThreadId.make(thread), title, lastReadSeq };
+}
+
+function snapshot(messages: ReadonlyArray<ChannelMessage>, members: ChannelMember[] = []) {
+  return reduceChannelStream(null, {
+    type: "snapshot",
+    messages,
+    before: messages[0] && messages[0].seq > 1 ? messages[0].seq : null,
+    members,
+    userLastReadSeq: 0,
+  })!;
+}
+
+describe("reduceChannelList", () => {
+  it("replaces, appends and removes channels after the snapshot", () => {
+    const other = shell({ channelId: ChannelId.make("channel:b"), name: "other" });
+    let state = reduceChannelList(null, { type: "changed", channel: shell() });
+    expect(state).toBeNull();
+    state = reduceChannelList(null, { type: "snapshot", channels: [shell()] });
+    state = reduceChannelList(state, { type: "changed", channel: shell({ unreadCount: 2 }) });
+    state = reduceChannelList(state, { type: "changed", channel: other });
+    expect(state?.map((channel) => [channel.name, channel.unreadCount])).toEqual([
+      ["release", 2],
+      ["other", 0],
+    ]);
+    state = reduceChannelList(state, {
+      type: "removed",
+      channel: { ownerEnvironmentId: environmentId, channelId },
+    });
+    expect(state?.map((channel) => channel.name)).toEqual(["other"]);
+  });
+});
+
+describe("sidebar unread state", () => {
+  it("hides archived channels and puts pinned ones first", () => {
+    const rows = sidebarChannels([
+      shell({ channelId: ChannelId.make("c:1"), name: "beta" }),
+      shell({ channelId: ChannelId.make("c:2"), name: "alpha" }),
+      shell({ channelId: ChannelId.make("c:3"), name: "zeta", pinned: true }),
+      shell({ channelId: ChannelId.make("c:4"), name: "gone", archived: true }),
+    ]);
+    expect(rows.map((row) => row.name)).toEqual(["zeta", "alpha", "beta"]);
+  });
+
+  it("never marks a muted channel unread", () => {
+    expect(channelShowsUnread({ muted: false, unreadCount: 1 })).toBe(true);
+    expect(channelShowsUnread({ muted: true, unreadCount: 3 })).toBe(false);
+  });
+
+  it("reports only growth in unread tags, muted or not", () => {
+    const previous = new Map([[`${environmentId}\u0000${channelId}`, 1]]);
+    expect(newChannelTags(previous, [shell({ unreadTagCount: 1 })])).toEqual([]);
+    expect(
+      newChannelTags(previous, [shell({ unreadTagCount: 3, muted: true })]).map(
+        ({ added }) => added,
+      ),
+    ).toEqual([2]);
+    expect(
+      newChannelTags(new Map(), [shell({ unreadTagCount: 1 })]).map(({ added }) => added),
+    ).toEqual([1]);
+  });
+});
+
+describe("reduceChannelStream", () => {
+  it("ignores events before the snapshot", () => {
+    expect(reduceChannelStream(null, { type: "message.posted", message: message(1) })).toBeNull();
+  });
+
+  it("appends posted messages in order and replaces a repeat", () => {
+    let state: ChannelViewState | null = snapshot([message(1), message(3)]);
+    state = reduceChannelStream(state, { type: "message.posted", message: message(4) });
+    state = reduceChannelStream(state, { type: "message.posted", message: message(2) });
+    state = reduceChannelStream(state, {
+      type: "message.posted",
+      message: message(3, { text: "again" }),
+    });
+    expect(state?.messages.map((held) => [held.seq, held.text])).toEqual([
+      [1, "message 1"],
+      [2, "message 2"],
+      [3, "again"],
+      [4, "message 4"],
+    ]);
+  });
+
+  it("keeps amendments of messages outside the window for older pages", () => {
+    let state: ChannelViewState | null = snapshot([message(5)]);
+    const amended = message(2, { amendment: { text: "never mind", amendedAt: "2026-12-02" } });
+    state = reduceChannelStream(state, { type: "message.amended", message: amended });
+    const merged = mergeChannelMessages(state!, {
+      messages: [message(2), message(3), message(4)],
+      before: 2,
+    });
+    expect(merged.messages.map((held) => held.amendment?.text ?? null)).toEqual([
+      "never mind",
+      null,
+      null,
+      null,
+    ]);
+    expect(merged.before).toBe(2);
+  });
+
+  it("moves read markers and tracks members and the hold", () => {
+    let state: ChannelViewState | null = snapshot([message(1)], [member("a", 0)]);
+    state = reduceChannelStream(state, {
+      type: "readMarker.moved",
+      reader: { kind: "agent", environmentId, threadId: ThreadId.make("a") },
+      lastReadSeq: 1,
+    });
+    state = reduceChannelStream(state, {
+      type: "readMarker.moved",
+      reader: { kind: "user" },
+      lastReadSeq: 1,
+    });
+    state = reduceChannelStream(state, { type: "member.changed", member: member("b", 0) });
+    state = reduceChannelStream(state, {
+      type: "member.removed",
+      member: { environmentId, threadId: ThreadId.make("a") },
+    });
+    state = reduceChannelStream(state, { type: "hold.changed", deliveryHeld: true });
+    expect(state?.members.map((held) => held.threadId)).toEqual(["b"]);
+    expect(state?.userLastReadSeq).toBe(1);
+    expect(state?.deliveryHeld).toBe(true);
+  });
+});
+
+describe("mergeChannelMessages", () => {
+  it("drops older pages that no longer reach the live window", () => {
+    const live = snapshot([message(60), message(61)]);
+    const merged = mergeChannelMessages(live, { messages: [message(10)], before: null });
+    expect(merged.messages.map((held) => held.seq)).toEqual([60, 61]);
+    expect(merged.before).toBe(60);
+  });
+});
+
+describe("channelReadMarkers", () => {
+  it("puts each agent on the last shown message it has read", () => {
+    const markers = channelReadMarkers(
+      [message(3), message(5), message(8)],
+      [member("a", 6), member("b", 5), member("c", 2), member("d", 9)],
+    );
+    expect([...markers].map(([seq, held]) => [seq, held.map((m) => m.threadId)])).toEqual([
+      [5, ["a", "b"]],
+      [8, ["d"]],
+    ]);
+  });
+});
+
+describe("tags", () => {
+  it("makes handles unique within the channel", () => {
+    const handles = channelMemberHandles([
+      member("thread-1abc", 0, "Release Manager"),
+      member("thread-2def", 0, "Review"),
+      member("thread-3ghi", 0, "review"),
+    ]);
+    expect([...handles.values()]).toEqual(["release-manager", "review-2def", "review-3ghi"]);
+  });
+
+  it("finds the mention being typed", () => {
+    expect(channelMentionQuery("hi @Rev", 7)).toEqual({ start: 3, query: "rev" });
+    expect(channelMentionQuery("mail@host", 9)).toBeNull();
+    expect(channelMentionQuery("@", 1)).toEqual({ start: 0, query: "" });
+  });
+
+  it("keeps only tags still written in the text", () => {
+    const a = { environmentId, threadId: ThreadId.make("a") };
+    const b = { environmentId, threadId: ThreadId.make("b") };
+    expect(
+      channelTagsInText("@review please check, cc @release-x", [
+        { handle: "review", member: a },
+        { handle: "release", member: b },
+      ]),
+    ).toEqual([a]);
+  });
+});
+
+describe("planChannelMarkRead", () => {
+  const base = { latestSeq: 5, userLastReadSeq: 3, sentSeq: 0, sentAt: 0, now: 10_000 };
+  it("sends at once, waits for the throttle, or does nothing", () => {
+    expect(planChannelMarkRead(base)).toEqual({ kind: "now", seq: 5 });
+    expect(planChannelMarkRead({ ...base, sentSeq: 4, sentAt: 9_500 })).toEqual({
+      kind: "later",
+      delayMs: 1_500,
+    });
+    expect(planChannelMarkRead({ ...base, userLastReadSeq: 5 })).toEqual({ kind: "none" });
+    expect(planChannelMarkRead({ ...base, sentSeq: 5 })).toEqual({ kind: "none" });
+  });
+});

@@ -115,6 +115,7 @@ import { readLocalApi } from "../localApi";
 import { configuredHostedAppUrl } from "../hostedPairing";
 import { useSidebarPendingFileDropStore } from "../sidebarPendingFileDropStore";
 import { SidebarFolderDrop } from "./sidebar/SidebarFolderDrop";
+import { SidebarChannelsSection } from "./sidebar/SidebarChannelsSection";
 import {
   isSubfolderOfRepositoryGroup,
   pickableProjectGroups,
@@ -3758,6 +3759,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         }
       >
         <SidebarGroup className="flex-1" role="presentation">
+          {showThreadList ? <SidebarChannelsSection /> : null}
           {showRecentSearches ? (
             <>
               <ul

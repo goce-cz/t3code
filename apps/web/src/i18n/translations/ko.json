@@ -1237,6 +1237,86 @@
       }
     ]
   ],
+  "ec7bf5ca1f2052b9": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Created ", ["count"], " channel"],
+        "other": ["Created ", ["count"], " channels"]
+      }
+    ]
+  ],
+  "6c111b42a932c2a0": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to create ", ["count"], " channel"],
+        "other": ["Tried to create ", ["count"], " channels"]
+      }
+    ]
+  ],
+  "e6d33bce95adadb0": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Posted ", ["count"], " channel message"],
+        "other": ["Posted ", ["count"], " channel messages"]
+      }
+    ]
+  ],
+  "e520920456dc9d92": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to post ", ["count"], " channel message"],
+        "other": ["Tried to post ", ["count"], " channel messages"]
+      }
+    ]
+  ],
+  "26ffdc2db959f70d": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Read channels ", ["count"], " time"],
+        "other": ["Read channels ", ["count"], " times"]
+      }
+    ]
+  ],
+  "c66a9f70121f0cfd": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to read channels ", ["count"], " time"],
+        "other": ["Tried to read channels ", ["count"], " times"]
+      }
+    ]
+  ],
+  "e2f1ecb657090213": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Managed channel members ", ["count"], " time"],
+        "other": ["Managed channel members ", ["count"], " times"]
+      }
+    ]
+  ],
+  "287925905be8ab5a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to manage channel members ", ["count"], " time"],
+        "other": ["Tried to manage channel members ", ["count"], " times"]
+      }
+    ]
+  ],
   "8c1d2bab52241228": [
     [
       "count",
@@ -7552,6 +7632,18 @@
   "3cfff9baf0809826": "게스트 요청",
   "fdfb7966ab932a7c": "입력 필요",
   "c14ef1651db95d7f": "스레드 열기",
+  "7c84fc0ced88584a": ["You were tagged in #", ["channel"]],
+  "b12acfb4daf044b9": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " new mention"],
+        "other": [["count"], " new mentions"]
+      }
+    ]
+  ],
+  "8be6d10f8f322503": "Open channel",
   "70bdebaa3d291d3b": "스레드를 사용할 수 없음",
   "f3de0e2fedbaace6": "이 스레드를 불러올 수 없습니다",
   "a351ebbdcf1a3f7a": "이 스레드는 이 앱이 연결되어 있지 않은 환경에 있습니다.",
@@ -7836,7 +7928,15 @@
       "plural",
       {
         "other": [
-          ["term", "select", { "cr": "변경 요청", "mr": "병합 요청", "other": "풀 리퀘스트" }],
+          [
+            "term",
+            "select",
+            {
+              "cr": "변경 요청",
+              "mr": "병합 요청",
+              "other": "풀 리퀘스트"
+            }
+          ],
           " ",
           ["count"],
           "개"
@@ -8782,6 +8882,11 @@
   "984c25ffcae69300": "백엔드 추가",
   "08570ee0982df89d": "페어링하는 중...",
   "3bbae7c96b6cbfc3": "앱 열기",
+  "bb950a0623f435ac": "The message could not be posted",
+  "1c9faf32c0db7371": "Channel members",
+  "26967476818f6a7b": ["Message ", ["channel"]],
+  "dc013a537a03958f": ["Message #", ["channel"]],
+  "254b21c777d4c3ee": "Posting message",
   "4ece402ab42212cd": [["seconds"], "초"],
   "8e4c1631604e90ae": [["minutes"], "분 ", ["seconds"], "초"],
   "bd43ef78050fc7b2": [["hours"], "시간 ", ["minutes"], "분"],
@@ -8857,6 +8962,8 @@
   "80391d61ed9e0839": "스레드 재개",
   "c15fea239e040477": "압축하고 보내려면 입력창을 여세요",
   "6ed1f6ebea9e3f63": "메시지 보내기",
+  "e3a8a766763b5873": "The channel could not be created.",
+  "919a41ec52e9da4a": "Channel name",
   "ec537f9a128255ed": "스냅샷을 더 이상 사용할 수 없습니다.",
   "ea6854b703167275": "스냅샷을 복사할 준비가 되지 않았습니다.",
   "27462e1470f4846e": "음성 입력 준비 중",
@@ -11391,6 +11498,41 @@
   "32906eedaf3f26c6": [["name"], " 중지"],
   "933754876d6ccd32": "중지",
   "b7fc3c8b11777d62": [["name"], " 열기"],
+  "b68247f40c392bb8": ["Read by ", ["names"]],
+  "adacb4cf1952568a": "No messages yet. Tag a member with @ to ask it something.",
+  "d5d2b6c41bfcb4d8": "Withdrawn",
+  "7ebe434f8bac0da4": "Could not change notifications",
+  "acafcc7206608a46": "Could not archive the channel",
+  "ab5c5f4e99e47fd5": ["Delete channel \"", ["name"], "\"?"],
+  "97cff9bdbc210d52": "This permanently deletes its messages for everyone in it.",
+  "2abf1bcfa12c67f0": "Could not delete the channel",
+  "58802c038dbe47a6": "Members…",
+  "228a7cc2e7d8c596": "Unmute channel",
+  "7d1c95c066ad0a27": "Mute channel",
+  "6368cafff12e109b": "Channel info",
+  "23e27d9941e1880b": "Unarchive channel",
+  "7ae504bb98dc7da5": "Archive channel",
+  "730eb9c92d704c80": "Delete channel",
+  "8e9c71853105a9b9": "Could not release the channel",
+  "34b53aaa3965cd3a": "Could not load older messages",
+  "e9476900a798567a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " member"],
+        "other": [["count"], " members"]
+      }
+    ]
+  ],
+  "322de2c8967804ca": "This connection cannot post in channels.",
+  "c44d81e3bff79cbd": "Delivery to agents is paused after 20 agent messages in a row. Messages still appear here.",
+  "f9b246fbc851dd26": "Release",
+  "9219cb6fe423a91a": "Channel breadcrumb",
+  "0354d4a21ba8268e": "This channel's environment is not connected or does not support channels.",
+  "ede934bc92aabbe8": "This channel no longer exists.",
+  "05f1f8637def223b": "The channel could not be loaded.",
+  "5cd1027db10986df": "Channel",
   "c85769280573010d": [["name"], " 시작"],
   "3e25582e410be2d4": "열기",
   "106257ae43a893f4": "시작",
@@ -12118,7 +12260,18 @@
   "d37430d49c7b81e2": "담당자",
   "6c153c606975ca7d": "담당자를 변경하려면 이 트래커에 대한 분류 권한이 필요합니다.",
   "43fd78982dfdb01f": "설명",
+  "6adf0797a93eef56": "What is this channel about?",
+  "60079cfb8fe5de80": "Permission level",
+  "9660c4d1d724ebfc": "Owner environment",
+  "2e6c75d9a13ca039": "New channel",
+  "724f4da02fd73d7a": "Agents can join only when they run with the channel's permission level.",
+  "784f0d734085b8aa": "Permission level",
+  "2f139b7193577ff3": "Owner environment",
+  "91157a082e2087ad": "Create channel",
+  "f52ac22dea15f746": "Rename channel",
   "5409427d66947407": "설명 편집",
+  "e742197e9396467e": "The change could not be saved.",
+  "a1bf8a0e5b37e6ea": ["You are in every channel. Agents must run with ", ["mode"], " to join."],
   "0b1272e86761a7d9": "_설명이 없습니다._",
   "7a35b2050efbd057": ["활동(", ["count"], ")"],
   "7bab2b82defa0500": "여기에는 댓글을 달 수 없습니다.",
@@ -12888,9 +13041,15 @@
   "3e42814d5a07cf27": "연결",
   "2fa87a620c5db1e0": "풀 리퀘스트 연결",
   "d623762e04508b76": [
-    { "i": 1, "v": "v" },
+    {
+      "i": 1,
+      "v": "v"
+    },
     " 님이 ",
-    { "i": 2, "v": "v" },
+    {
+      "i": 2,
+      "v": "v"
+    },
     "(으)로 병합하려고 합니다"
   ],
   "0c29d9cc83d6b7a4": "관리자 액세스를 저장할 수 없습니다",
@@ -14439,7 +14598,14 @@
   "90084d8fffa782d8": "내가 연결함",
   "d7ed527e069220cf": "이 스레드에서 생성됨",
   "8f6d43742110dd63": "에이전트가 연결함",
-  "a3d03da7c8b9912e": [{ "i": 1, "v": "v" }, " ", "연결됨"],
+  "a3d03da7c8b9912e": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ",
+    "연결됨"
+  ],
   "3b86a20ad2f01d95": "스택에서 발견됨",
   "edd5611a96a67013": "무시됨",
   "3d6039f3e56f6448": "호스트 상태 대기 중",
@@ -14471,8 +14637,24 @@
   "4b45e056cfaefaf6": "스레드에서 제외",
   "5f029a6440de2840": "연결된 항목을 사용할 수 없음",
   "f4c3f09d10b451b3": "스레드의 환경을 사용할 수 없습니다.",
-  "d2645d42c8609ac7": [["count", "plural", { "other": [["count"], "개 연결됨"] }]],
-  "5b244ccb8a5d771e": [["count", "plural", { "other": [["count"], "개 열림"] }]],
+  "d2645d42c8609ac7": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "개 연결됨"]
+      }
+    ]
+  ],
+  "5b244ccb8a5d771e": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "개 열림"]
+      }
+    ]
+  ],
   "106c1bf3308a8c33": "지켜보는 중: 검사가 끝나거나, 누군가 댓글을 달거나, 브랜치가 충돌하면 에이전트가 깨어납니다",
   "15a560968264b0ed": "열기",
   "a4e0e1e0bad3dcd8": "연결된 풀 리퀘스트 없음",
@@ -15119,7 +15301,15 @@
   "e05df18a60c4310e": "공유 정책",
   "1a242d5421628927": "구독한 간격이 도래한 후 백그라운드 작업 실행 여부를 제어합니다.",
   "77fdf9a4e5c0285d": "백그라운드에서 원격 브랜치 상태를 새로 고칩니다.",
-  "f611fca39aa67e8f": [["count", "plural", { "other": "초" }]],
+  "f611fca39aa67e8f": [
+    [
+      "count",
+      "plural",
+      {
+        "other": "초"
+      }
+    ]
+  ],
   "ec045fc4902f8611": "제공자 상태 확인 간격",
   "bae66b38e31db722": "제공자 사용 가능 여부, 버전, 인증 상태를 새로 고칩니다. 모델 카탈로그 업데이트는 제공자 업데이트 확인을 따릅니다.",
   "4105164e21ea3baf": "호스트 전원 모니터",
@@ -17820,6 +18010,13 @@
   "1a1bbef01a4c2aaf": "대상",
   "5c4e7c23312b0d86": "대상 스레드",
   "8b479a8cc85ec5d8": "스레드 검색",
+  "204b3bdea37df660": "Only agents that run with this permission level can be members.",
+  "77778bad196b035f": "Members",
+  "eeed83a8707a6423": "No agents yet.",
+  "83f6962a80b77729": "Invite a thread",
+  "76ef8a13053d23d5": "No threads to invite.",
+  "8717fd44f61c0995": "You",
+  "5c678f0caebe7eb0": "Former member",
   "93b04434101c9bf1": "모든 스레드 검색...",
   "541e21fa1e96b792": "예약된 작업이 완전하지 않습니다",
   "e27927a14d0cbb8a": "제목, 프롬프트, 프로젝트, 모델을 추가하세요.",
@@ -20412,6 +20609,18 @@
   "a294d1740aa48375": "단축키 누르기…",
   "9648647691fbd9e4": "단축키 변경",
   "5d79960ab601b701": "단축키 선택",
+  "956cca1875a610d9": "Channels",
+  "ef84de1d6d09d9da": "Muted",
+  "d533a820eb5806d0": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " unread mention"],
+        "other": [["count"], " unread mentions"]
+      }
+    ]
+  ],
   "2fbd421139ce3c29": "뒤로",
   "c4828c33d09ed09c": "앞으로",
   "18600b36873c0a35": "T3 Code 홈",
@@ -22377,8 +22586,24 @@
   "f98a3eced4876b0c": "취미와 생활",
   "99787fcc8906b220": "이모지",
   "9f218771174cc38d": "모노그램",
-  "d181b3bad4079daa": [["count", "plural", { "other": ["T3 피드백 ", ["count"], "건을 작성함"] }]],
-  "e7c9da1231bedb7a": [["count", "plural", { "other": ["T3 피드백 ", ["count"], "건 작성 시도"] }]],
+  "d181b3bad4079daa": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["T3 피드백 ", ["count"], "건을 작성함"]
+      }
+    ]
+  ],
+  "e7c9da1231bedb7a": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["T3 피드백 ", ["count"], "건 작성 시도"]
+      }
+    ]
+  ],
   "99d5c1ebf7b55fa5": [
     [
       "status",
@@ -22393,8 +22618,24 @@
       }
     ]
   ],
-  "7691b8f075264bbf": [["count", "plural", { "other": ["T3 도구 ", ["count"], "회 검색함"] }]],
-  "8da6d26f2524bdc3": [["count", "plural", { "other": ["T3 도구 검색 ", ["count"], "회 시도"] }]],
+  "7691b8f075264bbf": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["T3 도구 ", ["count"], "회 검색함"]
+      }
+    ]
+  ],
+  "8da6d26f2524bdc3": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["T3 도구 검색 ", ["count"], "회 시도"]
+      }
+    ]
+  ],
   "0bbbf11cb77ddc50": [
     [
       "status",
@@ -22468,8 +22709,21 @@
   "a0a40e4f3b7652dd": [["label"], " 항목"],
   "6bfbb7478e35f0f6": "사전",
   "08af79b31299d04c": [
-    { "t": "span", "i": 2, "c": [{ "i": 3, "v": "v" }, "을(를) 통한 "] },
-    { "i": 1, "v": "v" }
+    {
+      "t": "span",
+      "i": 2,
+      "c": [
+        {
+          "i": 3,
+          "v": "v"
+        },
+        "을(를) 통한 "
+      ]
+    },
+    {
+      "i": 1,
+      "v": "v"
+    }
   ],
   "1d39176684bf17b3": "스킬 지침을 삽입하지 못했습니다. 완전하고 읽을 수 있는 로컬 스킬 파일을 선택하세요.",
   "c626556267b04869": "받아쓰기 내용이 전송되지 않았습니다. 원래 초안에서 키를 안전하게 저장하거나 삭제한 후 다시 보내세요.",
