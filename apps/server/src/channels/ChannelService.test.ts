@@ -152,7 +152,7 @@ it.layer(layer)("ChannelService", (it) => {
           text: "hi",
         })
         .pipe(Effect.flip);
-      assert.include(foreign.message, "owned by this environment");
+      assert.include(foreign.message, "No channel has id");
     }),
   );
 

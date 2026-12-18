@@ -76,3 +76,108 @@ Each slice ends with `vp run check <paths>` clean and focused tests passing.
 
 Slices 2 and 4 depend only on 1 and touch different packages. Slice 3 depends on 1. Slice 5
 depends on 3.
+
+## Slice 5: cross-machine design
+
+A link is one-directional: the environment that holds it (the caller) can call the other's
+`/mcp`, never the reverse. So the caller drives all channel traffic over it, whichever side owns
+the channel. One exchange covers both topologies.
+
+**Roles.** Per channel, one environment is the owner (holds the authoritative seqs, members, fuse
+and read markers); every other environment that hosts a member keeps a mirror in its own
+`channels.sqlite`: the channel row (owner's id in `owner_environment_id`), all members, the
+messages it was given, and an outbox. Channel ids are UUIDs, unique across environments, so a
+mirror row keeps the same `channel_id`. A server resolves a `ChannelRef` by `channelId` and
+accepts the stored owner or its own id as `ownerEnvironmentId` (clients address what this server
+serves).
+
+**Schema step 3.**
+
+| Table / column                                                                                           | Side   | Meaning                                                                                                                                                       |
+| -------------------------------------------------------------------------------------------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `channels.revision`                                                                                      | owner  | Bumped by every change a mirror must see (post, amend, members, read markers, hold, rename, archive).                                                         |
+| `channels.sync_after_seq`, `channels.sync_revision`                                                      | mirror | Cursor: owner messages held, owner revision fully applied.                                                                                                    |
+| `channel_messages.revision`                                                                              | owner  | The channel revision of the message's last insert or amend.                                                                                                   |
+| `channel_members.synced_read_seq`                                                                        | mirror | The member's marker as the owner last reported it.                                                                                                            |
+| `channel_outbox (op_seq PK autoinc, channel_id, op_json)`                                                | mirror | Local changes the owner has not acknowledged.                                                                                                                 |
+| `channel_peer_cursors (channel_id, environment_id, after_seq, revision, ops_through, ops_pending, keep)` | owner  | What each mirror reported holding; which of its ops were applied; `keep` when the mirror created the channel, so it stays shared before it has members there. |
+| `channel_peers (environment_id PK, direction, session_id, access)`                                       | both   | How each peer was last reached: `outgoing` (we hold the link) or `incoming` (its session here).                                                               |
+
+**Exchange** (`t3_channel_sync`, `EnabledWhen: linkedCallersOnly`, refused for any other caller,
+read-only links refused). Input and result have the same shape, `{ from, owned[], mirrored[] }`:
+
+- `owned[]`, owner to mirror, per channel shared with that peer (it has members there): the whole
+  channel state (record and members, sent when the revision moved), the messages with
+  `seq > after_seq` plus amended ones with `revision > cursor`, page-bounded with `more`; the
+  `revision` to adopt once complete; `opsThrough`, the highest mirror op applied; or `removed`
+  with a reason (deleted, no members there any more, above the link's access).
+- `mirrored[]`, mirror to owner, per mirrored channel: its cursor (`afterSeq`, `revision`), its
+  outbox ops (`create`, `post`, `amend`, `join`, `remove`, `release`) with `lastOpSeq`, its local
+  members' read markers and titles; or `refused` with a reason.
+
+New change kinds (reactions) are new op kinds: ops decode as a forward-compatible union, so an
+owner that does not know a kind drops it and still acknowledges it through `lastOpSeq`; the
+mirror's outbox empties and nothing breaks. Owner state grows by new optional fields.
+
+The callee imports the request, then answers with its own export. The caller exports, calls,
+imports. Each side stores what it applied, so every step is idempotent: posts are keyed by the
+mirror-minted message id (an owner that has the id skips it), amends and joins are upserts,
+removals of an absent member are no-ops, markers only move forward, cursor rows are overwritten
+by the latest report, mirror upserts are keyed by seq, and an op leaves the outbox only once the
+owner's `opsThrough` covers it. A lost or replayed exchange therefore only resends data.
+
+**Who initiates.** A `ChannelSyncFollower` on every environment runs one loop per outgoing link
+whose peer advertises `capabilities.channelSync`: export, call, import, forever. The callee
+answers at once when the request or its answer carries anything; otherwise it long-polls up to 50
+seconds for a local channel change. The caller interrupts its waiting call when something changes
+locally, so both directions are pushed within one round trip. Failures back off exponentially to
+5 minutes, like `RemoteDelegation`'s follower; state is all in SQLite, so a restart resumes from
+the cursors. Topology 1 (owner holds the link) needs two rounds for a mirror post to come back
+with its seq; topology 2 (member side holds it) needs one.
+
+**Ordering.** Only the owner assigns seqs. A post on a mirror returns at once with its locally
+minted id, `pending: true` and the fuse state the mirror knows; it enters the mirror's message
+table (and its clients' streams and agents' reads) only when it comes back from the owner with
+its seq, so every environment shows one order.
+
+**`<@here>`** tags the members that are not settled, which only a thread's host knows. The owner
+tags its own members at post time (stored in `tags`) and never tags remote ones; a mirror's
+delivery treats `<@here>` in a mirrored channel's message as a mention of each local member that
+is not settled when it delivers. Asking the remote side at post time would block a post on a link;
+the mirror's stored `tags` therefore omit its own `@here` members.
+
+**Delivery** stays on the environment that hosts the thread: the mirror's
+`ChannelDeliveryReactor` runs on mirrored channels unchanged, reading the owner's hold flag as of
+the last exchange. Its read markers go back in `mirrored[].readMarkers`.
+
+**Privilege checks.**
+
+- Mode: the host of a thread checks `runtimeMode == permissionLevel`, at invite (local invite on a
+  mirror, or an owner's invite arriving in a member list) and at every delivery as today. A
+  mismatch removes the member through a `remove` op.
+- Link ceiling: a channel is shared over a link only when its level is at most the link's access
+  (`clientModeCeiling` on the side that serves the link, the stored `access` on the side that
+  holds it). Above it, the serving side answers `removed`/`refused`, and the owner removes that
+  environment's members. Narrowing a link therefore removes its members at the next exchange.
+- Fence: a thread fenced by link S may be in a cross-environment channel only when it is shared
+  over incoming S; a channel shared over a fenced incoming S has only S's threads as local
+  members; a channel shared over an outgoing link has no fenced local members.
+- Author: an op from peer P may only post, amend, join or remove as P's own threads (or as the
+  user), and only in channels shared with P.
+- A linked client is trusted to name its own environment in `from`; it gains nothing it could not
+  already do with its access (send to and read threads at or below it).
+
+**Link loss.** Revoked, expired or unreachable links suspend: nothing is removed, the mirror keeps
+what it has, its agents keep reading it and posting into the outbox, the owner keeps the remote
+members listed and receives nothing from them; on reconnect the cursors converge. Narrowing
+removes, as above. Removing a link is a revocation.
+
+**The user** sees mirrored channels on the mirror through the same RPCs, with the owner's
+`ownerEnvironmentId`. Mute, pin and the user's read marker stay per environment. Rename and
+archive are refused on a mirror (do them on the owner); delete on a mirror forgets the local copy
+only. A user post on a mirror
+appears there once the owner accepted it.
+
+**Left out:** pending posts are not shown before acceptance; no forwarding through a third
+environment (members must be on the owner or on a directly linked environment); user-only state
+is not synced; a peer environment id is not bound to one session.

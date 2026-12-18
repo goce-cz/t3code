@@ -13,10 +13,10 @@ const ids = members.map((entry) => entry.threadId);
 it("writes bare mentions of the user, the channel and exact member ids as tokens", () => {
   assert.strictEqual(
     normalizeChannelMentions(
-      "@user, @Channel: ask @thread:lead-2 and @thread:lead. Not @users, a@user.com, @thread:other or <@User>.",
+      "@user, @Channel, @here: ask @thread:lead-2 and @thread:lead. Not @users, a@user.com, @hereby, @thread:other, <@User> or <@HERE>.",
       ids,
     ),
-    "<@user>, <@channel>: ask <@thread:lead-2> and <@thread:lead>. Not @users, a@user.com, @thread:other or <@user>.",
+    "<@user>, <@channel>, <@here>: ask <@thread:lead-2> and <@thread:lead>. Not @users, a@user.com, @hereby, @thread:other, <@user> or <@here>.",
   );
 });
 
@@ -41,6 +41,15 @@ it("expands <@channel> to every other member, and the user when an agent wrote i
     channelMentionTags("<@channel>", user, members),
     members.map((entry) => ({ kind: "agent", ...entry })),
   );
+});
+
+it("expands <@here> like <@channel>, but only to the members not settled", () => {
+  const awake = (entry: { threadId: string }) => entry.threadId !== "thread:lead-2";
+  assert.deepStrictEqual(channelMentionTags("<@here>", agent("thread:peer"), members, awake), [
+    user,
+    agent("thread:lead"),
+  ]);
+  assert.deepStrictEqual(channelMentionTags("<@here>", user, members), []);
 });
 
 it("shows the reader its own mention as <@you>", () => {

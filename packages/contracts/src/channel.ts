@@ -184,8 +184,8 @@ export const ChannelCreateInput = Schema.Struct({
 export type ChannelCreateInput = typeof ChannelCreateInput.Type;
 
 /**
- * A mention written in a message's text: `<@user>`, `<@channel>` (every member) or
- * `<@threadId>`. The server derives a message's `tags` from them. A new RegExp per call, since
+ * A mention written in a message's text: `<@user>`, `<@channel>` (every member), `<@here>`
+ * (every member not settled) or `<@threadId>`. The server derives a message's `tags` from them. A new RegExp per call, since
  * a global pattern carries `lastIndex`.
  */
 export const channelMentionPattern = () => /<@([^\s<>@]+)>/g;
@@ -201,6 +201,11 @@ export const ChannelPostResult = Schema.Struct({
   message: ChannelMessage,
   /** Agents are not woken by new messages until the user releases the channel. */
   deliveryHeld: Schema.Boolean,
+  /**
+   * Posted to a channel another environment owns: queued here until the owner accepts it and
+   * gives it its seq (0 until then). `deliveryHeld` is what this environment last heard.
+   */
+  pending: Schema.optionalKey(Schema.Literal(true)),
 });
 export type ChannelPostResult = typeof ChannelPostResult.Type;
 
@@ -239,6 +244,122 @@ export type ChannelMarkReadInput = typeof ChannelMarkReadInput.Type;
 
 export const ChannelMemberInput = Schema.Struct({ channel: ChannelRef, member: ChannelMemberRef });
 export type ChannelMemberInput = typeof ChannelMemberInput.Type;
+
+/**
+ * `t3_channel_sync`: the link holder exchanges an owner's channel state for its mirrors' changes.
+ * Participants are strict: both ends must know the same kinds. New kinds of change travel as new
+ * optional fields (owner to mirror) or new op kinds (mirror to owner), which an older peer skips.
+ */
+const ChannelSyncMessage = Schema.Struct({
+  id: ChannelMessageId,
+  seq: ChannelMessageSeq,
+  author: ChannelParticipant,
+  text: Schema.String,
+  tags: Schema.Array(ChannelParticipant),
+  createdAt: IsoDateTime,
+  amendment: Schema.optionalKey(ChannelMessageAmendment),
+});
+
+const ChannelSyncMember = Schema.Struct({
+  ...ChannelMemberRef.fields,
+  title: Schema.String,
+  lastReadSeq: ChannelMessageSeq,
+  joinedAt: IsoDateTime,
+  /** Set until the member's own environment delivered its invite notice. */
+  invitedBy: Schema.NullOr(ChannelParticipant),
+});
+
+/** Owner to mirror, for one channel shared with the receiving environment. */
+export const ChannelSyncOwned = Schema.Struct({
+  channelId: ChannelId,
+  /** The mirror drops its copy: the channel is gone, or no longer shared with it. */
+  removed: Schema.optionalKey(Schema.String),
+  state: Schema.optionalKey(
+    Schema.Struct({
+      name: Schema.String,
+      description: Schema.String,
+      permissionLevel: RuntimeMode,
+      createdAt: IsoDateTime,
+      archived: Schema.Boolean,
+      deliveryHeld: Schema.Boolean,
+      latestMessageAt: Schema.NullOr(IsoDateTime),
+      members: Schema.Array(ChannelSyncMember),
+    }),
+  ),
+  /** New messages after the mirror's `afterSeq`, then older ones amended since its revision. */
+  messages: Schema.Array(ChannelSyncMessage),
+  /** The revision the mirror holds once it applied this; absent while `more` remains. */
+  revision: Schema.optionalKey(NonNegativeInt),
+  /** The highest of the mirror's ops the owner has applied. */
+  opsThrough: NonNegativeInt,
+});
+export type ChannelSyncOwned = typeof ChannelSyncOwned.Type;
+
+const op = <const Kind extends string, Fields extends Schema.Struct.Fields>(
+  kind: Kind,
+  fields: Fields,
+) => Schema.Struct({ opSeq: NonNegativeInt, kind: Schema.Literal(kind), ...fields });
+
+const channelSyncOpMembers = [
+  op("create", {
+    name: ChannelName,
+    description: ChannelDescription,
+    permissionLevel: RuntimeMode,
+    by: ChannelParticipant,
+    /** The creating thread's title, when an agent creates it. */
+    title: Schema.optionalKey(Schema.String),
+    createdAt: IsoDateTime,
+  }),
+  op("post", {
+    messageId: ChannelMessageId,
+    author: ChannelParticipant,
+    text: ChannelMessageText,
+    createdAt: IsoDateTime,
+  }),
+  op("amend", {
+    messageId: ChannelMessageId,
+    author: ChannelParticipant,
+    text: ChannelMessageText,
+    amendedAt: IsoDateTime,
+  }),
+  op("join", { member: ChannelMemberRef, title: Schema.String, by: ChannelParticipant }),
+  op("remove", {
+    member: ChannelMemberRef,
+    by: ChannelParticipant,
+    reason: Schema.optionalKey(Schema.String),
+  }),
+  op("release", {}),
+] as const;
+
+/** A change made on a mirror that only the owner can make authoritative. */
+export const ChannelSyncOp = Schema.Union(channelSyncOpMembers);
+export type ChannelSyncOp = typeof ChannelSyncOp.Type;
+
+/** Mirror to owner, for one channel the sender mirrors from the receiver. */
+export const ChannelSyncMirrored = Schema.Struct({
+  channelId: ChannelId,
+  afterSeq: ChannelMessageSeq,
+  revision: NonNegativeInt,
+  /** Kinds this build does not know (a newer mirror's) are skipped, and acknowledged by `lastOpSeq`. */
+  ops: ForwardCompatibleUnionArray(channelSyncOpMembers, "kind"),
+  /** The highest op seq in `ops`, unknown kinds included. */
+  lastOpSeq: NonNegativeInt,
+  /** The sender's own members of the channel: their titles and read markers. */
+  readMarkers: Schema.Array(
+    Schema.Struct({ threadId: ThreadId, title: Schema.String, lastReadSeq: ChannelMessageSeq }),
+  ),
+  /** The sender will not take part in this channel, and says why. */
+  refused: Schema.optionalKey(Schema.String),
+});
+export type ChannelSyncMirrored = typeof ChannelSyncMirrored.Type;
+
+export const ChannelSyncEnvelope = Schema.Struct({
+  /** The sending environment. */
+  from: EnvironmentId,
+  owned: Schema.Array(ChannelSyncOwned),
+  mirrored: Schema.Array(ChannelSyncMirrored),
+});
+export type ChannelSyncEnvelope = typeof ChannelSyncEnvelope.Type;
 
 export class ChannelError extends Schema.TaggedError<ChannelError>()("ChannelError", {
   message: Schema.String,

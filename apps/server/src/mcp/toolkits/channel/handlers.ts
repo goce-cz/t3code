@@ -12,6 +12,7 @@ import {
 import * as Effect from "effect/Effect";
 
 import { channelTextFor } from "../../../channels/channelMentions.ts";
+import { exchange } from "../../../channels/ChannelSync.ts";
 import * as Channels from "../../../channels/ChannelService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -35,7 +36,10 @@ const channelFailure = (error: ChannelError) =>
 const invalid = (message: string) =>
   new OrchestratorMcpFailure({ code: "invalid_request", message });
 
-/** The calling thread as a channel member, and the channel it names, owned here for now. */
+/**
+ * The calling thread as a channel member, and the channel it names. Channel ids are unique across
+ * environments, so this server finds a channel it mirrors from a linked owner by id as well.
+ */
 const context = Effect.fn("mcp.channelContext")(function* (channelId?: ChannelId) {
   const scope = yield* McpInvocationContext.requireThreadScope(
     yield* McpInvocationContext.McpInvocationContext,
@@ -54,6 +58,18 @@ const context = Effect.fn("mcp.channelContext")(function* (channelId?: ChannelId
     channels: yield* Channels.ChannelService,
   };
 });
+
+/** Fenced work never reaches this environment's links, so it cannot take channels across them. */
+const assertMayUseLinks = (caller: Parameters<typeof fencingLinkOrigin>[0]) =>
+  fencingLinkOrigin(caller) === undefined
+    ? Effect.void
+    : Effect.fail(
+        new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message:
+            "This work was started through a linked environment, so it cannot share channels with other environments.",
+        }),
+      );
 
 const handleOf = (participant: ChannelMessage["author"]) =>
   participant instanceof UnknownUnionMember
@@ -78,11 +94,18 @@ const toolMembers = (reader: ChannelMemberRef, members: ReadonlyArray<ChannelMem
     ...(threadId === reader.threadId ? { you: true as const } : {}),
   }));
 
-const postNote = (text: string, deliveryHeld: boolean) => {
+const postNote = (text: string, deliveryHeld: boolean, pending = false) => {
   const notes = [
+    ...(pending
+      ? [
+          "The channel is owned by a linked environment: your message is queued here and appears in the channel once that environment accepts it.",
+        ]
+      : []),
     ...(deliveryHeld
       ? [
-          "Delivery to agents in this channel is on hold after many agent messages in a row, and the user has been notified. Do not wait for replies; the user releases it.",
+          pending
+            ? "When this environment last heard from the owner, delivery to agents was on hold after many agent messages in a row; do not wait for replies."
+            : "Delivery to agents in this channel is on hold after many agent messages in a row, and the user has been notified. Do not wait for replies; the user releases it.",
         ]
       : []),
     ...(text.length > LONG_CHANNEL_MESSAGE_CHARS
@@ -98,9 +121,11 @@ const handlers = {
   t3_channel_create: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
       const { scope, actor, channels } = yield* context();
+      const owner = input.owner ?? scope.environmentId;
+      if (owner !== scope.environmentId) yield* assertMayUseLinks(yield* loadCaller());
       const shell = yield* channels
         .create(actor, {
-          ownerEnvironmentId: scope.environmentId,
+          ownerEnvironmentId: owner,
           name: input.name,
           description: input.description,
         })
@@ -121,7 +146,10 @@ const handlers = {
       const posted = yield* channels
         .post(actor, { channel, text: input.text })
         .pipe(Effect.mapError(channelFailure));
-      return { messageId: posted.message.id, ...postNote(input.text, posted.deliveryHeld) };
+      return {
+        messageId: posted.message.id,
+        ...postNote(input.text, posted.deliveryHeld, posted.pending === true),
+      };
     }),
   ),
   t3_channel_read: McpToolAccess.readsAsCaller((input) =>
@@ -184,6 +212,21 @@ const handlers = {
       if (input.threadId === undefined)
         return yield* invalid(`Pass \`threadId\` to ${input.action}.`);
       const caller = yield* loadCaller();
+      if (input.environment !== undefined && input.environment !== scope.environmentId) {
+        // Checked against its mode and link where it runs, when the channel reaches it.
+        yield* assertMayUseLinks(caller);
+        const remote = { environmentId: input.environment, threadId: input.threadId };
+        if (input.action === "remove") {
+          yield* channels
+            .removeMember(actor, { channel, member: remote })
+            .pipe(Effect.mapError(channelFailure));
+          return { removed: input.threadId };
+        }
+        const invited = yield* channels
+          .inviteMember(actor, { channel, member: remote })
+          .pipe(Effect.mapError(channelFailure));
+        return { invited: { threadId: invited.threadId, title: invited.title } };
+      }
       const target = yield* caller.threads
         .getThreadShell(input.threadId)
         .pipe(Effect.mapError(unavailable));
@@ -224,6 +267,32 @@ const handlers = {
         .pipe(Effect.mapError(channelFailure));
       return { invited: { threadId: invited.threadId, title: invited.title } };
     }),
+  ),
+  t3_channel_sync: McpToolAccess.writes(
+    (input) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const client = scope.client;
+        if (client?.linked !== true) {
+          return yield* new OrchestratorMcpFailure({
+            code: "capability_denied",
+            message: "Only a linked T3 Code environment syncs channels.",
+          });
+        }
+        return yield* exchange(
+          {
+            environmentId: input.from,
+            direction: "incoming",
+            sessionId: client.sessionId,
+            access:
+              client.access === "read-only"
+                ? "read-only"
+                : McpInvocationContext.clientModeCeiling(client).runtimeMode,
+          },
+          input,
+        ).pipe(Effect.mapError(channelFailure));
+      }),
+    { linkedCallers: "allowed" },
   ),
 } satisfies McpToolAccess.Handlers<typeof ChannelToolkit.tools>;
 

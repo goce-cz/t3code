@@ -1,4 +1,6 @@
 import {
+  type AuthMcpClientAccess,
+  AuthMcpClientAccess as AuthMcpClientAccessSchema,
   ChannelError,
   ChannelId,
   type ChannelMarkReadInput,
@@ -13,7 +15,13 @@ import {
   type ChannelShell,
   type ChannelStreamEvent,
   type ChannelsStreamEvent,
+  type ChannelSyncEnvelope,
+  type ChannelSyncMirrored,
+  ChannelSyncOp,
+  type ChannelSyncOwned,
   EnvironmentId,
+  linkOriginIsFenced,
+  type OrchestrationV2ThreadShell,
   RuntimeMode,
   ThreadId,
 } from "@t3tools/contracts";
@@ -27,6 +35,7 @@ import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
+import type * as Scope from "effect/Scope";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { SqlError } from "effect/sql/SqlError";
 import * as Stream from "effect/Stream";
@@ -41,6 +50,13 @@ const FUSE_AGENT_MESSAGES = 20;
 const PAGE_MESSAGES = 50;
 const PAGE_BYTES = 64 * 1024;
 const PENDING_MESSAGES = 200;
+/** What an invite notice shows of the channel before the member joined. */
+const INVITE_CONTEXT_MESSAGES = 10;
+const INVITE_CONTEXT_CHARS = 20_000;
+/** What one sync exchange carries per channel at most; the rest follows in the next. */
+const SYNC_MESSAGES = 200;
+const SYNC_BYTES = 512 * 1024;
+const SYNC_OPS = 100;
 
 // Channel tables live in their own file: a fork-only migration in the main database's list
 // would make that database unopenable by upstream builds. `user_version` counts these steps.
@@ -90,12 +106,59 @@ const SCHEMA_STEPS: ReadonlyArray<ReadonlyArray<string>> = [
   ],
   // Who invited a member whose invite notice has not been delivered yet.
   [`ALTER TABLE channel_members ADD COLUMN invited_by_json TEXT`],
+  // Channels shared with linked environments: see "Slice 5" in docs/proposals/channels-plan.md.
+  [
+    `ALTER TABLE channels ADD COLUMN revision INTEGER NOT NULL DEFAULT 0`,
+    `ALTER TABLE channels ADD COLUMN sync_revision INTEGER NOT NULL DEFAULT 0`,
+    `ALTER TABLE channel_messages ADD COLUMN revision INTEGER NOT NULL DEFAULT 0`,
+    `ALTER TABLE channel_members ADD COLUMN synced_read_seq INTEGER NOT NULL DEFAULT 0`,
+    `CREATE TABLE channel_outbox (
+      op_seq INTEGER PRIMARY KEY AUTOINCREMENT,
+      channel_id TEXT NOT NULL,
+      op_json TEXT NOT NULL
+    )`,
+    `CREATE INDEX channel_outbox_by_channel ON channel_outbox (channel_id, op_seq)`,
+    `CREATE TABLE channel_peer_cursors (
+      channel_id TEXT NOT NULL,
+      environment_id TEXT NOT NULL,
+      after_seq INTEGER NOT NULL DEFAULT 0,
+      revision INTEGER NOT NULL DEFAULT -1,
+      ops_through INTEGER NOT NULL DEFAULT 0,
+      ops_pending INTEGER NOT NULL DEFAULT 0,
+      keep INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (channel_id, environment_id)
+    )`,
+    `CREATE TABLE channel_peers (
+      environment_id TEXT PRIMARY KEY,
+      direction TEXT NOT NULL,
+      session_id TEXT,
+      access TEXT NOT NULL,
+      seen_at TEXT NOT NULL
+    )`,
+  ],
 ];
 
 type Actor = ChannelParticipant;
 // The server only sends known frames; the wire unions also admit unknown ones for older clients.
 type ChannelsEvent = Extract<ChannelsStreamEvent, { readonly type: string }>;
 type ChannelEvent = Extract<ChannelStreamEvent, { readonly type: string }>;
+
+/**
+ * A linked environment channels are shared with, as one exchange reached it: `outgoing` when
+ * this environment holds the link (access is what the peer granted), `incoming` when the peer
+ * holds a session here (access is that session's ceiling).
+ */
+export interface ChannelPeer {
+  readonly environmentId: EnvironmentId;
+  readonly direction: "incoming" | "outgoing";
+  readonly sessionId?: string | undefined;
+  readonly access: AuthMcpClientAccess;
+}
+
+export interface ChannelSyncRefusal {
+  readonly channelId: ChannelId;
+  readonly reason: string;
+}
 
 export class ChannelService extends Context.Service<
   ChannelService,
@@ -108,7 +171,10 @@ export class ChannelService extends Context.Service<
       channel: ChannelRef,
       before: number,
     ) => Effect.Effect<ChannelMessagesPage, ChannelError>;
-    /** An agent's channel takes its thread's runtime mode; the user names the mode. */
+    /**
+     * An agent's channel takes its thread's runtime mode; the user names the mode. Owned by a
+     * linked environment, it starts here as a mirror that the owner confirms at the next sync.
+     */
     readonly create: (
       actor: Actor,
       input: {
@@ -118,6 +184,7 @@ export class ChannelService extends Context.Service<
         readonly permissionLevel?: RuntimeMode | undefined;
       },
     ) => Effect.Effect<ChannelShell, ChannelError>;
+    /** On a mirror the post is queued for the owner and comes back `pending`. */
     readonly post: (
       actor: Actor,
       input: {
@@ -149,7 +216,10 @@ export class ChannelService extends Context.Service<
       actor: Actor,
       input: { readonly channel: ChannelRef; readonly archived: boolean },
     ) => Effect.Effect<void, ChannelError>;
-    /** The thread must run in the channel's permission level. Inviting a member again is a no-op. */
+    /**
+     * A thread here must run in the channel's permission level. A thread on a linked environment
+     * is checked there, when the channel reaches it. Inviting a member again is a no-op.
+     */
     readonly inviteMember: (
       actor: Actor,
       input: { readonly channel: ChannelRef; readonly member: ChannelMemberRef },
@@ -161,6 +231,7 @@ export class ChannelService extends Context.Service<
     ) => Effect.Effect<void, ChannelError>;
     readonly setMuted: (channel: ChannelRef, muted: boolean) => Effect.Effect<void, ChannelError>;
     readonly setPinned: (channel: ChannelRef, pinned: boolean) => Effect.Effect<void, ChannelError>;
+    /** On a mirror, forgets the copy here; the owner keeps the channel. */
     readonly delete: (channel: ChannelRef) => Effect.Effect<void, ChannelError>;
     /** Moves the user's read marker, backwards too. */
     readonly markRead: (input: ChannelMarkReadInput) => Effect.Effect<void, ChannelError>;
@@ -210,6 +281,27 @@ export class ChannelService extends Context.Service<
         readonly before?: number | undefined;
       },
     ) => Effect.Effect<MemberReadPage, ChannelError>;
+    /** The two halves of a sync exchange with a linked environment; see `ChannelSync.ts`. */
+    readonly sync: {
+      /** What `peer` lacks: owned channels it mirrors, and this mirror's queued changes. */
+      readonly prepare: (
+        peer: ChannelPeer,
+        refused: ReadonlyArray<ChannelSyncRefusal>,
+      ) => Effect.Effect<
+        { readonly envelope: ChannelSyncEnvelope; readonly content: boolean },
+        ChannelError
+      >;
+      /** Applies what `peer` sent. Replaying an envelope changes nothing. */
+      readonly receive: (
+        peer: ChannelPeer,
+        envelope: ChannelSyncEnvelope,
+      ) => Effect.Effect<
+        { readonly refused: ReadonlyArray<ChannelSyncRefusal>; readonly content: boolean },
+        ChannelError
+      >;
+      /** Subscribes now; the inner effect completes at the next change to channels here. */
+      readonly nextChange: Effect.Effect<Effect.Effect<void>, never, Scope.Scope>;
+    };
   }
 >()("t3/channels/ChannelService") {}
 
@@ -232,6 +324,10 @@ export interface PendingChannelDelivery {
   readonly lastReadSeq: number;
   /** Who invited the member, while its invite notice is undelivered. */
   readonly invitedBy: ChannelParticipant | null;
+  /** With an undelivered invite: the last messages before the member joined, oldest first. */
+  readonly earlier: ReadonlyArray<ChannelMessage>;
+  /** How many messages preceded the member's joining; a mirror may hold fewer. */
+  readonly earlierCount: number;
   /** The agent members, the receiving one included. */
   readonly members: ReadonlyArray<ChannelMember>;
   /** After the read marker, oldest first, at most `PENDING_MESSAGES`. */
@@ -252,8 +348,14 @@ export interface MemberReadPage extends ChannelMessagesPage {
 
 type ChannelChange =
   | { readonly _tag: "shell"; readonly channelId: ChannelId }
-  | { readonly _tag: "deleted"; readonly channelId: ChannelId }
-  | { readonly _tag: "event"; readonly channelId: ChannelId; readonly event: ChannelEvent };
+  | {
+      readonly _tag: "deleted";
+      readonly channelId: ChannelId;
+      readonly ownerEnvironmentId: EnvironmentId;
+    }
+  | { readonly _tag: "event"; readonly channelId: ChannelId; readonly event: ChannelEvent }
+  // Only wakes sync: a mirror queued something for its owner.
+  | { readonly _tag: "sync" };
 
 interface ShellRow {
   readonly channelId: string;
@@ -273,6 +375,7 @@ interface ShellRow {
 }
 
 interface ChannelRow {
+  readonly ownerEnvironmentId: string;
   readonly lastSeq: number;
   readonly permissionLevel: string;
   readonly consecutiveAgentMessages: number;
@@ -300,12 +403,16 @@ interface MemberRow {
 }
 
 const decodeRuntimeMode = Schema.decodeUnknownEffect(RuntimeMode);
+const decodeAccess = Schema.decodeUnknownEffect(AuthMcpClientAccessSchema);
 const TagsJson = Schema.fromJsonString(Schema.Array(ChannelParticipant));
 const decodeTags = Schema.decodeUnknownEffect(TagsJson);
 const encodeTags = Schema.encodeEffect(TagsJson);
 const ParticipantJson = Schema.fromJsonString(ChannelParticipant);
 const decodeParticipant = Schema.decodeUnknownEffect(ParticipantJson);
 const encodeParticipant = Schema.encodeEffect(ParticipantJson);
+const OpJson = Schema.fromJsonString(ChannelSyncOp);
+const decodeOp = Schema.decodeUnknownEffect(OpJson);
+const encodeOp = Schema.encodeEffect(OpJson);
 
 const fail = (message: string, extra?: { channelId?: ChannelId; cause?: unknown }) =>
   new ChannelError({ message, ...extra });
@@ -317,6 +424,49 @@ const memberRef = (row: { environmentId: string; threadId: string }): ChannelMem
   environmentId: EnvironmentId.make(row.environmentId),
   threadId: ThreadId.make(row.threadId),
 });
+
+const memberKey = (member: { environmentId: string; threadId: string }) =>
+  `${member.environmentId}\u0000${member.threadId}`;
+
+const accessRank: Record<AuthMcpClientAccess, number> = {
+  "read-only": -1,
+  "approval-required": 0,
+  "auto-accept-edits": 1,
+  auto: 2,
+  "full-access": 3,
+};
+
+/** A channel may be shared over a link only at or below the link's approved access. */
+const levelWithin = (level: string, access: AuthMcpClientAccess) =>
+  accessRank[level as RuntimeMode] !== undefined &&
+  accessRank[level as RuntimeMode] <= accessRank[access];
+
+const aboveLink = (level: string, access: AuthMcpClientAccess) =>
+  `The channel is for ${level} threads, above the ${access} access of the link to that environment.`;
+
+/**
+ * Why a thread here may not be in a channel shared with `peer`, if it may not. Work a fenced link
+ * started reaches others only over that link, and a fenced link reaches only its own work.
+ */
+const fenceRefusal = (
+  thread: Pick<OrchestrationV2ThreadShell, "id" | "linkOrigin">,
+  peer: ChannelPeer,
+): string | undefined => {
+  const origin = thread.linkOrigin;
+  const fenced = origin !== undefined && linkOriginIsFenced(origin);
+  if (peer.direction === "outgoing") {
+    return fenced
+      ? `Thread ${thread.id} was started from ${origin.label} through a linked environment, so it may not take part in channels shared over this environment's own links.`
+      : undefined;
+  }
+  if (origin?.sessionId === peer.sessionId) return undefined;
+  if (peer.access !== "full-access") {
+    return `This channel is shared over a link paired below full access, which reaches only threads it started here; thread ${thread.id} is not one of them.`;
+  }
+  return fenced
+    ? `Thread ${thread.id} was started from ${origin.label} through a linked environment, so it may join only channels shared over that link.`
+    : undefined;
+};
 
 const openDatabase = Effect.fn("ChannelService.openDatabase")(function* (filename: string) {
   const context = yield* Layer.build(
@@ -405,22 +555,33 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
     return committed.result;
   }, Effect.uninterruptible);
 
-  const requireLocalOwner = (ownerEnvironmentId: EnvironmentId, channelId?: ChannelId) =>
-    ownerEnvironmentId === localEnvironmentId
-      ? Effect.void
-      : Effect.fail(
-          fail(
-            "Only channels owned by this environment are available. Channels on linked environments are not supported yet.",
-            channelId === undefined ? {} : { channelId },
-          ),
-        );
-  const requireLocal = (channel: ChannelRef) =>
-    requireLocalOwner(channel.ownerEnvironmentId, channel.channelId);
+  /**
+   * The channel a ref names. Ids are unique across environments, so a server finds a mirrored
+   * channel by id; a client may address it by its owner or by this server.
+   */
+  const resolveChannel = Effect.fnUntraced(function* (sql: SqlClient.SqlClient, ref: ChannelRef) {
+    const [row] = yield* sql<{ readonly ownerEnvironmentId: string }>`
+      SELECT owner_environment_id AS "ownerEnvironmentId" FROM channels
+      WHERE channel_id = ${ref.channelId}
+    `;
+    if (
+      row === undefined ||
+      (ref.ownerEnvironmentId !== row.ownerEnvironmentId &&
+        ref.ownerEnvironmentId !== localEnvironmentId)
+    ) {
+      return yield* fail(`No channel has id ${ref.channelId}.`, { channelId: ref.channelId });
+    }
+    const owner = EnvironmentId.make(row.ownerEnvironmentId);
+    return { owner, owned: owner === localEnvironmentId };
+  });
+
+  const ownedElsewhere = (owner: EnvironmentId, channelId: ChannelId, what: string) =>
+    fail(`This channel is owned by environment ${owner}; ${what} there.`, { channelId });
 
   // The helpers below run inside an operation's span (and per row); their sqlite spans suffice.
   const requireLocalThread = Effect.fnUntraced(function* (member: ChannelMemberRef) {
     if (member.environmentId !== localEnvironmentId) {
-      return yield* fail("Only threads on this environment can be channel members for now.");
+      return yield* fail(`Thread ${member.threadId} is not on this environment.`);
     }
     const shell = yield* threads
       .getThreadShell(member.threadId)
@@ -434,12 +595,111 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
     channelId: ChannelId,
   ) {
     const [row] = yield* sql<ChannelRow>`
-      SELECT last_seq AS "lastSeq", permission_level AS "permissionLevel",
+      SELECT owner_environment_id AS "ownerEnvironmentId", last_seq AS "lastSeq",
+        permission_level AS "permissionLevel",
         consecutive_agent_messages AS "consecutiveAgentMessages", delivery_held AS "deliveryHeld"
       FROM channels WHERE channel_id = ${channelId}
     `;
     if (row === undefined) return yield* fail(`No channel has id ${channelId}.`, { channelId });
     return row;
+  });
+
+  /** An owned channel changed in a way its mirrors must see. */
+  const touch = Effect.fnUntraced(function* (sql: SqlClient.SqlClient, channelId: ChannelId) {
+    const [row] = yield* sql<{ readonly revision: number }>`
+      UPDATE channels SET revision = revision + 1
+      WHERE channel_id = ${channelId} AND owner_environment_id = ${localEnvironmentId}
+      RETURNING revision
+    `;
+    return row?.revision ?? 0;
+  });
+
+  /** Queues a change on a mirror for its owner. */
+  const enqueue = Effect.fnUntraced(function* (
+    sql: SqlClient.SqlClient,
+    channelId: ChannelId,
+    op: ChannelSyncOp,
+  ) {
+    const json = yield* encodeOp(op);
+    yield* sql`INSERT INTO channel_outbox (channel_id, op_json) VALUES (${channelId}, ${json})`;
+  });
+
+  const readPeer = Effect.fnUntraced(function* (sql: SqlClient.SqlClient, environmentId: string) {
+    const [row] = yield* sql<{
+      readonly direction: string;
+      readonly sessionId: string | null;
+      readonly access: string;
+    }>`
+      SELECT direction, session_id AS "sessionId", access FROM channel_peers
+      WHERE environment_id = ${environmentId}
+    `;
+    if (row === undefined) return undefined;
+    return {
+      environmentId: EnvironmentId.make(environmentId),
+      direction: row.direction === "outgoing" ? "outgoing" : "incoming",
+      ...(row.sessionId === null ? {} : { sessionId: row.sessionId }),
+      access: yield* decodeAccess(row.access),
+    } satisfies ChannelPeer;
+  });
+
+  /** The environments a channel here is shared with: its owner, or its members' environments. */
+  const channelPeers = Effect.fnUntraced(function* (
+    sql: SqlClient.SqlClient,
+    channelId: ChannelId,
+    owner: EnvironmentId,
+  ) {
+    const environments =
+      owner === localEnvironmentId
+        ? (yield* sql<{ readonly environmentId: string }>`
+            SELECT DISTINCT environment_id AS "environmentId" FROM channel_members
+            WHERE channel_id = ${channelId} AND environment_id <> ${localEnvironmentId}
+          `).map((row) => row.environmentId)
+        : [owner];
+    const peers: Array<ChannelPeer> = [];
+    for (const environmentId of environments) {
+      const peer = yield* readPeer(sql, environmentId);
+      if (peer === undefined) {
+        return yield* fail(
+          `Environment ${environmentId} has not exchanged channels with this one yet. Both must run a version with channel sync and be linked, in either direction.`,
+          { channelId },
+        );
+      }
+      peers.push(peer);
+    }
+    return peers;
+  });
+
+  /** The link rules for a thread here joining a channel shared with other environments. */
+  const assertLinksAllow = Effect.fnUntraced(function* (
+    sql: SqlClient.SqlClient,
+    channelId: ChannelId,
+    owner: EnvironmentId,
+    level: string,
+    thread: Pick<OrchestrationV2ThreadShell, "id" | "linkOrigin">,
+  ) {
+    for (const peer of yield* channelPeers(sql, channelId, owner)) {
+      if (!levelWithin(level, peer.access)) {
+        return yield* fail(aboveLink(level, peer.access), { channelId });
+      }
+      const refusal = fenceRefusal(thread, peer);
+      if (refusal !== undefined) return yield* fail(refusal, { channelId });
+    }
+  });
+
+  /** Sharing a channel with `peer` must not reach threads here its link may not reach. */
+  const assertLocalMembersAllow = Effect.fnUntraced(function* (
+    sql: SqlClient.SqlClient,
+    channelId: ChannelId,
+    peer: ChannelPeer,
+  ) {
+    for (const member of yield* readMembers(sql, channelId)) {
+      if (member.environmentId !== localEnvironmentId) continue;
+      const thread = yield* threads
+        .getThreadShell(ThreadId.make(member.threadId))
+        .pipe(Effect.orElseSucceed(() => null));
+      const refusal = thread === null ? undefined : fenceRefusal(thread, peer);
+      if (refusal !== undefined) return yield* fail(refusal, { channelId });
+    }
   });
 
   const isMember = Effect.fnUntraced(function* (
@@ -478,7 +738,26 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
       written,
       members.map((member) => member.threadId),
     );
-    const tags = channelMentionTags(text, author, members);
+    // `<@here>` skips settled threads; only a thread's own environment knows, so members
+    // elsewhere are tagged by their environment when it delivers.
+    const awake = new Set<string>();
+    if (text.includes("<@here>")) {
+      for (const member of members) {
+        if (member.environmentId !== localEnvironmentId) continue;
+        const shell = yield* threads
+          .getThreadShell(member.threadId)
+          .pipe(Effect.orElseSucceed(() => null));
+        if (shell !== null && shell.archivedAt === null && shell.settledOverride !== "settled") {
+          awake.add(member.threadId);
+        }
+      }
+    }
+    const tags = channelMentionTags(
+      text,
+      author,
+      members,
+      (member) => member.environmentId === localEnvironmentId && awake.has(member.threadId),
+    );
     return { text, tags, tagsJson: yield* encodeTags(tags) };
   });
 
@@ -606,15 +885,195 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
     return rows;
   });
 
+  const currentTitle = (threadId: string, fallback: string): Effect.Effect<string> =>
+    threads.getThreadShell(ThreadId.make(threadId)).pipe(
+      Effect.map((shell) => shell?.title ?? fallback),
+      Effect.orElseSucceed(() => fallback),
+    );
+
   /** Titles change after a member joins, so read them from the threads when listing. */
   const withCurrentTitle = (row: MemberRow): Effect.Effect<ChannelMember> =>
     (row.environmentId === localEnvironmentId
-      ? threads.getThreadShell(ThreadId.make(row.threadId)).pipe(
-          Effect.map((shell) => shell?.title ?? row.title),
-          Effect.orElseSucceed(() => row.title),
-        )
+      ? currentTitle(row.threadId, row.title)
       : Effect.succeed(row.title)
     ).pipe(Effect.map((title) => ({ ...memberRef(row), title, lastReadSeq: row.lastReadSeq })));
+
+  const postInTx = Effect.fnUntraced(function* (
+    sql: SqlClient.SqlClient,
+    channelId: ChannelId,
+    actor: Actor,
+    written: string,
+    messageId: ChannelMessageId,
+    createdAt: string,
+  ) {
+    const row = yield* readChannelRow(sql, channelId);
+    const { text, tags, tagsJson } = yield* mentionsOf(sql, channelId, actor, written);
+    const seq = row.lastSeq + 1;
+    const revision = yield* touch(sql, channelId);
+    yield* sql`
+      INSERT INTO channel_messages (channel_id, seq, message_id, author_kind,
+        author_environment_id, author_thread_id, text, tags_json, tags_user, created_at, revision)
+      VALUES (${channelId}, ${seq}, ${messageId}, ${actor.kind},
+        ${actor.kind === "agent" ? actor.environmentId : null},
+        ${actor.kind === "agent" ? actor.threadId : null}, ${text}, ${tagsJson},
+        ${tags.some((tag) => tag.kind === "user") ? 1 : 0}, ${createdAt}, ${revision})
+    `;
+    const wasHeld = row.deliveryHeld === 1;
+    const consecutive = actor.kind === "user" ? 0 : row.consecutiveAgentMessages + 1;
+    const deliveryHeld = wasHeld || consecutive >= FUSE_AGENT_MESSAGES;
+    yield* sql`
+      UPDATE channels
+      SET last_seq = ${seq}, latest_message_at = ${createdAt},
+        consecutive_agent_messages = ${consecutive}, delivery_held = ${deliveryHeld ? 1 : 0},
+        user_last_read_seq = CASE WHEN ${actor.kind} = 'user' THEN ${seq}
+          ELSE user_last_read_seq END
+      WHERE channel_id = ${channelId}
+    `;
+    // An agent has read its own message only when it had read everything before it.
+    const movedAgentMarker =
+      actor.kind === "agent"
+        ? yield* sql`
+            UPDATE channel_members SET last_read_seq = ${seq}
+            WHERE channel_id = ${channelId} AND environment_id = ${actor.environmentId}
+              AND thread_id = ${actor.threadId} AND last_read_seq = ${seq - 1}
+            RETURNING 1
+          `.pipe(Effect.map((rows) => rows.length > 0))
+        : false;
+    const message: ChannelMessage = { id: messageId, seq, author: actor, text, tags, createdAt };
+    const events: Array<ChannelEvent> = [{ type: "message.posted", message }];
+    if (actor.kind === "user" || movedAgentMarker) {
+      events.push({ type: "readMarker.moved", reader: actor, lastReadSeq: seq });
+    }
+    if (deliveryHeld !== wasHeld) events.push({ type: "hold.changed", deliveryHeld });
+    return {
+      message,
+      deliveryHeld,
+      changes: [
+        ...events.map((event): ChannelChange => ({ _tag: "event", channelId, event })),
+        { _tag: "shell", channelId } satisfies ChannelChange,
+      ],
+    };
+  });
+
+  const assertAuthor = (
+    original: { readonly author: ChannelParticipant },
+    actor: Actor,
+    channelId: ChannelId,
+  ) => {
+    const author = original.author;
+    const isAuthor =
+      author.kind === actor.kind &&
+      (actor.kind === "user" || (author.kind === "agent" && sameMember(author, actor)));
+    return isAuthor
+      ? Effect.void
+      : Effect.fail(fail("Only the author of a message can amend it.", { channelId }));
+  };
+
+  const amendInTx = Effect.fnUntraced(function* (
+    sql: SqlClient.SqlClient,
+    channelId: ChannelId,
+    actor: Actor,
+    messageId: ChannelMessageId,
+    written: string,
+    amendedAt: string,
+  ) {
+    const original = yield* readMessage(sql, channelId, messageId);
+    yield* assertAuthor(original, actor, channelId);
+    const { text, tags, tagsJson } = yield* mentionsOf(sql, channelId, actor, written);
+    const revision = yield* touch(sql, channelId);
+    yield* sql`
+      UPDATE channel_messages SET amended_text = ${text}, amended_at = ${amendedAt},
+        tags_json = ${tagsJson}, tags_user = ${tags.some((tag) => tag.kind === "user") ? 1 : 0},
+        revision = ${revision}
+      WHERE channel_id = ${channelId} AND message_id = ${messageId}
+    `;
+    const message: ChannelMessage = { ...original, tags, amendment: { text, amendedAt } };
+    return {
+      message,
+      changes: [
+        { _tag: "event", channelId, event: { type: "message.amended", message } },
+      ] satisfies ReadonlyArray<ChannelChange>,
+    };
+  });
+
+  const insertMemberInTx = Effect.fnUntraced(function* (
+    sql: SqlClient.SqlClient,
+    channelId: ChannelId,
+    member: ChannelMemberRef,
+    fields: {
+      readonly title: string;
+      readonly lastReadSeq: number;
+      readonly joinedAt: string;
+      readonly invitedBy: Actor | null;
+      readonly syncedReadSeq: number;
+    },
+  ) {
+    const invitedBy = fields.invitedBy === null ? null : yield* encodeParticipant(fields.invitedBy);
+    const inserted = yield* sql`
+      INSERT INTO channel_members (channel_id, environment_id, thread_id, title,
+        last_read_seq, joined_at, invited_by_json, synced_read_seq)
+      VALUES (${channelId}, ${member.environmentId}, ${member.threadId}, ${fields.title},
+        ${fields.lastReadSeq}, ${fields.joinedAt}, ${invitedBy}, ${fields.syncedReadSeq})
+      ON CONFLICT DO NOTHING
+      RETURNING 1
+    `;
+    return inserted.length > 0;
+  });
+
+  const removeMemberInTx = Effect.fnUntraced(function* (
+    sql: SqlClient.SqlClient,
+    channelId: ChannelId,
+    member: ChannelMemberRef,
+  ) {
+    const removed = yield* sql`
+      DELETE FROM channel_members
+      WHERE channel_id = ${channelId} AND environment_id = ${member.environmentId}
+        AND thread_id = ${member.threadId}
+      RETURNING 1
+    `;
+    if (removed.length === 0) return [];
+    yield* touch(sql, channelId);
+    return [
+      {
+        _tag: "event",
+        channelId,
+        event: {
+          type: "member.removed",
+          member: { environmentId: member.environmentId, threadId: member.threadId },
+        },
+      },
+      { _tag: "shell", channelId },
+    ] satisfies ReadonlyArray<ChannelChange>;
+  });
+
+  const releaseInTx = Effect.fnUntraced(function* (sql: SqlClient.SqlClient, channelId: ChannelId) {
+    const row = yield* readChannelRow(sql, channelId);
+    yield* sql`
+      UPDATE channels SET delivery_held = 0, consecutive_agent_messages = 0
+      WHERE channel_id = ${channelId}
+    `;
+    if (row.deliveryHeld === 0) return [];
+    yield* touch(sql, channelId);
+    return [
+      { _tag: "event", channelId, event: { type: "hold.changed", deliveryHeld: false } },
+      { _tag: "shell", channelId },
+    ] satisfies ReadonlyArray<ChannelChange>;
+  });
+
+  /** Forgets a mirrored channel here. */
+  const dropInTx = Effect.fnUntraced(function* (
+    sql: SqlClient.SqlClient,
+    channelId: ChannelId,
+    owner: EnvironmentId,
+  ) {
+    yield* sql`DELETE FROM channels WHERE channel_id = ${channelId}`;
+    yield* sql`DELETE FROM channel_members WHERE channel_id = ${channelId}`;
+    yield* sql`DELETE FROM channel_messages WHERE channel_id = ${channelId}`;
+    yield* sql`DELETE FROM channel_outbox WHERE channel_id = ${channelId}`;
+    return [
+      { _tag: "deleted", channelId, ownerEnvironmentId: owner },
+    ] satisfies ReadonlyArray<ChannelChange>;
+  });
 
   const subscribeChannels: ChannelService["Service"]["subscribeChannels"] = () =>
     Stream.unwrap(
@@ -627,13 +1086,13 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
         return Stream.concat(
           Stream.make(snapshot),
           Stream.fromSubscription(subscription).pipe(
-            Stream.filter((change) => change._tag !== "event"),
+            Stream.filterMap((change) =>
+              change._tag === "shell" || change._tag === "deleted"
+                ? Result.succeed(change)
+                : Result.fail(change),
+            ),
             Stream.mapEffect((change): Effect.Effect<ChannelsEvent, ChannelError> =>
               Effect.gen(function* () {
-                const ref = {
-                  ownerEnvironmentId: localEnvironmentId,
-                  channelId: change.channelId,
-                };
                 const shell =
                   change._tag === "deleted"
                     ? undefined
@@ -641,7 +1100,16 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
                         storageError("Could not read the channel.", change.channelId),
                       );
                 return shell === undefined
-                  ? { type: "removed", channel: ref }
+                  ? {
+                      type: "removed",
+                      channel: {
+                        ownerEnvironmentId:
+                          change._tag === "deleted"
+                            ? change.ownerEnvironmentId
+                            : localEnvironmentId,
+                        channelId: change.channelId,
+                      },
+                    }
                   : { type: "changed", channel: shell };
               }),
             ),
@@ -653,9 +1121,9 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
   const subscribeChannel: ChannelService["Service"]["subscribeChannel"] = (channel) =>
     Stream.unwrap(
       Effect.gen(function* () {
-        yield* requireLocal(channel);
         const sql = yield* database;
         const { channelId } = channel;
+        yield* resolveChannel(sql, channel).pipe(storageError("Could not read the channel."));
         const subscription = yield* PubSub.subscribe(changes);
         const snapshot = yield* Effect.gen(function* () {
           const row = yield* readChannelRow(sql, channelId);
@@ -677,7 +1145,7 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
         return Stream.concat(
           Stream.make(first),
           Stream.fromSubscription(subscription).pipe(
-            Stream.filter((change) => change.channelId === channelId),
+            Stream.filter((change) => change._tag !== "sync" && change.channelId === channelId),
             Stream.takeWhile((change) => change._tag !== "deleted"),
             Stream.filterMap((change) =>
               change._tag !== "event" ||
@@ -693,10 +1161,9 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
 
   const history: ChannelService["Service"]["history"] = Effect.fn("ChannelService.history")(
     function* (channel, before) {
-      yield* requireLocal(channel);
       const sql = yield* database;
       return yield* Effect.gen(function* () {
-        yield* readChannelRow(sql, channel.channelId);
+        yield* resolveChannel(sql, channel);
         return yield* readPage(sql, channel.channelId, before);
       }).pipe(storageError("Could not read the channel's messages.", channel.channelId));
     },
@@ -704,7 +1171,8 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
 
   const create: ChannelService["Service"]["create"] = Effect.fn("ChannelService.create")(
     function* (actor, input) {
-      yield* requireLocalOwner(input.ownerEnvironmentId);
+      const owner = input.ownerEnvironmentId;
+      const owned = owner === localEnvironmentId;
       const creator = actor.kind === "agent" ? yield* requireLocalThread(actor) : null;
       const permissionLevel = creator?.runtimeMode ?? input.permissionLevel;
       if (permissionLevel === undefined) {
@@ -714,23 +1182,53 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
       const createdAt = yield* now;
       return yield* commit("Could not create the channel.", channelId, (sql) =>
         Effect.gen(function* () {
+          if (!owned) {
+            const peer = yield* readPeer(sql, owner);
+            if (peer === undefined) {
+              return yield* fail(
+                `Environment ${owner} has not exchanged channels with this one yet. Both must run a version with channel sync and be linked, in either direction.`,
+              );
+            }
+            if (!levelWithin(permissionLevel, peer.access)) {
+              return yield* fail(aboveLink(permissionLevel, peer.access));
+            }
+            const refusal = creator === null ? undefined : fenceRefusal(creator, peer);
+            if (refusal !== undefined) return yield* fail(refusal);
+          }
           yield* sql`
             INSERT INTO channels (channel_id, owner_environment_id, name, description,
-              permission_level, created_at)
-            VALUES (${channelId}, ${input.ownerEnvironmentId}, ${input.name},
-              ${input.description}, ${permissionLevel}, ${createdAt})
+              permission_level, created_at, revision)
+            VALUES (${channelId}, ${owner}, ${input.name}, ${input.description},
+              ${permissionLevel}, ${createdAt}, 1)
           `;
           if (actor.kind === "agent" && creator !== null) {
-            yield* sql`
-              INSERT INTO channel_members (channel_id, environment_id, thread_id, title, joined_at)
-              VALUES (${channelId}, ${actor.environmentId}, ${actor.threadId}, ${creator.title},
-                ${createdAt})
-            `;
+            yield* insertMemberInTx(sql, channelId, actor, {
+              title: creator.title,
+              lastReadSeq: 0,
+              joinedAt: createdAt,
+              invitedBy: null,
+              syncedReadSeq: -1,
+            });
+          }
+          if (!owned) {
+            yield* enqueue(sql, channelId, {
+              opSeq: 0,
+              kind: "create",
+              name: input.name,
+              description: input.description,
+              permissionLevel,
+              by: actor,
+              ...(creator === null ? {} : { title: creator.title }),
+              createdAt,
+            });
           }
           const shell = yield* readShell(sql, channelId);
           if (shell === undefined)
             return yield* fail("The new channel disappeared.", { channelId });
-          return { result: shell, changes: [{ _tag: "shell", channelId }] };
+          return {
+            result: shell,
+            changes: [{ _tag: "shell", channelId }, ...(owned ? [] : [{ _tag: "sync" } as const])],
+          };
         }),
       );
     },
@@ -739,64 +1237,36 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
   const post: ChannelService["Service"]["post"] = Effect.fn("ChannelService.post")(
     function* (actor, input) {
       const { channelId } = input.channel;
-      yield* requireLocal(input.channel);
       const messageId = ChannelMessageId.make(`channel-message:${yield* random.uuidV4()}`);
       const createdAt = yield* now;
       return yield* commit("Could not post the message.", channelId, (sql) =>
         Effect.gen(function* () {
-          const row = yield* readChannelRow(sql, channelId);
+          const { owned } = yield* resolveChannel(sql, input.channel);
           yield* requireActorMember(sql, channelId, actor);
-          const { text, tags, tagsJson } = yield* mentionsOf(sql, channelId, actor, input.text);
-          const seq = row.lastSeq + 1;
-          yield* sql`
-          INSERT INTO channel_messages (channel_id, seq, message_id, author_kind,
-            author_environment_id, author_thread_id, text, tags_json, tags_user, created_at)
-          VALUES (${channelId}, ${seq}, ${messageId}, ${actor.kind},
-            ${actor.kind === "agent" ? actor.environmentId : null},
-            ${actor.kind === "agent" ? actor.threadId : null}, ${text}, ${tagsJson},
-            ${tags.some((tag) => tag.kind === "user") ? 1 : 0}, ${createdAt})
-        `;
-          const wasHeld = row.deliveryHeld === 1;
-          const consecutive = actor.kind === "user" ? 0 : row.consecutiveAgentMessages + 1;
-          const deliveryHeld = wasHeld || consecutive >= FUSE_AGENT_MESSAGES;
-          yield* sql`
-          UPDATE channels
-          SET last_seq = ${seq}, latest_message_at = ${createdAt},
-            consecutive_agent_messages = ${consecutive}, delivery_held = ${deliveryHeld ? 1 : 0},
-            user_last_read_seq = CASE WHEN ${actor.kind} = 'user' THEN ${seq}
-              ELSE user_last_read_seq END
-          WHERE channel_id = ${channelId}
-        `;
-          // An agent has read its own message only when it had read everything before it.
-          const movedAgentMarker =
-            actor.kind === "agent"
-              ? yield* sql`
-                UPDATE channel_members SET last_read_seq = ${seq}
-                WHERE channel_id = ${channelId} AND environment_id = ${actor.environmentId}
-                  AND thread_id = ${actor.threadId} AND last_read_seq = ${seq - 1}
-                RETURNING 1
-              `.pipe(Effect.map((rows) => rows.length > 0))
-              : false;
-          const message: ChannelMessage = {
-            id: messageId,
-            seq,
+          if (owned) {
+            const posted = yield* postInTx(sql, channelId, actor, input.text, messageId, createdAt);
+            const result: ChannelPostResult = {
+              message: posted.message,
+              deliveryHeld: posted.deliveryHeld,
+            };
+            return { result, changes: posted.changes };
+          }
+          const row = yield* readChannelRow(sql, channelId);
+          const { text, tags } = yield* mentionsOf(sql, channelId, actor, input.text);
+          yield* enqueue(sql, channelId, {
+            opSeq: 0,
+            kind: "post",
+            messageId,
             author: actor,
             text,
-            tags,
             createdAt,
+          });
+          const result: ChannelPostResult = {
+            message: { id: messageId, seq: 0, author: actor, text, tags, createdAt },
+            deliveryHeld: row.deliveryHeld === 1,
+            pending: true,
           };
-          const events: Array<ChannelEvent> = [{ type: "message.posted", message }];
-          if (actor.kind === "user" || movedAgentMarker) {
-            events.push({ type: "readMarker.moved", reader: actor, lastReadSeq: seq });
-          }
-          if (deliveryHeld !== wasHeld) events.push({ type: "hold.changed", deliveryHeld });
-          return {
-            result: { message, deliveryHeld },
-            changes: [
-              ...events.map((event) => ({ _tag: "event" as const, channelId, event })),
-              { _tag: "shell", channelId },
-            ],
-          };
+          return { result, changes: [{ _tag: "sync" }] };
         }),
       );
     },
@@ -805,32 +1275,35 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
   const amend: ChannelService["Service"]["amend"] = Effect.fn("ChannelService.amend")(
     function* (actor, input) {
       const { channelId } = input.channel;
-      yield* requireLocal(input.channel);
       const amendedAt = yield* now;
       return yield* commit("Could not amend the message.", channelId, (sql) =>
         Effect.gen(function* () {
-          const original = yield* readMessage(sql, channelId, input.messageId);
-          const author = original.author;
-          const isAuthor =
-            author.kind === actor.kind &&
-            (actor.kind === "user" || (author.kind === "agent" && sameMember(author, actor)));
-          if (!isAuthor) {
-            return yield* fail("Only the author of a message can amend it.", { channelId });
+          const { owned } = yield* resolveChannel(sql, input.channel);
+          if (owned) {
+            const amended = yield* amendInTx(
+              sql,
+              channelId,
+              actor,
+              input.messageId,
+              input.text,
+              amendedAt,
+            );
+            return { result: amended.message, changes: amended.changes };
           }
-          const { text, tags, tagsJson } = yield* mentionsOf(sql, channelId, actor, input.text);
-          yield* sql`
-          UPDATE channel_messages SET amended_text = ${text}, amended_at = ${amendedAt},
-            tags_json = ${tagsJson}, tags_user = ${tags.some((tag) => tag.kind === "user") ? 1 : 0}
-          WHERE channel_id = ${channelId} AND message_id = ${input.messageId}
-        `;
-          const message: ChannelMessage = {
-            ...original,
-            tags,
-            amendment: { text, amendedAt },
-          };
+          const original = yield* readMessage(sql, channelId, input.messageId);
+          yield* assertAuthor(original, actor, channelId);
+          const { text, tags } = yield* mentionsOf(sql, channelId, actor, input.text);
+          yield* enqueue(sql, channelId, {
+            opSeq: 0,
+            kind: "amend",
+            messageId: input.messageId,
+            author: actor,
+            text,
+            amendedAt,
+          });
           return {
-            result: message,
-            changes: [{ _tag: "event", channelId, event: { type: "message.amended", message } }],
+            result: { ...original, tags, amendment: { text, amendedAt } },
+            changes: [{ _tag: "sync" }],
           };
         }),
       );
@@ -840,10 +1313,10 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
   const update: ChannelService["Service"]["update"] = Effect.fn("ChannelService.update")(
     function* (actor, input) {
       const { channelId } = input.channel;
-      yield* requireLocal(input.channel);
       return yield* commit("Could not update the channel.", channelId, (sql) =>
         Effect.gen(function* () {
-          yield* readChannelRow(sql, channelId);
+          const { owner, owned } = yield* resolveChannel(sql, input.channel);
+          if (!owned) return yield* ownedElsewhere(owner, channelId, "rename it");
           yield* requireActorMember(sql, channelId, actor);
           yield* sql`
             UPDATE channels
@@ -851,6 +1324,7 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
               description = COALESCE(${input.description ?? null}, description)
             WHERE channel_id = ${channelId}
           `;
+          yield* touch(sql, channelId);
           const shell = yield* readShell(sql, channelId);
           if (shell === undefined) return yield* fail("The channel disappeared.", { channelId });
           return { result: shell, changes: [{ _tag: "shell", channelId }] };
@@ -863,15 +1337,16 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
     "ChannelService.setArchived",
   )(function* (actor, input) {
     const { channelId } = input.channel;
-    yield* requireLocal(input.channel);
     const archivedAt = input.archived ? yield* now : null;
     return yield* commit("Could not archive the channel.", channelId, (sql) =>
       Effect.gen(function* () {
-        yield* readChannelRow(sql, channelId);
+        const { owner, owned } = yield* resolveChannel(sql, input.channel);
+        if (!owned) return yield* ownedElsewhere(owner, channelId, "archive it");
         yield* requireActorMember(sql, channelId, actor);
         yield* sql`
           UPDATE channels SET archived_at = ${archivedAt} WHERE channel_id = ${channelId}
         `;
+        yield* touch(sql, channelId);
         return { result: undefined, changes: [{ _tag: "shell", channelId }] };
       }),
     );
@@ -881,30 +1356,50 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
     "ChannelService.inviteMember",
   )(function* (actor, input) {
     const { channelId } = input.channel;
-    yield* requireLocal(input.channel);
-    const thread = yield* requireLocalThread(input.member);
+    const local = input.member.environmentId === localEnvironmentId;
+    const thread = local ? yield* requireLocalThread(input.member) : null;
     const joinedAt = yield* now;
-    const invitedBy = yield* encodeParticipant(actor).pipe(
-      Effect.mapError((cause) => fail("The inviter is invalid.", { channelId, cause })),
-    );
     return yield* commit("Could not invite the member.", channelId, (sql) =>
       Effect.gen(function* () {
+        const { owner, owned } = yield* resolveChannel(sql, input.channel);
         const row = yield* readChannelRow(sql, channelId);
         yield* requireActorMember(sql, channelId, actor);
-        if (thread.runtimeMode !== row.permissionLevel) {
-          return yield* fail(
-            `Thread ${input.member.threadId} runs in ${thread.runtimeMode} mode and this channel is for ${row.permissionLevel} threads. Members must run in exactly the channel's mode.`,
-            { channelId },
+        if (thread !== null) {
+          if (thread.runtimeMode !== row.permissionLevel) {
+            return yield* fail(
+              `Thread ${input.member.threadId} runs in ${thread.runtimeMode} mode and this channel is for ${row.permissionLevel} threads. Members must run in exactly the channel's mode.`,
+              { channelId },
+            );
+          }
+          yield* assertLinksAllow(sql, channelId, owner, row.permissionLevel, thread);
+        } else if (!owned) {
+          return yield* ownedElsewhere(
+            owner,
+            channelId,
+            "invite threads of environments other than this one",
           );
+        } else {
+          // Checked against its mode where it runs, when the channel reaches it.
+          const peer = yield* readPeer(sql, input.member.environmentId);
+          if (peer === undefined) {
+            return yield* fail(
+              `Environment ${input.member.environmentId} has not exchanged channels with this one yet. Both must run a version with channel sync and be linked, in either direction.`,
+              { channelId },
+            );
+          }
+          if (!levelWithin(row.permissionLevel, peer.access)) {
+            return yield* fail(aboveLink(row.permissionLevel, peer.access), { channelId });
+          }
+          yield* assertLocalMembersAllow(sql, channelId, peer);
         }
-        const inserted = yield* sql`
-          INSERT INTO channel_members (channel_id, environment_id, thread_id, title,
-            last_read_seq, joined_at, invited_by_json)
-          VALUES (${channelId}, ${input.member.environmentId}, ${input.member.threadId},
-            ${thread.title}, ${row.lastSeq}, ${joinedAt}, ${invitedBy})
-          ON CONFLICT DO NOTHING
-          RETURNING 1
-        `;
+        const title = thread?.title ?? input.member.threadId;
+        const inserted = yield* insertMemberInTx(sql, channelId, input.member, {
+          title,
+          lastReadSeq: row.lastSeq,
+          joinedAt,
+          invitedBy: actor,
+          syncedReadSeq: -1,
+        });
         const [current] = yield* sql<MemberRow>`
           SELECT environment_id AS "environmentId", thread_id AS "threadId", title,
             last_read_seq AS "lastReadSeq"
@@ -915,18 +1410,27 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
         if (current === undefined) return yield* fail("The new member disappeared.", { channelId });
         const member: ChannelMember = {
           ...memberRef(current),
-          title: thread.title,
+          title: thread?.title ?? current.title,
           lastReadSeq: current.lastReadSeq,
         };
+        if (!inserted) return { result: member, changes: [] };
+        if (owned) yield* touch(sql, channelId);
+        else {
+          yield* enqueue(sql, channelId, {
+            opSeq: 0,
+            kind: "join",
+            member: input.member,
+            title,
+            by: actor,
+          });
+        }
         return {
           result: member,
-          changes:
-            inserted.length === 0
-              ? []
-              : [
-                  { _tag: "event", channelId, event: { type: "member.changed", member } },
-                  { _tag: "shell", channelId },
-                ],
+          changes: [
+            { _tag: "event", channelId, event: { type: "member.changed", member } },
+            { _tag: "shell", channelId },
+            ...(owned ? [] : [{ _tag: "sync" } as const]),
+          ],
         };
       }),
     );
@@ -936,67 +1440,45 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
     "ChannelService.removeMember",
   )(function* (actor, input) {
     const { channelId } = input.channel;
-    yield* requireLocal(input.channel);
     return yield* commit("Could not remove the member.", channelId, (sql) =>
       Effect.gen(function* () {
-        yield* readChannelRow(sql, channelId);
+        const { owned } = yield* resolveChannel(sql, input.channel);
         yield* requireActorMember(sql, channelId, actor);
-        const removed = yield* sql`
-          DELETE FROM channel_members
-          WHERE channel_id = ${channelId} AND environment_id = ${input.member.environmentId}
-            AND thread_id = ${input.member.threadId}
-          RETURNING 1
-        `;
+        const removed = yield* removeMemberInTx(sql, channelId, input.member);
         if (removed.length === 0) {
           return yield* fail(`Thread ${input.member.threadId} is not a member of this channel.`, {
             channelId,
           });
         }
+        if (!owned) {
+          yield* enqueue(sql, channelId, {
+            opSeq: 0,
+            kind: "remove",
+            member: input.member,
+            by: actor,
+          });
+        }
         return {
           result: undefined,
-          changes: [
-            {
-              _tag: "event",
-              channelId,
-              event: {
-                type: "member.removed",
-                member: {
-                  environmentId: input.member.environmentId,
-                  threadId: input.member.threadId,
-                },
-              },
-            },
-            { _tag: "shell", channelId },
-          ],
+          changes: owned ? removed : [...removed, { _tag: "sync" } as const],
         };
       }),
     );
   });
 
   const setUserFlag = (column: "muted" | "pinned", channel: ChannelRef, value: boolean) =>
-    requireLocal(channel).pipe(
-      Effect.andThen(
-        commit(`Could not change whether the channel is ${column}.`, channel.channelId, (sql) =>
-          sql`
-            UPDATE channels SET ${sql(column)} = ${value ? 1 : 0}
-            WHERE channel_id = ${channel.channelId}
-            RETURNING 1
-          `.pipe(
-            Effect.flatMap((updated) =>
-              updated.length === 0
-                ? Effect.fail(
-                    fail(`No channel has id ${channel.channelId}.`, {
-                      channelId: channel.channelId,
-                    }),
-                  )
-                : Effect.succeed({
-                    result: undefined,
-                    changes: [{ _tag: "shell" as const, channelId: channel.channelId }],
-                  }),
-            ),
-          ),
-        ),
-      ),
+    commit(`Could not change whether the channel is ${column}.`, channel.channelId, (sql) =>
+      Effect.gen(function* () {
+        yield* resolveChannel(sql, channel);
+        yield* sql`
+          UPDATE channels SET ${sql(column)} = ${value ? 1 : 0}
+          WHERE channel_id = ${channel.channelId}
+        `;
+        return {
+          result: undefined,
+          changes: [{ _tag: "shell" as const, channelId: channel.channelId }],
+        };
+      }),
     );
 
   const setMuted: ChannelService["Service"]["setMuted"] = Effect.fn("ChannelService.setMuted")(
@@ -1013,19 +1495,12 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
 
   const remove: ChannelService["Service"]["delete"] = Effect.fn("ChannelService.delete")(
     function* (channel) {
-      yield* requireLocal(channel);
       const { channelId } = channel;
       return yield* commit("Could not delete the channel.", channelId, (sql) =>
         Effect.gen(function* () {
-          const deleted = yield* sql`
-            DELETE FROM channels WHERE channel_id = ${channelId} RETURNING 1
-          `;
-          if (deleted.length === 0) {
-            return yield* fail(`No channel has id ${channelId}.`, { channelId });
-          }
-          yield* sql`DELETE FROM channel_members WHERE channel_id = ${channelId}`;
-          yield* sql`DELETE FROM channel_messages WHERE channel_id = ${channelId}`;
-          return { result: undefined, changes: [{ _tag: "deleted", channelId }] };
+          const { owner } = yield* resolveChannel(sql, channel);
+          // An owner keeps its mirrors' cursors, so the next sync tells them it is gone.
+          return { result: undefined, changes: yield* dropInTx(sql, channelId, owner) };
         }),
       );
     },
@@ -1034,9 +1509,9 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
   const markRead: ChannelService["Service"]["markRead"] = Effect.fn("ChannelService.markRead")(
     function* (input) {
       const { channelId } = input.channel;
-      yield* requireLocal(input.channel);
       return yield* commit("Could not mark the channel read.", channelId, (sql) =>
         Effect.gen(function* () {
+          yield* resolveChannel(sql, input.channel);
           const row = yield* readChannelRow(sql, channelId);
           const lastReadSeq = Math.min(input.lastReadSeq ?? row.lastSeq, row.lastSeq);
           yield* sql`
@@ -1064,9 +1539,9 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
     "ChannelService.advanceReadMarker",
   )(function* (input) {
     const { channelId } = input.channel;
-    yield* requireLocal(input.channel);
     return yield* commit("Could not move the read marker.", channelId, (sql) =>
       Effect.gen(function* () {
+        const { owned } = yield* resolveChannel(sql, input.channel);
         const row = yield* readChannelRow(sql, channelId);
         if (!(yield* isMember(sql, channelId, input.member))) {
           return yield* fail(`Thread ${input.member.threadId} is not a member of this channel.`, {
@@ -1080,6 +1555,8 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
             AND thread_id = ${input.member.threadId} AND last_read_seq < ${lastReadSeq}
           RETURNING 1
         `;
+        if (moved.length === 0) return { result: undefined, changes: [] };
+        yield* touch(sql, channelId);
         const event: ChannelEvent = {
           type: "readMarker.moved",
           reader: { kind: "agent", ...input.member },
@@ -1087,7 +1564,10 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
         };
         return {
           result: undefined,
-          changes: moved.length === 0 ? [] : [{ _tag: "event", channelId, event }],
+          changes: [
+            { _tag: "event", channelId, event },
+            ...(owned ? [] : [{ _tag: "sync" } as const]),
+          ],
         };
       }),
     );
@@ -1097,25 +1577,13 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
     "ChannelService.releaseHold",
   )(function* (channel) {
     const { channelId } = channel;
-    yield* requireLocal(channel);
     return yield* commit("Could not release the channel.", channelId, (sql) =>
       Effect.gen(function* () {
-        const row = yield* readChannelRow(sql, channelId);
-        yield* sql`
-          UPDATE channels SET delivery_held = 0, consecutive_agent_messages = 0
-          WHERE channel_id = ${channelId}
-        `;
-        const event: ChannelEvent = { type: "hold.changed", deliveryHeld: false };
-        return {
-          result: undefined,
-          changes:
-            row.deliveryHeld === 0
-              ? []
-              : [
-                  { _tag: "event", channelId, event },
-                  { _tag: "shell", channelId },
-                ],
-        };
+        const { owned } = yield* resolveChannel(sql, channel);
+        if (owned) return { result: undefined, changes: yield* releaseInTx(sql, channelId) };
+        // The hold is the owner's; it lifts here when the owner's state comes back.
+        yield* enqueue(sql, channelId, { opSeq: 0, kind: "release" });
+        return { result: undefined, changes: [{ _tag: "sync" }] };
       }),
     );
   });
@@ -1188,9 +1656,9 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
     "ChannelService.memberRead",
   )(function* (member, input) {
     const { channelId } = input.channel;
-    yield* requireLocal(input.channel);
     const sql = yield* database;
     const read = yield* Effect.gen(function* () {
+      yield* resolveChannel(sql, input.channel);
       const row = yield* readChannelRow(sql, channelId);
       const [state] = yield* sql<{ readonly lastReadSeq: number }>`
         SELECT last_read_seq AS "lastReadSeq" FROM channel_members
@@ -1282,6 +1750,24 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
                   ORDER BY seq LIMIT ${PENDING_MESSAGES}
                 `.pipe(NodeSqliteClient.readOnly);
           const messages = yield* Effect.forEach(messageRows, toMessage);
+          const earlierRows =
+            row.invitedByJson === null || row.lastReadSeq === 0
+              ? []
+              : yield* sql<MessageRow>`
+                  SELECT ${sql.literal(messageColumns)} FROM channel_messages
+                  WHERE channel_id = ${row.channelId} AND seq <= ${row.lastReadSeq}
+                  ORDER BY seq DESC LIMIT ${INVITE_CONTEXT_MESSAGES}
+                `.pipe(NodeSqliteClient.readOnly);
+          let earlierBytes = 0;
+          const earlier = yield* Effect.forEach(
+            earlierRows
+              .filter((message) => {
+                earlierBytes += (message.amendedText ?? message.text).length;
+                return earlierBytes <= INVITE_CONTEXT_CHARS;
+              })
+              .toReversed(),
+            toMessage,
+          );
           const members = yield* readMembers(sql, ChannelId.make(row.channelId));
           return {
             members,
@@ -1297,6 +1783,8 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
             lastReadSeq: row.lastReadSeq,
             invitedBy:
               row.invitedByJson === null ? null : yield* decodeParticipant(row.invitedByJson),
+            earlier,
+            earlierCount: row.invitedByJson === null ? 0 : row.lastReadSeq,
             messages,
             more: (messages.at(-1)?.seq ?? row.lastReadSeq) < row.lastSeq,
           };
@@ -1332,15 +1820,19 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
             `;
           }
           if (moved.length > 0) {
-            changes.push({
-              _tag: "event",
-              channelId: entry.channelId,
-              event: {
-                type: "readMarker.moved",
-                reader: { kind: "agent", ...member },
-                lastReadSeq: entry.throughSeq,
+            yield* touch(sql, entry.channelId);
+            changes.push(
+              {
+                _tag: "event",
+                channelId: entry.channelId,
+                event: {
+                  type: "readMarker.moved",
+                  reader: { kind: "agent", ...member },
+                  lastReadSeq: entry.throughSeq,
+                },
               },
-            });
+              { _tag: "sync" },
+            );
           }
         }
         return { result: undefined, changes };
@@ -1353,7 +1845,7 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
   )(function* (member, keepLevel) {
     return yield* commit("Could not remove the thread from its channels.", undefined, (sql) =>
       Effect.gen(function* () {
-        const removed = yield* sql<{ readonly channelId: string }>`
+        const removed = yield* sql<{ readonly channelId: string; readonly owner: string }>`
           DELETE FROM channel_members
           WHERE environment_id = ${member.environmentId} AND thread_id = ${member.threadId}
             ${
@@ -1362,12 +1854,27 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
                 : sql`AND channel_id IN (SELECT channel_id FROM channels
                     WHERE permission_level <> ${keepLevel})`
             }
-          RETURNING channel_id AS "channelId"
+          RETURNING channel_id AS "channelId",
+            (SELECT owner_environment_id FROM channels c
+              WHERE c.channel_id = channel_members.channel_id) AS "owner"
         `;
-        const channelIds = removed.map((row) => ChannelId.make(row.channelId));
-        return {
-          result: channelIds,
-          changes: channelIds.flatMap((channelId): Array<ChannelChange> => [
+        const changes: Array<ChannelChange> = [];
+        for (const row of removed) {
+          const channelId = ChannelId.make(row.channelId);
+          if (row.owner === localEnvironmentId) yield* touch(sql, channelId);
+          else {
+            yield* enqueue(sql, channelId, {
+              opSeq: 0,
+              kind: "remove",
+              member,
+              by: { kind: "agent", ...member },
+              reason:
+                keepLevel === undefined
+                  ? "The thread no longer exists."
+                  : `The thread now runs in ${keepLevel} mode.`,
+            });
+          }
+          changes.push(
             {
               _tag: "event",
               channelId,
@@ -1377,11 +1884,723 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
               },
             },
             { _tag: "shell", channelId },
-          ]),
+            { _tag: "sync" },
+          );
+        }
+        return { result: removed.map((row) => ChannelId.make(row.channelId)), changes };
+      }),
+    );
+  });
+
+  /** As owner: one channel's delta for `peer`, or undefined when it has nothing new. */
+  const ownedDelta = Effect.fnUntraced(function* (
+    sql: SqlClient.SqlClient,
+    peer: ChannelPeer,
+    cursor: {
+      readonly channelId: string;
+      readonly afterSeq: number;
+      readonly revision: number;
+      readonly opsThrough: number;
+      readonly opsPending: number;
+    },
+    changes: Array<ChannelChange>,
+  ) {
+    const channelId = ChannelId.make(cursor.channelId);
+    const [row] = yield* sql<{
+      readonly name: string;
+      readonly description: string;
+      readonly permissionLevel: string;
+      readonly createdAt: string;
+      readonly archivedAt: string | null;
+      readonly deliveryHeld: number;
+      readonly latestMessageAt: string | null;
+      readonly revision: number;
+    }>`
+      SELECT name, description, permission_level AS "permissionLevel", created_at AS "createdAt",
+        archived_at AS "archivedAt", delivery_held AS "deliveryHeld",
+        latest_message_at AS "latestMessageAt", revision
+      FROM channels WHERE channel_id = ${channelId} AND owner_environment_id = ${localEnvironmentId}
+    `;
+    const [keep] = yield* sql<{ readonly keep: number }>`
+      SELECT keep FROM channel_peer_cursors
+      WHERE channel_id = ${channelId} AND environment_id = ${peer.environmentId}
+    `;
+    const members =
+      row === undefined
+        ? []
+        : yield* sql<
+            MemberRow & { readonly joinedAt: string; readonly invitedByJson: string | null }
+          >`
+            SELECT environment_id AS "environmentId", thread_id AS "threadId", title,
+              last_read_seq AS "lastReadSeq", joined_at AS "joinedAt",
+              invited_by_json AS "invitedByJson"
+            FROM channel_members WHERE channel_id = ${channelId}
+            ORDER BY joined_at, thread_id
+          `;
+    let removed: string | undefined;
+    if (row === undefined) removed = "The channel was deleted.";
+    else if (!levelWithin(row.permissionLevel, peer.access)) {
+      removed = aboveLink(row.permissionLevel, peer.access);
+      for (const member of members.filter((m) => m.environmentId === peer.environmentId)) {
+        changes.push(...(yield* removeMemberInTx(sql, channelId, memberRef(member))));
+      }
+    } else if (
+      keep?.keep !== 1 &&
+      !members.some((member) => member.environmentId === peer.environmentId)
+    ) {
+      removed = "No thread of that environment is a member any more.";
+    }
+    if (removed !== undefined || row === undefined) {
+      yield* sql`
+        DELETE FROM channel_peer_cursors
+        WHERE channel_id = ${channelId} AND environment_id = ${peer.environmentId}
+      `;
+      return {
+        channelId,
+        removed: removed ?? "The channel was deleted.",
+        messages: [],
+        opsThrough: cursor.opsThrough,
+      } satisfies ChannelSyncOwned;
+    }
+    if (row.revision === cursor.revision && cursor.opsPending === 0) return undefined;
+    const fresh = yield* sql<MessageRow>`
+      SELECT ${sql.literal(messageColumns)} FROM channel_messages
+      WHERE channel_id = ${channelId} AND seq > ${cursor.afterSeq}
+      ORDER BY seq LIMIT ${SYNC_MESSAGES}
+    `;
+    let bytes = 0;
+    const sent: Array<MessageRow> = [];
+    for (const message of fresh) {
+      bytes += message.text.length + (message.amendedText?.length ?? 0) + message.tagsJson.length;
+      if (bytes > SYNC_BYTES && sent.length > 0) break;
+      sent.push(message);
+    }
+    const amended = yield* sql<MessageRow>`
+      SELECT ${sql.literal(messageColumns)} FROM channel_messages
+      WHERE channel_id = ${channelId} AND seq <= ${cursor.afterSeq}
+        AND revision > ${cursor.revision}
+      ORDER BY seq
+    `;
+    const more = sent.length < fresh.length || fresh.length === SYNC_MESSAGES;
+    return {
+      channelId,
+      state: {
+        name: row.name,
+        description: row.description,
+        permissionLevel: yield* decodeRuntimeMode(row.permissionLevel),
+        createdAt: row.createdAt,
+        archived: row.archivedAt !== null,
+        deliveryHeld: row.deliveryHeld === 1,
+        latestMessageAt: row.latestMessageAt,
+        members: yield* Effect.forEach(members, (member) =>
+          Effect.gen(function* () {
+            return {
+              ...memberRef(member),
+              title: member.title,
+              lastReadSeq: member.lastReadSeq,
+              joinedAt: member.joinedAt,
+              invitedBy:
+                member.invitedByJson === null
+                  ? null
+                  : yield* decodeParticipant(member.invitedByJson),
+            };
+          }),
+        ),
+      },
+      messages: yield* Effect.forEach([...amended, ...sent], toMessage),
+      ...(more ? {} : { revision: row.revision }),
+      opsThrough: cursor.opsThrough,
+    } satisfies ChannelSyncOwned;
+  });
+
+  const prepare: ChannelService["Service"]["sync"]["prepare"] = Effect.fn(
+    "ChannelService.syncPrepare",
+  )(function* (peer, refused) {
+    return yield* commit("Could not prepare the channel sync.", undefined, (sql) =>
+      Effect.gen(function* () {
+        const changes: Array<ChannelChange> = [];
+        // As owner: every channel with members there, and those it was last told about.
+        yield* sql`
+          INSERT INTO channel_peer_cursors (channel_id, environment_id)
+          SELECT DISTINCT m.channel_id, ${peer.environmentId} FROM channel_members m
+            JOIN channels c ON c.channel_id = m.channel_id
+          WHERE m.environment_id = ${peer.environmentId}
+            AND c.owner_environment_id = ${localEnvironmentId}
+          ON CONFLICT DO NOTHING
+        `;
+        const cursors = yield* sql<{
+          readonly channelId: string;
+          readonly afterSeq: number;
+          readonly revision: number;
+          readonly opsThrough: number;
+          readonly opsPending: number;
+        }>`
+          SELECT channel_id AS "channelId", after_seq AS "afterSeq", revision,
+            ops_through AS "opsThrough", ops_pending AS "opsPending"
+          FROM channel_peer_cursors WHERE environment_id = ${peer.environmentId}
+          ORDER BY channel_id
+        `;
+        const owned: Array<ChannelSyncOwned> = [];
+        for (const cursor of cursors) {
+          const delta = yield* ownedDelta(sql, peer, cursor, changes);
+          if (delta !== undefined) owned.push(delta);
+        }
+        // As mirror: every channel that environment owns here, with what waits for it.
+        const mirrors = yield* sql<{
+          readonly channelId: string;
+          readonly lastSeq: number;
+          readonly syncRevision: number;
+        }>`
+          SELECT channel_id AS "channelId", last_seq AS "lastSeq", sync_revision AS "syncRevision"
+          FROM channels WHERE owner_environment_id = ${peer.environmentId}
+          ORDER BY channel_id
+        `;
+        const mirrored: Array<ChannelSyncMirrored> = [];
+        for (const mirror of mirrors) {
+          const channelId = ChannelId.make(mirror.channelId);
+          const opRows = yield* sql<{ readonly opSeq: number; readonly opJson: string }>`
+            SELECT op_seq AS "opSeq", op_json AS "opJson" FROM channel_outbox
+            WHERE channel_id = ${channelId} ORDER BY op_seq LIMIT ${SYNC_OPS}
+          `;
+          const ops = yield* Effect.forEach(opRows, (row) =>
+            decodeOp(row.opJson).pipe(Effect.map((op) => ({ ...op, opSeq: row.opSeq }))),
+          );
+          const markerRows = yield* sql<MemberRow>`
+            SELECT environment_id AS "environmentId", thread_id AS "threadId", title,
+              last_read_seq AS "lastReadSeq"
+            FROM channel_members
+            WHERE channel_id = ${channelId} AND environment_id = ${localEnvironmentId}
+              AND last_read_seq <> synced_read_seq
+          `;
+          const readMarkers = yield* Effect.forEach(markerRows, (row) =>
+            currentTitle(row.threadId, row.title).pipe(
+              Effect.map((title) => ({
+                threadId: ThreadId.make(row.threadId),
+                title,
+                lastReadSeq: row.lastReadSeq,
+              })),
+            ),
+          );
+          mirrored.push({
+            channelId,
+            afterSeq: mirror.lastSeq,
+            revision: mirror.syncRevision,
+            ops,
+            lastOpSeq: opRows.at(-1)?.opSeq ?? 0,
+            readMarkers,
+          });
+        }
+        for (const refusal of refused) {
+          mirrored.push({
+            channelId: refusal.channelId,
+            afterSeq: 0,
+            revision: 0,
+            ops: [],
+            lastOpSeq: 0,
+            readMarkers: [],
+            refused: refusal.reason,
+          });
+        }
+        const content =
+          owned.length > 0 ||
+          mirrored.some(
+            (entry) =>
+              entry.ops.length > 0 || entry.readMarkers.length > 0 || entry.refused !== undefined,
+          );
+        return {
+          result: { envelope: { from: localEnvironmentId, owned, mirrored }, content },
+          changes,
         };
       }),
     );
   });
+
+  /** As mirror: applies the owner's delta for one channel. */
+  const applyOwned = Effect.fnUntraced(function* (
+    sql: SqlClient.SqlClient,
+    peer: ChannelPeer,
+    delta: ChannelSyncOwned,
+    changes: Array<ChannelChange>,
+    refused: Array<ChannelSyncRefusal>,
+  ) {
+    const { channelId } = delta;
+    const [existing] = yield* sql<{
+      readonly ownerEnvironmentId: string;
+      readonly deliveryHeld: number;
+    }>`
+      SELECT owner_environment_id AS "ownerEnvironmentId", delivery_held AS "deliveryHeld"
+      FROM channels WHERE channel_id = ${channelId}
+    `;
+    if (existing !== undefined && existing.ownerEnvironmentId !== peer.environmentId) {
+      if (delta.removed === undefined) {
+        refused.push({ channelId, reason: "Another environment owns this channel here." });
+      }
+      return;
+    }
+    if (delta.removed !== undefined) {
+      if (existing !== undefined)
+        changes.push(...(yield* dropInTx(sql, channelId, peer.environmentId)));
+      return;
+    }
+    const state = delta.state;
+    if (state === undefined) return;
+    if (!levelWithin(state.permissionLevel, peer.access)) {
+      refused.push({ channelId, reason: aboveLink(state.permissionLevel, peer.access) });
+      if (existing !== undefined)
+        changes.push(...(yield* dropInTx(sql, channelId, peer.environmentId)));
+      return;
+    }
+    yield* sql`
+      DELETE FROM channel_outbox WHERE channel_id = ${channelId} AND op_seq <= ${delta.opsThrough}
+    `;
+    const archivedAt = state.archived ? yield* now : null;
+    yield* sql`
+      INSERT INTO channels (channel_id, owner_environment_id, name, description, permission_level,
+        created_at, archived_at, latest_message_at, delivery_held)
+      VALUES (${channelId}, ${peer.environmentId}, ${state.name}, ${state.description},
+        ${state.permissionLevel}, ${state.createdAt}, ${archivedAt}, ${state.latestMessageAt},
+        ${state.deliveryHeld ? 1 : 0})
+      ON CONFLICT (channel_id) DO UPDATE SET name = excluded.name,
+        description = excluded.description, permission_level = excluded.permission_level,
+        archived_at = CASE WHEN excluded.archived_at IS NULL THEN NULL
+          ELSE COALESCE(channels.archived_at, excluded.archived_at) END,
+        latest_message_at = excluded.latest_message_at, delivery_held = excluded.delivery_held
+    `;
+    if (existing !== undefined && (existing.deliveryHeld === 1) !== state.deliveryHeld) {
+      changes.push({
+        _tag: "event",
+        channelId,
+        event: { type: "hold.changed", deliveryHeld: state.deliveryHeld },
+      });
+    }
+    // Members: the owner's list, with this mirror's own unconfirmed joins and leaves on top.
+    const pendingOps = yield* sql<{ readonly opJson: string }>`
+      SELECT op_json AS "opJson" FROM channel_outbox WHERE channel_id = ${channelId}
+    `;
+    const joining = new Set<string>();
+    const leaving = new Set<string>();
+    for (const row of pendingOps) {
+      const op = yield* decodeOp(row.opJson);
+      if (op.kind === "join") joining.add(memberKey(op.member));
+      if (op.kind === "remove") leaving.add(memberKey(op.member));
+    }
+    const before = new Map(
+      (yield* sql<MemberRow>`
+        SELECT environment_id AS "environmentId", thread_id AS "threadId", title,
+          last_read_seq AS "lastReadSeq"
+        FROM channel_members WHERE channel_id = ${channelId}
+      `).map((row) => [memberKey(row), row]),
+    );
+    const listed = new Set<string>();
+    for (const member of state.members) {
+      const key = memberKey(member);
+      listed.add(key);
+      if (leaving.has(key)) continue;
+      const previous = before.get(key);
+      if (member.environmentId === localEnvironmentId) {
+        if (previous !== undefined) {
+          yield* sql`
+            UPDATE channel_members SET synced_read_seq = ${member.lastReadSeq},
+              last_read_seq = MAX(last_read_seq, ${member.lastReadSeq})
+            WHERE channel_id = ${channelId} AND environment_id = ${member.environmentId}
+              AND thread_id = ${member.threadId}
+          `;
+          continue;
+        }
+        // Invited from the owner's side: only this environment knows the thread's modes.
+        const thread = yield* threads
+          .getThreadShell(member.threadId)
+          .pipe(Effect.orElseSucceed(() => null));
+        const reason =
+          thread === null || thread.deletedAt !== null
+            ? "The thread does not exist there."
+            : thread.runtimeMode !== state.permissionLevel
+              ? `Thread ${member.threadId} runs in ${thread.runtimeMode} mode and this channel is for ${state.permissionLevel} threads.`
+              : fenceRefusal(thread, peer);
+        if (reason !== undefined || thread === null) {
+          yield* enqueue(sql, channelId, {
+            opSeq: 0,
+            kind: "remove",
+            member: memberRef(member),
+            by: { kind: "agent", ...memberRef(member) },
+            reason: reason ?? "The thread does not exist there.",
+          });
+          changes.push({ _tag: "sync" });
+          continue;
+        }
+        yield* insertMemberInTx(sql, channelId, memberRef(member), {
+          title: thread.title,
+          lastReadSeq: member.lastReadSeq,
+          joinedAt: member.joinedAt,
+          invitedBy: member.invitedBy,
+          syncedReadSeq: -1,
+        });
+        changes.push({
+          _tag: "event",
+          channelId,
+          event: {
+            type: "member.changed",
+            member: { ...memberRef(member), title: thread.title, lastReadSeq: member.lastReadSeq },
+          },
+        });
+        continue;
+      }
+      yield* sql`
+        INSERT INTO channel_members (channel_id, environment_id, thread_id, title, last_read_seq,
+          joined_at)
+        VALUES (${channelId}, ${member.environmentId}, ${member.threadId}, ${member.title},
+          ${member.lastReadSeq}, ${member.joinedAt})
+        ON CONFLICT DO UPDATE SET title = excluded.title, last_read_seq = excluded.last_read_seq
+      `;
+      if (previous === undefined || previous.title !== member.title) {
+        changes.push({
+          _tag: "event",
+          channelId,
+          event: {
+            type: "member.changed",
+            member: { ...memberRef(member), title: member.title, lastReadSeq: member.lastReadSeq },
+          },
+        });
+      } else if (previous.lastReadSeq !== member.lastReadSeq) {
+        changes.push({
+          _tag: "event",
+          channelId,
+          event: {
+            type: "readMarker.moved",
+            reader: { kind: "agent", ...memberRef(member) },
+            lastReadSeq: member.lastReadSeq,
+          },
+        });
+      }
+    }
+    for (const [key, previous] of before) {
+      if (listed.has(key) || joining.has(key)) continue;
+      yield* sql`
+        DELETE FROM channel_members
+        WHERE channel_id = ${channelId} AND environment_id = ${previous.environmentId}
+          AND thread_id = ${previous.threadId}
+      `;
+      changes.push({
+        _tag: "event",
+        channelId,
+        event: { type: "member.removed", member: memberRef(previous) },
+      });
+    }
+    // Messages keep the owner's seqs, so every environment shows one order.
+    for (const message of delta.messages) {
+      const [held] = yield* sql<{ readonly amendedAt: string | null }>`
+        SELECT amended_at AS "amendedAt" FROM channel_messages
+        WHERE channel_id = ${channelId} AND seq = ${message.seq}
+      `;
+      const tags = message.tags;
+      const tagsJson = yield* encodeTags(tags);
+      const author = message.author;
+      yield* sql`
+        INSERT INTO channel_messages (channel_id, seq, message_id, author_kind,
+          author_environment_id, author_thread_id, text, tags_json, tags_user, created_at,
+          amended_text, amended_at)
+        VALUES (${channelId}, ${message.seq}, ${message.id}, ${author.kind},
+          ${author.kind === "agent" ? author.environmentId : null},
+          ${author.kind === "agent" ? author.threadId : null}, ${message.text}, ${tagsJson},
+          ${tags.some((tag) => tag.kind === "user") ? 1 : 0}, ${message.createdAt},
+          ${message.amendment?.text ?? null}, ${message.amendment?.amendedAt ?? null})
+        ON CONFLICT (channel_id, seq) DO UPDATE SET tags_json = excluded.tags_json,
+          tags_user = excluded.tags_user, amended_text = excluded.amended_text,
+          amended_at = excluded.amended_at
+      `;
+      if (held === undefined) {
+        changes.push({ _tag: "event", channelId, event: { type: "message.posted", message } });
+      } else if (held.amendedAt !== (message.amendment?.amendedAt ?? null)) {
+        changes.push({ _tag: "event", channelId, event: { type: "message.amended", message } });
+      }
+    }
+    yield* sql`
+      UPDATE channels SET
+        last_seq = (SELECT COALESCE(MAX(seq), 0) FROM channel_messages
+          WHERE channel_id = ${channelId}),
+        sync_revision = COALESCE(${delta.revision ?? null}, sync_revision)
+      WHERE channel_id = ${channelId}
+    `;
+    changes.push({ _tag: "shell", channelId });
+  });
+
+  /** As owner: one change a mirror on `peer` sent. Refused changes are logged and dropped. */
+  const applyOp = Effect.fnUntraced(function* (
+    sql: SqlClient.SqlClient,
+    peer: ChannelPeer,
+    channelId: ChannelId,
+    op: ChannelSyncOp,
+    changes: Array<ChannelChange>,
+  ) {
+    // A peer speaks for the user and for its own threads, never for another environment's.
+    const speaksFor = (participant: ChannelParticipant) =>
+      participant.kind === "user" || participant.environmentId === peer.environmentId
+        ? Effect.void
+        : Effect.fail(fail("An environment may act only as its own threads.", { channelId }));
+    switch (op.kind) {
+      case "create": {
+        const [exists] = yield* sql`SELECT 1 FROM channels WHERE channel_id = ${channelId}`;
+        if (exists !== undefined) return;
+        yield* speaksFor(op.by);
+        if (!levelWithin(op.permissionLevel, peer.access)) {
+          return yield* fail(aboveLink(op.permissionLevel, peer.access), { channelId });
+        }
+        yield* sql`
+          INSERT INTO channels (channel_id, owner_environment_id, name, description,
+            permission_level, created_at, revision)
+          VALUES (${channelId}, ${localEnvironmentId}, ${op.name}, ${op.description},
+            ${op.permissionLevel}, ${op.createdAt}, 1)
+        `;
+        if (op.by.kind === "agent") {
+          yield* insertMemberInTx(sql, channelId, op.by, {
+            title: op.title ?? op.by.threadId,
+            lastReadSeq: 0,
+            joinedAt: op.createdAt,
+            invitedBy: null,
+            syncedReadSeq: 0,
+          });
+        }
+        // Shared with its creator's environment even while no thread there is a member.
+        yield* sql`
+          UPDATE channel_peer_cursors SET keep = 1
+          WHERE channel_id = ${channelId} AND environment_id = ${peer.environmentId}
+        `;
+        changes.push({ _tag: "shell", channelId });
+        return;
+      }
+      case "post": {
+        const [exists] = yield* sql`
+          SELECT 1 FROM channel_messages WHERE message_id = ${op.messageId}
+        `;
+        if (exists !== undefined) return;
+        yield* speaksFor(op.author);
+        yield* requireActorMember(sql, channelId, op.author);
+        const posted = yield* postInTx(
+          sql,
+          channelId,
+          op.author,
+          op.text,
+          op.messageId,
+          op.createdAt,
+        );
+        changes.push(...posted.changes);
+        return;
+      }
+      case "amend": {
+        yield* speaksFor(op.author);
+        const amended = yield* amendInTx(
+          sql,
+          channelId,
+          op.author,
+          op.messageId,
+          op.text,
+          op.amendedAt,
+        );
+        changes.push(...amended.changes, { _tag: "shell", channelId });
+        return;
+      }
+      case "join": {
+        if (op.member.environmentId !== peer.environmentId) {
+          return yield* fail("An environment may add only its own threads.", { channelId });
+        }
+        yield* speaksFor(op.by);
+        yield* requireActorMember(sql, channelId, op.by);
+        const row = yield* readChannelRow(sql, channelId);
+        if (!levelWithin(row.permissionLevel, peer.access)) {
+          return yield* fail(aboveLink(row.permissionLevel, peer.access), { channelId });
+        }
+        yield* assertLocalMembersAllow(sql, channelId, peer);
+        const inserted = yield* insertMemberInTx(sql, channelId, op.member, {
+          title: op.title,
+          lastReadSeq: row.lastSeq,
+          joinedAt: yield* now,
+          invitedBy: op.by,
+          syncedReadSeq: 0,
+        });
+        if (inserted) {
+          yield* touch(sql, channelId);
+          changes.push(
+            {
+              _tag: "event",
+              channelId,
+              event: {
+                type: "member.changed",
+                member: { ...op.member, title: op.title, lastReadSeq: row.lastSeq },
+              },
+            },
+            { _tag: "shell", channelId },
+          );
+        }
+        return;
+      }
+      case "remove": {
+        yield* speaksFor(op.by);
+        if (op.by.kind === "agent" && !sameMember(op.by, op.member)) {
+          yield* requireActorMember(sql, channelId, op.by);
+        }
+        if (op.reason !== undefined) {
+          yield* Effect.logInfo("A linked environment removed a channel member", {
+            channelId,
+            threadId: op.member.threadId,
+            reason: op.reason,
+          });
+        }
+        changes.push(...(yield* removeMemberInTx(sql, channelId, op.member)));
+        return;
+      }
+      case "release":
+        changes.push(...(yield* releaseInTx(sql, channelId)));
+        return;
+    }
+  });
+
+  /** As owner: applies one mirror's report for one channel. */
+  const applyMirrored = Effect.fnUntraced(function* (
+    sql: SqlClient.SqlClient,
+    peer: ChannelPeer,
+    report: ChannelSyncMirrored,
+    changes: Array<ChannelChange>,
+  ) {
+    const { channelId } = report;
+    const [owner] = yield* sql<{ readonly ownerEnvironmentId: string }>`
+      SELECT owner_environment_id AS "ownerEnvironmentId" FROM channels
+      WHERE channel_id = ${channelId}
+    `;
+    if (owner !== undefined && owner.ownerEnvironmentId !== localEnvironmentId) return;
+    yield* sql`
+      INSERT INTO channel_peer_cursors (channel_id, environment_id)
+      VALUES (${channelId}, ${peer.environmentId})
+      ON CONFLICT DO NOTHING
+    `;
+    const [cursor] = yield* sql<{ readonly opsThrough: number }>`
+      SELECT ops_through AS "opsThrough" FROM channel_peer_cursors
+      WHERE channel_id = ${channelId} AND environment_id = ${peer.environmentId}
+    `;
+    let opsThrough = cursor?.opsThrough ?? 0;
+    if (report.refused !== undefined) {
+      yield* Effect.logInfo("A linked environment refused a channel", {
+        channelId,
+        environmentId: peer.environmentId,
+        reason: report.refused,
+      });
+      for (const member of yield* readMembers(sql, channelId)) {
+        if (member.environmentId !== peer.environmentId) continue;
+        changes.push(...(yield* removeMemberInTx(sql, channelId, memberRef(member))));
+      }
+    }
+    for (const op of report.ops.toSorted((a, b) => a.opSeq - b.opSeq)) {
+      if (op.opSeq <= opsThrough) continue;
+      // Only failures that are the op's own; a storage error aborts the exchange.
+      yield* applyOp(sql, peer, channelId, op, changes).pipe(
+        Effect.catchTags({
+          ChannelError: (error) =>
+            Effect.logWarning("Dropped a channel change from a linked environment", {
+              channelId,
+              environmentId: peer.environmentId,
+              kind: op.kind,
+              reason: error.message,
+            }),
+        }),
+      );
+      opsThrough = op.opSeq;
+    }
+    // Kinds this build does not know were skipped above; they are acknowledged all the same.
+    opsThrough = Math.max(opsThrough, report.lastOpSeq);
+    const [row] = yield* sql<{ readonly lastSeq: number }>`
+      SELECT last_seq AS "lastSeq" FROM channels
+      WHERE channel_id = ${channelId} AND owner_environment_id = ${localEnvironmentId}
+    `;
+    if (row !== undefined) {
+      for (const marker of report.readMarkers) {
+        const lastReadSeq = Math.min(marker.lastReadSeq, row.lastSeq);
+        const moved = yield* sql<{ readonly lastReadSeq: number }>`
+          UPDATE channel_members SET title = ${marker.title},
+            last_read_seq = MAX(last_read_seq, ${lastReadSeq})
+          WHERE channel_id = ${channelId} AND environment_id = ${peer.environmentId}
+            AND thread_id = ${marker.threadId}
+            AND (last_read_seq < ${lastReadSeq} OR title <> ${marker.title})
+          RETURNING last_read_seq AS "lastReadSeq"
+        `;
+        for (const updated of moved) {
+          changes.push({
+            _tag: "event",
+            channelId,
+            event: {
+              type: "readMarker.moved",
+              reader: {
+                kind: "agent",
+                environmentId: peer.environmentId,
+                threadId: marker.threadId,
+              },
+              lastReadSeq: updated.lastReadSeq,
+            },
+          });
+        }
+      }
+      // Whatever it sent is answered with the state it produced, which confirms its markers.
+      if (report.ops.length > 0 || report.readMarkers.length > 0) yield* touch(sql, channelId);
+    }
+    yield* sql`
+      UPDATE channel_peer_cursors SET after_seq = ${report.afterSeq}, revision = ${report.revision},
+        ops_through = ${opsThrough},
+        ops_pending = ${report.lastOpSeq}
+      WHERE channel_id = ${channelId} AND environment_id = ${peer.environmentId}
+    `;
+  });
+
+  const receive: ChannelService["Service"]["sync"]["receive"] = Effect.fn(
+    "ChannelService.syncReceive",
+  )(function* (peer, envelope) {
+    if (envelope.from !== peer.environmentId) {
+      return yield* fail(
+        `The linked environment answered as ${envelope.from}, not ${peer.environmentId}.`,
+      );
+    }
+    const seenAt = yield* now;
+    return yield* commit("Could not apply the channel sync.", undefined, (sql) =>
+      Effect.gen(function* () {
+        yield* sql`
+          INSERT INTO channel_peers (environment_id, direction, session_id, access, seen_at)
+          VALUES (${peer.environmentId}, ${peer.direction}, ${peer.sessionId ?? null},
+            ${peer.access}, ${seenAt})
+          ON CONFLICT (environment_id) DO UPDATE SET direction = excluded.direction,
+            session_id = excluded.session_id, access = excluded.access, seen_at = excluded.seen_at
+        `;
+        const changes: Array<ChannelChange> = [];
+        const refused: Array<ChannelSyncRefusal> = [];
+        for (const delta of envelope.owned) {
+          yield* applyOwned(sql, peer, delta, changes, refused);
+        }
+        for (const report of envelope.mirrored) {
+          yield* applyMirrored(sql, peer, report, changes);
+        }
+        // A channel it no longer mirrors (it lost or forgot its copy) starts over.
+        const reported = new Set<string>(envelope.mirrored.map((report) => report.channelId));
+        const cursors = yield* sql<{ readonly channelId: string }>`
+          SELECT channel_id AS "channelId" FROM channel_peer_cursors
+          WHERE environment_id = ${peer.environmentId} AND revision >= 0
+        `;
+        for (const cursor of cursors) {
+          if (reported.has(cursor.channelId)) continue;
+          yield* sql`
+            UPDATE channel_peer_cursors SET after_seq = 0, revision = -1
+            WHERE channel_id = ${cursor.channelId} AND environment_id = ${peer.environmentId}
+          `;
+        }
+        const content =
+          envelope.owned.length > 0 ||
+          envelope.mirrored.some(
+            (entry) =>
+              entry.ops.length > 0 || entry.readMarkers.length > 0 || entry.refused !== undefined,
+          );
+        return { result: { refused, content }, changes };
+      }),
+    );
+  });
+
+  const nextChange: ChannelService["Service"]["sync"]["nextChange"] = PubSub.subscribe(
+    changes,
+  ).pipe(Effect.map((subscription) => PubSub.take(subscription).pipe(Effect.asVoid)));
 
   return ChannelService.of({
     deliveryTriggers,
@@ -1407,6 +2626,7 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (filename: s
     markRead,
     advanceReadMarker,
     releaseHold,
+    sync: { prepare, receive, nextChange },
   });
 });
 

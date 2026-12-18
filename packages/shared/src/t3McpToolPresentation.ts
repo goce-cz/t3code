@@ -494,6 +494,8 @@ const T3_MCP_TOOL_DEFINITIONS = {
   t3_channel_post: tool(["Post", "Posting", "Posted", "to a channel"], "channel-post"),
   t3_channel_read: tool(["Read", "Reading", "Read", "channels"], "channel-read"),
   t3_channel_members: tool(["Manage", "Managing", "Managed", "channel members"], "channel-members"),
+  // Called only by a linked server, never in a thread.
+  t3_channel_sync: tool(["Sync", "Syncing", "Synced", "channels"], "channel-read"),
   t3_feedback: tool(["Write", "Writing", "Wrote", "T3 feedback"], "feedback"),
   tool_search: tool(["Search", "Searching", "Searched", "T3 tools"], "tool-search"),
 } satisfies Record<string, T3McpToolDefinition>;

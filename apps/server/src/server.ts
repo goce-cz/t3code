@@ -147,6 +147,7 @@ import * as GitManager from "./git/GitManager.ts";
 import * as EnvironmentTheme from "./environmentTheme.ts";
 import * as HomeWidgets from "./homeWidgets.ts";
 import * as ChannelDeliveryReactor from "./channels/ChannelDeliveryReactor.ts";
+import * as ChannelSync from "./channels/ChannelSync.ts";
 import * as Channels from "./channels/ChannelService.ts";
 import * as Keybindings from "./keybindings.ts";
 import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
@@ -1045,6 +1046,8 @@ const layerMakeRoutes = Layer.mergeAll(
   Layer.effectDiscard(
     RemoteDelegation.RemoteDelegation.pipe(Effect.flatMap((remote) => remote.start())),
   ),
+  // Shares channels with linked environments over the links this environment holds.
+  Layer.effectDiscard(ChannelSync.followLinks),
   // Runs moves that waited for a turn to end, and settles any a restart cut short.
   Layer.effectDiscard(
     ThreadHandoff.ThreadHandoff.pipe(Effect.flatMap((handoff) => handoff.start_())),

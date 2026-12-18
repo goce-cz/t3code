@@ -1,0 +1,488 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import { assert, it } from "@effect/vitest";
+import {
+  type AuthMcpClientAccess,
+  type ChannelRef,
+  type ChannelSyncEnvelope,
+  EnvironmentId,
+  type OrchestrationV2LinkOrigin,
+  type OrchestrationV2ThreadShell,
+  ProjectId,
+  type RuntimeMode,
+  ThreadId,
+} from "@t3tools/contracts";
+import * as Context from "effect/Context";
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Stream from "effect/Stream";
+
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import * as Reactor from "./ChannelDeliveryReactor.ts";
+import * as ChannelSync from "./ChannelSync.ts";
+import * as Channels from "./ChannelService.ts";
+
+interface ThreadState {
+  runtimeMode: RuntimeMode;
+  working: boolean;
+  settled?: boolean;
+  linkOrigin?: OrchestrationV2LinkOrigin;
+}
+
+const user = { kind: "user" as const };
+
+/** One environment: its own channel database, threads and delivery reactor. */
+const makeEnvironment = (name: string) =>
+  Effect.gen(function* () {
+    const environmentId = EnvironmentId.make(name);
+    const threads = new Map<string, ThreadState>();
+    const sends: Array<ThreadManagement.ThreadManagementSendInput> = [];
+    const management = {
+      getThreadShell: (threadId: ThreadId) =>
+        Effect.sync(() => {
+          const state = threads.get(threadId);
+          return state === undefined
+            ? null
+            : ({
+                id: threadId,
+                title: `Title of ${threadId}`,
+                projectId: ProjectId.make("project"),
+                runtimeMode: state.runtimeMode,
+                ...(state.linkOrigin === undefined ? {} : { linkOrigin: state.linkOrigin }),
+                archivedAt: null,
+                deletedAt: null,
+                settledOverride: state.settled === true ? "settled" : null,
+                pendingRuntimeRequest: null,
+                activityRunStatus: state.working ? "running" : null,
+                status: state.working ? "running" : "idle",
+                pendingBackgroundTasks: [],
+              } as unknown as OrchestrationV2ThreadShell);
+        }),
+      sendToThread: (input: ThreadManagement.ThreadManagementSendInput) =>
+        Effect.sync(() => {
+          sends.push(input);
+          return {
+            dispatch: { sequence: sends.length, storedEvents: [] },
+            message: {
+              id: input.messageId,
+              text: input.text,
+              channelDelivery: input.channelDelivery,
+            },
+            delivery: "started",
+          } as unknown as ThreadManagement.ThreadManagementSendResult;
+        }),
+    } as unknown as ThreadManagement.ThreadManagementService["Service"];
+    const context = yield* Layer.build(
+      Layer.effect(Reactor.ChannelDeliveryReactor, Reactor.make).pipe(
+        Layer.provideMerge(Channels.layerMemory),
+        Layer.provide(
+          Layer.mergeAll(
+            NodeCrypto.layerSecureRandom,
+            Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
+              getEnvironmentId: Effect.succeed(environmentId),
+            }),
+            Layer.succeed(ThreadManagement.ThreadManagementService, management),
+            Layer.succeed(Orchestrator.OrchestratorV2, {
+              streamDomainEvents: Stream.empty,
+            } as unknown as Orchestrator.OrchestratorV2["Service"]),
+          ),
+        ),
+      ),
+    );
+    const channels = Context.get(context, Channels.ChannelService);
+    const reactor = Context.get(context, Reactor.ChannelDeliveryReactor);
+    const agent = (threadId: string) => ({
+      kind: "agent" as const,
+      environmentId,
+      threadId: ThreadId.make(threadId),
+    });
+    const thread = (threadId: string, state: ThreadState) => {
+      threads.set(threadId, state);
+      return agent(threadId);
+    };
+    /** Runs this side's delivery check for its own threads. */
+    const deliver = Effect.suspend(() =>
+      Effect.forEach([...threads.keys()], (threadId) =>
+        reactor.recheck({ environmentId, threadId: ThreadId.make(threadId) }),
+      ),
+    ).pipe(Effect.andThen(reactor.drain));
+    const sentTo = (threadId: string) => sends.filter((send) => send.threadId === threadId);
+    const texts = (channel: ChannelRef) =>
+      channels
+        .history(channel, Number.MAX_SAFE_INTEGER)
+        .pipe(
+          Effect.map((page) =>
+            page.messages.map(
+              (message) => `${message.seq}:${message.amendment?.text ?? message.text}`,
+            ),
+          ),
+        );
+    return {
+      environmentId,
+      context,
+      channels,
+      threads,
+      sends,
+      agent,
+      thread,
+      deliver,
+      sentTo,
+      texts,
+    };
+  });
+
+type Environment = Effect.Success<ReturnType<typeof makeEnvironment>>;
+
+/**
+ * A link `holder` holds on `server`, as the follower drives it: the holder prepares, the server
+ * answers through the `t3_channel_sync` handler's exchange, the holder applies the answer.
+ */
+const linkBetween = (holder: Environment, server: Environment, access: AuthMcpClientAccess) => {
+  const towardServer: Channels.ChannelPeer = {
+    environmentId: server.environmentId,
+    direction: "outgoing",
+    access,
+  };
+  const towardHolder: Channels.ChannelPeer = {
+    environmentId: holder.environmentId,
+    direction: "incoming",
+    sessionId: `session-of-${holder.environmentId}`,
+    access,
+  };
+  let refused: ReadonlyArray<Channels.ChannelSyncRefusal> = [];
+  const answer = (envelope: ChannelSyncEnvelope) =>
+    ChannelSync.exchange(towardHolder, envelope).pipe(
+      Effect.provide(server.context),
+      Effect.provideService(ChannelSync.SyncWait, Duration.zero),
+    );
+  const round = Effect.gen(function* () {
+    const sent = yield* holder.channels.sync.prepare(towardServer, refused);
+    const received = yield* holder.channels.sync.receive(
+      towardServer,
+      yield* answer(sent.envelope),
+    );
+    refused = received.refused;
+    return sent.content || received.content;
+  });
+  /** Exchanges until neither side has anything left; a loop would fail the bound. */
+  const settle = Effect.gen(function* () {
+    for (let rounds = 0; rounds < 10; rounds++) {
+      if (!(yield* round)) return rounds;
+    }
+    return assert.fail("The environments never settled.");
+  });
+  return { towardServer, towardHolder, answer, round, settle };
+};
+
+const topologies = [
+  { name: "the owner holds the link", ownerHolds: true },
+  { name: "the member's environment holds the link", ownerHolds: false },
+] as const;
+
+{
+  const setUp = (
+    topology: (typeof topologies)[number],
+    access: AuthMcpClientAccess = "full-access",
+  ) =>
+    Effect.gen(function* () {
+      const owner = yield* makeEnvironment("environment-owner");
+      const mirror = yield* makeEnvironment("environment-member");
+      const link = topology.ownerHolds
+        ? linkBetween(owner, mirror, access)
+        : linkBetween(mirror, owner, access);
+      // The first exchange is how each side learns the other can share channels.
+      yield* link.settle;
+      return { owner, mirror, link };
+    });
+
+  it.effect.each(topologies)("a remote member takes part fully when $name", (topology) =>
+    Effect.gen(function* () {
+      const { owner, mirror, link } = yield* setUp(topology);
+      const lead = owner.thread("lead", { runtimeMode: "full-access", working: false });
+      mirror.thread("worker", { runtimeMode: "full-access", working: false });
+      mirror.thread("busy", { runtimeMode: "full-access", working: true });
+      const created = yield* owner.channels.create(lead, {
+        ownerEnvironmentId: owner.environmentId,
+        name: "release",
+        description: "Ship 1.2",
+      });
+      const channel = { ownerEnvironmentId: owner.environmentId, channelId: created.channelId };
+      yield* owner.channels.post(user, { channel, text: "Before anyone joined." });
+      for (const threadId of ["worker", "busy"]) {
+        yield* owner.channels.inviteMember(lead, {
+          channel,
+          member: { environmentId: mirror.environmentId, threadId: ThreadId.make(threadId) },
+        });
+      }
+      yield* link.settle;
+
+      // The invite notice comes from the thread's own environment, with the history it holds.
+      yield* mirror.deliver;
+      const notice = mirror.sentTo("worker")[0]?.text ?? "";
+      assert.include(notice, '"Title of lead" <@lead> invited you to this channel.');
+      assert.include(notice, "Earlier messages:\nthe user: Before anyone joined.");
+      assert.strictEqual(mirror.sentTo("busy").length, 1);
+      const [shell] = (yield* mirror.channels.memberChannels(mirror.agent("worker"))).map(
+        (entry) => entry.shell,
+      );
+      assert.deepStrictEqual(
+        [shell?.ownerEnvironmentId, shell?.channelId, shell?.memberCount],
+        [owner.environmentId, created.channelId, 3],
+      );
+
+      // A post on each side; the mirror's is pending until the owner gives it its seq.
+      yield* owner.channels.post(user, { channel, text: "Who takes the changelog?" });
+      const fromMirror = yield* mirror.channels.post(mirror.agent("worker"), {
+        channel: { ownerEnvironmentId: mirror.environmentId, channelId: created.channelId },
+        text: "I will.",
+      });
+      assert.deepStrictEqual([fromMirror.pending, fromMirror.message.seq], [true, 0]);
+      yield* link.settle;
+      const expected = ["1:Before anyone joined.", "2:Who takes the changelog?", "3:I will."];
+      assert.deepStrictEqual(yield* owner.texts(channel), expected);
+      assert.deepStrictEqual(yield* mirror.texts(channel), expected);
+
+      // Delivery on the member's side: the idle one gets the batch, the working one a mention.
+      mirror.sends.length = 0;
+      yield* owner.channels.post(lead, { channel, text: "<@busy> please check CI." });
+      yield* link.settle;
+      yield* mirror.deliver;
+      const toWorker = mirror.sentTo("worker")[0]?.text ?? "";
+      assert.include(toWorker, "the user: Who takes the changelog?");
+      assert.include(toWorker, '"Title of lead" <@lead>: <@busy> please check CI.');
+      assert.include(mirror.sentTo("busy")[0]?.text ?? "", "<@you> please check CI.");
+
+      // Read markers travel back to the owner, where the user sees them.
+      yield* owner.deliver;
+      yield* link.settle;
+      const page = yield* owner.channels.memberRead(lead, { channel, before: 0 });
+      const markers = Object.fromEntries(
+        page.members.map((member) => [member.threadId, [member.title, member.lastReadSeq]]),
+      );
+      assert.deepStrictEqual(markers, {
+        lead: ["Title of lead", 4],
+        worker: ["Title of worker", 4],
+        busy: ["Title of busy", 4],
+      });
+    }),
+  );
+
+  it.effect.each(topologies)("a dropped link converges without duplicates when $name", (topology) =>
+    Effect.gen(function* () {
+      const { owner, mirror, link } = yield* setUp(topology);
+      const lead = owner.thread("lead", { runtimeMode: "full-access", working: false });
+      const worker = mirror.thread("worker", { runtimeMode: "full-access", working: false });
+      const created = yield* owner.channels.create(lead, {
+        ownerEnvironmentId: owner.environmentId,
+        name: "offline",
+        description: "",
+      });
+      const channel = { ownerEnvironmentId: owner.environmentId, channelId: created.channelId };
+      yield* owner.channels.inviteMember(lead, {
+        channel,
+        member: { environmentId: mirror.environmentId, threadId: worker.threadId },
+      });
+      yield* link.settle;
+
+      // While the link is down both sides keep working; the mirror queues its posts.
+      yield* owner.channels.post(lead, { channel, text: "owner 1" });
+      yield* mirror.channels.post(worker, { channel, text: "mirror 1" });
+      yield* owner.channels.post(user, { channel, text: "owner 2" });
+      yield* mirror.channels.post(worker, { channel, text: "mirror 2" });
+      assert.deepStrictEqual(yield* mirror.texts(channel), []);
+
+      // An exchange whose answer is lost on the way back, then the same step replayed.
+      const holder = topology.ownerHolds ? owner : mirror;
+      const sent = yield* holder.channels.sync.prepare(link.towardServer, []);
+      yield* link.answer(sent.envelope);
+      const answer = yield* link.answer(sent.envelope);
+      yield* holder.channels.sync.receive(link.towardServer, answer);
+      yield* holder.channels.sync.receive(link.towardServer, answer);
+      yield* link.settle;
+
+      const both = [yield* owner.texts(channel), yield* mirror.texts(channel)];
+      assert.deepStrictEqual(both[0], both[1]);
+      assert.deepStrictEqual(both[0]?.map((text) => text.slice(text.indexOf(":") + 1)).toSorted(), [
+        "mirror 1",
+        "mirror 2",
+        "owner 1",
+        "owner 2",
+      ]);
+      assert.deepStrictEqual(
+        both[0]?.map((text) => Number(text.slice(0, text.indexOf(":")))),
+        [1, 2, 3, 4],
+      );
+      // Nothing is left to send either way.
+      assert.isFalse(yield* link.round);
+    }),
+  );
+
+  it.effect.each(topologies)(
+    "membership follows the thread's mode and the link's access when $name",
+    (topology) =>
+      Effect.gen(function* () {
+        const { owner, mirror, link } = yield* setUp(topology, "auto");
+        // Below full access a link is fenced: on the side it reaches, only threads it started take part.
+        const holder = topology.ownerHolds ? owner : mirror;
+        const startedByLink = {
+          linkOrigin: {
+            sessionId: `session-of-${holder.environmentId}`,
+            label: "Linked",
+            access: "auto" as const,
+          },
+        };
+        const onOwner = topology.ownerHolds ? {} : startedByLink;
+        const onMirror = topology.ownerHolds ? startedByLink : {};
+        const lead = owner.thread("lead", { runtimeMode: "auto", working: false, ...onOwner });
+        mirror.thread("auto-worker", { runtimeMode: "auto", working: false, ...onMirror });
+        mirror.thread("full-worker", { runtimeMode: "full-access", working: false, ...onMirror });
+        const created = yield* owner.channels.create(lead, {
+          ownerEnvironmentId: owner.environmentId,
+          name: "modes",
+          description: "",
+        });
+        const channel = { ownerEnvironmentId: owner.environmentId, channelId: created.channelId };
+        const remote = (threadId: string) => ({
+          environmentId: mirror.environmentId,
+          threadId: ThreadId.make(threadId),
+        });
+
+        // Only the member's environment knows its mode: the owner accepts, the mirror refuses.
+        yield* owner.channels.inviteMember(lead, { channel, member: remote("auto-worker") });
+        yield* owner.channels.inviteMember(lead, { channel, member: remote("full-worker") });
+        yield* link.settle;
+        const members = (yield* owner.channels.memberRead(lead, { channel, before: 0 })).members;
+        assert.deepStrictEqual(
+          members.map((member) => member.threadId),
+          ["auto-worker", "lead"],
+        );
+        yield* mirror.deliver;
+        assert.strictEqual(mirror.sentTo("full-worker").length, 0);
+
+        // A local invite on the mirror is checked there at once.
+        const refused = yield* mirror.channels
+          .inviteMember(mirror.agent("auto-worker"), { channel, member: remote("full-worker") })
+          .pipe(Effect.flip);
+        assert.include(refused.message, "exactly the channel's mode");
+
+        // A full-access channel cannot be shared over a link approved for auto.
+        const full = owner.thread("full-lead", { runtimeMode: "full-access", working: false });
+        const fullChannel = yield* owner.channels.create(full, {
+          ownerEnvironmentId: owner.environmentId,
+          name: "full",
+          description: "",
+        });
+        const aboveLink = yield* owner.channels
+          .inviteMember(full, {
+            channel: { ownerEnvironmentId: owner.environmentId, channelId: fullChannel.channelId },
+            member: remote("full-worker"),
+          })
+          .pipe(Effect.flip);
+        assert.include(aboveLink.message, "above the auto access");
+      }),
+  );
+
+  it.effect.each(topologies)("<@here> is resolved where the thread runs when $name", (topology) =>
+    Effect.gen(function* () {
+      const { owner, mirror, link } = yield* setUp(topology);
+      const lead = owner.thread("lead", { runtimeMode: "full-access", working: false });
+      mirror.thread("awake", { runtimeMode: "full-access", working: true });
+      mirror.thread("settled", { runtimeMode: "full-access", working: false, settled: true });
+      const created = yield* owner.channels.create(lead, {
+        ownerEnvironmentId: owner.environmentId,
+        name: "here",
+        description: "",
+      });
+      const channel = { ownerEnvironmentId: owner.environmentId, channelId: created.channelId };
+      for (const threadId of ["awake", "settled"]) {
+        yield* owner.channels.inviteMember(lead, {
+          channel,
+          member: { environmentId: mirror.environmentId, threadId: ThreadId.make(threadId) },
+        });
+      }
+      yield* link.settle;
+      yield* mirror.deliver;
+      mirror.sends.length = 0;
+
+      // The owner cannot know whether remote threads are settled: it tags only the user.
+      const posted = yield* owner.channels.post(lead, { channel, text: "@here CI is red." });
+      assert.deepStrictEqual(posted.message.tags, [user]);
+      yield* link.settle;
+      yield* mirror.deliver;
+      assert.include(mirror.sentTo("awake")[0]?.text ?? "", "<@here> CI is red.");
+      assert.strictEqual(mirror.sentTo("settled").length, 0);
+    }),
+  );
+}
+
+it.effect("a channel created on a mirror for a linked owner comes back confirmed", () =>
+  Effect.gen(function* () {
+    const owner = yield* makeEnvironment("environment-owner");
+    const mirror = yield* makeEnvironment("environment-member");
+    const link = linkBetween(mirror, owner, "full-access");
+    yield* link.settle;
+    const worker = mirror.thread("worker", { runtimeMode: "full-access", working: false });
+    const helper = mirror.thread("helper", { runtimeMode: "full-access", working: false });
+    const created = yield* mirror.channels.create(worker, {
+      ownerEnvironmentId: owner.environmentId,
+      name: "from the mirror",
+      description: "",
+    });
+    const channel = { ownerEnvironmentId: owner.environmentId, channelId: created.channelId };
+    yield* mirror.channels.inviteMember(worker, { channel, member: helper });
+    yield* mirror.channels.post(worker, { channel, text: "Started." });
+    yield* link.settle;
+
+    const onOwner = yield* owner.channels.subscribeChannel(channel).pipe(Stream.runHead);
+    assert(onOwner._tag === "Some" && onOwner.value.type === "snapshot");
+    assert.deepStrictEqual(
+      onOwner.value.members.map((member) => [member.environmentId, member.threadId]),
+      [
+        [mirror.environmentId, "helper"],
+        [mirror.environmentId, "worker"],
+      ],
+    );
+    assert.deepStrictEqual(yield* mirror.texts(channel), ["1:Started."]);
+    // The owner's state is the owner's: renaming on the mirror is refused.
+    const rename = yield* mirror.channels
+      .update(user, { channel, name: "renamed" })
+      .pipe(Effect.flip);
+    assert.include(rename.message, "owned by environment environment-owner");
+  }),
+);
+
+it.effect("a link fenced below full access shares only threads it started", () =>
+  Effect.gen(function* () {
+    const owner = yield* makeEnvironment("environment-owner");
+    const mirror = yield* makeEnvironment("environment-member");
+    const link = linkBetween(owner, mirror, "auto");
+    yield* link.settle;
+    const lead = owner.thread("lead", { runtimeMode: "auto", working: false });
+    mirror.thread("own-thread", { runtimeMode: "auto", working: false });
+    mirror.thread("linked-thread", {
+      runtimeMode: "auto",
+      working: false,
+      linkOrigin: { sessionId: "session-of-environment-owner", label: "Owner", access: "auto" },
+    });
+    const created = yield* owner.channels.create(lead, {
+      ownerEnvironmentId: owner.environmentId,
+      name: "fenced",
+      description: "",
+    });
+    const channel = { ownerEnvironmentId: owner.environmentId, channelId: created.channelId };
+    for (const threadId of ["own-thread", "linked-thread"]) {
+      yield* owner.channels.inviteMember(lead, {
+        channel,
+        member: { environmentId: mirror.environmentId, threadId: ThreadId.make(threadId) },
+      });
+    }
+    yield* link.settle;
+    const members = (yield* owner.channels.memberRead(lead, { channel, before: 0 })).members;
+    assert.deepStrictEqual(
+      members.map((member) => member.threadId),
+      ["lead", "linked-thread"],
+    );
+  }),
+);

@@ -112,6 +112,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   issues: Schema.optionalKey(Schema.Boolean),
   /** Serves the `channels.*` methods; clients hide channels where it is absent. */
   channels: Schema.optionalKey(Schema.Boolean),
+  /** Answers `t3_channel_sync`, so channels can have members on linked environments. */
+  channelSync: Schema.optionalKey(Schema.Boolean),
   /** Side chats: hidden `lineage.sideChat` forks. Older servers ignore the fork flag. */
   sideChats: Schema.optionalKey(Schema.Boolean),
   vcsBranchStatus: Schema.optionalKey(Schema.Boolean),

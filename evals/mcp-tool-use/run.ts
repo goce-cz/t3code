@@ -1400,6 +1400,8 @@ const channelDeliveryPrompt = (
         joinedAt: "2026-01-01T00:00:00.000Z",
         lastReadSeq: 0,
         invitedBy: null,
+        earlier: [],
+        earlierCount: 0,
         members: channel.members.map((member) => ({
           environmentId,
           threadId: ThreadId.make(member.threadId),

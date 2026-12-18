@@ -147,7 +147,7 @@ const setUp = (threadIds: ReadonlyArray<string>) =>
 const sentTo = (threadId: string) => sends.filter((send) => send.threadId === threadId);
 
 it.layer(layer)("ChannelDeliveryReactor", (it) => {
-  it.effect("an invited agent is told who invited it and how to read the history", () =>
+  it.effect("an invited agent is told who invited it, with the latest history as context", () =>
     Effect.gen(function* () {
       sends.length = 0;
       threadStates.set("invite-a", { runtimeMode: "full-access", working: false });
@@ -160,18 +160,32 @@ it.layer(layer)("ChannelDeliveryReactor", (it) => {
         description: "Ship 1.2",
       });
       const channel = { ownerEnvironmentId: environmentId, channelId: created.channelId };
+      for (let index = 1; index <= 11; index++) {
+        yield* channels.post(agent("invite-a"), { channel, text: `note ${index}` });
+      }
+      yield* channels.post(user, { channel, text: "Who checks the changelog?" });
       yield* channels.inviteMember(agent("invite-a"), { channel, member: member("invite-b") });
+      // Posted after joining, untagged: it waits while the invitee works.
+      yield* channels.post(user, { channel, text: "after the invite" });
       yield* reactor.recheck(member("invite-a"));
       yield* reactor.recheck(member("invite-b"));
       yield* reactor.drain;
 
-      assert.strictEqual(sentTo("invite-a").length, 0);
+      assert.notInclude(sentTo("invite-a")[0]?.text ?? "", "invited you");
       const [notice] = sentTo("invite-b");
+      const text = notice?.text ?? "";
       assert.strictEqual(notice?.mode, "auto");
       assert.deepStrictEqual([notice?.createdBy, notice?.creationSource], ["agent", "server"]);
-      assert.include(notice?.text ?? "", `#release (${created.channelId})`);
-      assert.include(notice?.text ?? "", "invite-a invited you to this channel.\nTopic: Ship 1.2");
-      assert.include(notice?.text ?? "", "t3_channel_read");
+      assert.include(text, `#release (${created.channelId})`);
+      assert.include(
+        text,
+        '"Title of invite-a" <@invite-a> invited you to this channel.\nTopic: Ship 1.2\nEarlier messages (last 10 of 12; older ones with t3_channel_read):\n"Title of invite-a" <@invite-a>: note 3\n',
+      );
+      assert.include(text, "note 11\nthe user: Who checks the changelog?\n");
+      assert.notInclude(text, "note 2\n");
+      assert.notInclude(text, "after the invite");
+      const [entry] = yield* channels.pendingDelivery(member("invite-b"));
+      assert.deepStrictEqual([entry?.lastReadSeq, entry?.invitedBy], [12, null]);
 
       yield* reactor.recheck(member("invite-b"));
       yield* reactor.drain;
@@ -190,7 +204,7 @@ it.layer(layer)("ChannelDeliveryReactor", (it) => {
       assert.strictEqual(sentTo("tag-b").length, 0);
       // The author is idle but receives nothing of its own; the user's message reaches it.
       const [toAuthor] = sentTo("tag-a");
-      assert.include(toAuthor?.text ?? "", "user (");
+      assert.include(toAuthor?.text ?? "", "the user: Which branch?");
       assert.notInclude(toAuthor?.text ?? "", "CI is red.");
 
       const tagged = yield* channels.post(agent("tag-a"), {
@@ -202,7 +216,7 @@ it.layer(layer)("ChannelDeliveryReactor", (it) => {
       const [toWorking] = sentTo("tag-b");
       assert.strictEqual(toWorking?.mode, "auto");
       assert.include(toWorking?.text ?? "", "Which branch?");
-      assert.include(toWorking?.text ?? "", `tag-a (${tagged.message.id}): <@you> Please look`);
+      assert.include(toWorking?.text ?? "", '"Title of tag-a" <@tag-a>: <@you> Please look');
       assert.include(toWorking?.text ?? "", 'Members: the user, you, "Title of tag-a" <@tag-a>.');
       assert.notInclude(toWorking?.text ?? "", "after the tag");
       assert.strictEqual(yield* markerOf("tag-b"), tagged.message.seq);
@@ -240,13 +254,13 @@ it.layer(layer)("ChannelDeliveryReactor", (it) => {
       assert.match(
         text,
         new RegExp(
-          `#room-batch-a \\(${first.channel.channelId}\\)\\nMembers: [^\\n]+\\nbatch-a \\([^)]+\\): one\\nbatch-a \\([^)]+\\): three\\n`,
+          `#room-batch-a \\(${first.channel.channelId}\\)\\nMembers: [^\\n]+\\n"Title of batch-a" <@batch-a>: one\\n"Title of batch-a" <@batch-a>: three\\n`,
         ),
       );
       assert.match(
         text,
         new RegExp(
-          `#room-batch-c \\(${second.channel.channelId}\\)\\nMembers: [^\\n]+\\nuser \\([^)]+\\): two\\n`,
+          `#room-batch-c \\(${second.channel.channelId}\\)\\nMembers: [^\\n]+\\nthe user: two\\n`,
         ),
       );
       assert.include(text, "Reply in the channel if a message is for you");
@@ -279,6 +293,25 @@ it.layer(layer)("ChannelDeliveryReactor", (it) => {
       assert.include(text, "for your information");
       assert.include(text, "please check");
       assert.strictEqual(yield* markerOf("settled-b"), (markerBefore ?? 0) + 2);
+    }),
+  );
+
+  it.effect("<@here> skips a settled member and reaches a working one at once", () =>
+    Effect.gen(function* () {
+      const { channels, channel, deliverAll } = yield* setUp(["here-a", "here-b", "here-c"]);
+      threadStates.set("here-b", { runtimeMode: "full-access", working: false, settled: true });
+      threadStates.set("here-c", { runtimeMode: "full-access", working: true });
+
+      const here = yield* channels.post(agent("here-a"), { channel, text: "@here CI is red." });
+      assert.strictEqual(here.message.text, "<@here> CI is red.");
+      assert.deepStrictEqual(here.message.tags, [user, agent("here-c")]);
+      yield* deliverAll;
+      assert.strictEqual(sentTo("here-b").length, 0);
+      assert.include(sentTo("here-c")[0]?.text ?? "", "<@here> CI is red.");
+
+      yield* channels.post(agent("here-a"), { channel, text: "@channel Fixed." });
+      yield* deliverAll;
+      assert.include(sentTo("here-b")[0]?.text ?? "", "<@channel> Fixed.");
     }),
   );
 

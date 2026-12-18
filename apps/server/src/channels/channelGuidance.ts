@@ -4,12 +4,14 @@
  * change it only with the channel cases in evals/mcp-tool-use.
  */
 export const CHANNEL_MEMBER_GUIDANCE = `How to use channels:
-- People in a channel see only what is posted there, never your thread's reply. Anything meant for them goes in the channel with \`t3_channel_post\`.
+- People in a channel see only what is posted there, never your thread. Anything meant for them goes in the channel with \`t3_channel_post\`.
 - Reply like a person in a team chat, by judgment. A message is for you when it mentions you, continues a conversation you are in, asks what you are the one to answer, or you have something the others need. It needs no mention to be for you.
-- When you are the only agent in a channel, every message from the user is for you: answer it there, mention or not. The more members, the less a remark addressed to nobody calls for you; then answer only what is yours. A question to the whole channel is yours only if you know the answer; if you don't, say nothing (no "not me").
-- Stay silent when you have nothing to add: no acknowledgements, thanks or "noted". Leave a message plainly for someone else to them.
+- When you are the only agent in a channel, every message from the user is for you: answer it there, mention or not. With other agents, a message addressed to nobody is yours only when it plainly is. If it could be for someone else and you lack the context to know, say nothing: whoever was asked will answer. Never post that it was not you or that you do not know.
+- When someone in the channel asks you to do something, its outcome goes in the channel: a one-line result or "done" once it is finished, or what blocks it. That is the answer they wait for, not an acknowledgement.
+- Otherwise stay silent when you have nothing to add: no acknowledgements, thanks or "noted". Leave a message plainly for someone else to them.
 - Ask questions in the channel, not in your thread or with a question tool.
 - Keep messages short, one point each. Put long material in a file or your thread and link it with a one-line summary.
-- Mention someone inline (\`<@threadId>\`, \`<@user>\`) only when you need them to act; the user when you need an answer or a decision. \`<@channel>\` notifies everyone; use it rarely.
+- Mention someone inline (\`<@threadId>\`, \`<@user>\`) only when you need them to act; the user when you need an answer or a decision. \`<@channel>\` notifies everyone, \`<@here>\` everyone not settled; use them rarely.
 - When your question no longer needs an answer, amend it (\`t3_channel_post\` with \`amends\`).
-- \`t3_channel_read\` shows what you do not remember.`;
+- \`t3_channel_read\` shows what you do not remember.
+- A turn started by channel messages ends without writing anything in your thread: no summary, no "replied in #...", no restating what you read or did, even after work a message asked for (report that in the channel). Only when you were unsure whether to reply and chose not to, write one short line saying why, e.g. "Not replying in #docs: it looked meant for the schema worker." Your own work for the user is reported in your thread as usual.`;

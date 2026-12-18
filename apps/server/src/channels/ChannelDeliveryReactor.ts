@@ -84,14 +84,20 @@ const isMember = (participant: ChannelParticipant | UnknownUnionMember, member: 
   participant.environmentId === member.environmentId &&
   participant.threadId === member.threadId;
 
-const handleOf = (participant: ChannelParticipant | UnknownUnionMember, member: ChannelMemberRef) =>
-  participant instanceof UnknownUnionMember
-    ? participant.value
-    : participant.kind === "user"
-      ? "user"
-      : isMember(participant, member)
-        ? "you"
-        : participant.threadId;
+/** How a delivery names a participant: `the user`, `you`, or a member's title and mention token. */
+const nameOf = (
+  participant: ChannelParticipant | UnknownUnionMember,
+  reader: ChannelMemberRef,
+  members: ReadonlyArray<Pick<ChannelMember, "threadId" | "title">>,
+) => {
+  if (participant instanceof UnknownUnionMember) return participant.value;
+  if (participant.kind === "user") return "the user";
+  if (isMember(participant, reader)) return "you";
+  const title = members.find((candidate) => candidate.threadId === participant.threadId)?.title;
+  return title === undefined
+    ? `<@${participant.threadId}>`
+    : `${JSON.stringify(title)} <@${participant.threadId}>`;
+};
 
 export interface DeliveredChannel {
   readonly pending: Channels.PendingChannelDelivery;
@@ -130,34 +136,45 @@ export function channelDeliveryText(
       `#${pending.name} (${pending.channel.channelId})`,
       channelMembersLine(member, pending.members),
     ];
-    if (invite && pending.invitedBy !== null) {
-      const by = handleOf(pending.invitedBy, member);
-      lines.push(`${by === "user" ? "The user" : by} invited you to this channel.`);
-      if (pending.description.trim() !== "") {
-        lines.push(`Topic: ${indent(pending.description.trim())}`);
-      }
-      lines.push(
-        "Earlier messages are not shown; read them with t3_channel_read if you need them.",
-      );
-    }
-    for (const message of messages) {
+    const line = (message: ChannelMessage) => {
       const text =
         message.amendment === undefined
           ? message.text
           : message.amendment.text === ""
             ? "(withdrawn)"
             : `(amended) ${message.amendment.text}`;
-      lines.push(
-        `${handleOf(message.author, member)} (${message.id}): ${indent(channelTextFor(text, member))}`,
-      );
+      return `${nameOf(message.author, member, pending.members)}: ${indent(channelTextFor(text, member))}`;
+    };
+    if (invite && pending.invitedBy !== null) {
+      const by = nameOf(pending.invitedBy, member, pending.members);
+      lines.push(`${by === "the user" ? "The user" : by} invited you to this channel.`);
+      if (pending.description.trim() !== "") {
+        lines.push(`Topic: ${indent(pending.description.trim())}`);
+      }
+      // Context only: these were posted before the member joined and wake nothing.
+      const { earlier, earlierCount } = pending;
+      if (earlierCount > 0 && earlier.length === 0) {
+        lines.push(
+          `This environment has not received the channel's ${earlierCount} earlier messages yet; read them later with t3_channel_read.`,
+        );
+      } else if (earlier.length > 0) {
+        lines.push(
+          earlier.length < earlierCount
+            ? `Earlier messages (last ${earlier.length} of ${earlierCount}; older ones with t3_channel_read):`
+            : "Earlier messages:",
+          ...earlier.map(line),
+        );
+        if (messages.length > 0) lines.push("Since you joined:");
+      }
     }
+    lines.push(...messages.map(line));
     return lines.join("\n");
   });
   return [
     "T3 Code channels: new messages from your channels. Reply in the channel if a message is for you; your thread is not visible there.",
     ...sections,
     ...(truncated ? ["More unread messages wait; read them with t3_channel_read."] : []),
-    `Post with t3_channel_post; read a channel with t3_channel_read.\n${CHANNEL_MEMBER_GUIDANCE}`,
+    `Post with t3_channel_post; read a channel with t3_channel_read. End this turn without writing anything in your thread.\n${CHANNEL_MEMBER_GUIDANCE}`,
   ].join("\n\n");
 }
 
@@ -166,6 +183,7 @@ function planChannelDelivery(
   member: ChannelMemberRef,
   pending: ReadonlyArray<Channels.PendingChannelDelivery>,
   working: boolean,
+  settled: boolean,
 ): { readonly channels: ReadonlyArray<DeliveredChannel>; readonly truncated: boolean } {
   const channels: Array<DeliveredChannel> = [];
   let used = 0;
@@ -174,9 +192,20 @@ function planChannelDelivery(
     if (truncated) break;
     if (entry.deliveryHeld) continue;
     const invite = entry.invitedBy !== null;
+    if (invite) {
+      for (const message of entry.earlier)
+        used += (message.amendment?.text ?? message.text).length + 200;
+    }
     // A tag is delivered at once with the context before it; the rest waits until work ends.
+    // A channel owned elsewhere leaves `<@here>` for this environment to resolve: it tags every
+    // member here that is not settled.
+    const hereTags = !settled && entry.channel.ownerEnvironmentId !== member.environmentId;
     const lastTag = working
-      ? entry.messages.findLastIndex((message) => message.tags.some((tag) => isMember(tag, member)))
+      ? entry.messages.findLastIndex(
+          (message) =>
+            message.tags.some((tag) => isMember(tag, member)) ||
+            (hereTags && !isMember(message.author, member) && message.text.includes("<@here>")),
+        )
       : entry.messages.length - 1;
     const candidates = entry.messages.slice(0, lastTag + 1);
     if (candidates.length === 0 && !invite) continue;
@@ -263,7 +292,12 @@ export const make = Effect.gen(function* () {
     }
     if (shell.archivedAt !== null) return false;
     const current = memberships.filter((entry) => entry.permissionLevel === shell.runtimeMode);
-    const plan = planChannelDelivery(member, current, memberHoldsUntagged(shell));
+    const plan = planChannelDelivery(
+      member,
+      current,
+      memberHoldsUntagged(shell),
+      shell.settledOverride === "settled",
+    );
     if (plan.channels.length === 0) return false;
     const silent = plan.channels.every((entry) => entry.messages.length === 0 && !entry.invite);
     if (silent) {

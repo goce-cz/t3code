@@ -1,6 +1,8 @@
 import {
   ChannelId,
   ChannelMessageId,
+  ChannelSyncEnvelope,
+  EnvironmentId,
   IsoDateTime,
   NonNegativeInt,
   OrchestratorMcpFailure,
@@ -48,6 +50,9 @@ const CreateTool = Tool.make("t3_channel_create", {
     description: Schema.String.check(Schema.isMaxLength(500)).annotate({
       description: "One line.",
     }),
+    owner: Schema.optional(EnvironmentId).annotate({
+      description: "Linked environment to own it; default yours.",
+    }),
   }),
   success: Schema.Struct({ channelId: ChannelId, name: Schema.String }),
   failure: OrchestratorMcpFailure,
@@ -63,7 +68,7 @@ const CreateTool = Tool.make("t3_channel_create", {
 // Readonly like send_to_user: it only talks, so plan mode may ask its questions here.
 const PostTool = Tool.make("t3_channel_post", {
   description:
-    "Post to a channel; its people see only posts, not your thread. Reply when a message is for you; never just acknowledge or thank. Short, one point; link long material. Mention inline to notify: `<@threadId>` a member, `<@user>` the user (an answer or decision), `<@channel>` everyone, rarely. `amends`: your earlier message's id, e.g. a question no longer needing an answer; it notifies no one new.",
+    "Post to a channel; its people see only posts, not your thread. Reply when a message is for you; never just acknowledge or thank. Short, one point; link long material. Mention inline to notify: `<@threadId>` a member, `<@user>` the user (an answer or decision), `<@channel>` everyone, `<@here>` everyone not settled, rarely. `amends`: your earlier message's id, e.g. a question no longer needing an answer; it notifies no one new.",
   parameters: Schema.Struct({
     channel: ChannelId,
     text: Schema.String.check(Schema.isMaxLength(100_000)),
@@ -135,6 +140,9 @@ const MembersTool = Tool.make("t3_channel_members", {
     channel: ChannelId,
     action: Schema.Literals(["list", "invite", "remove", "leave"]),
     threadId: Schema.optional(ThreadId),
+    environment: Schema.optional(EnvironmentId).annotate({
+      description: "The thread's linked environment, if not yours.",
+    }),
   }),
   success: Schema.Union([
     Schema.Struct({ members: Schema.Array(ChannelMember) }),
@@ -151,4 +159,20 @@ const MembersTool = Tool.make("t3_channel_members", {
   .annotate(Tool.OpenWorld, false)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
-export const ChannelToolkit = Toolkit.make(CreateTool, PostTool, ReadTool, MembersTool);
+// One environment calls this on another over a link it holds; no agent is offered it.
+const SyncTool = Tool.make("t3_channel_sync", {
+  description:
+    "Exchange channel changes with this environment: the caller's mirrored changes and owned state in, this side's out.",
+  parameters: ChannelSyncEnvelope,
+  success: ChannelSyncEnvelope,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies,
+})
+  .annotate(Tool.Title, "Sync channels")
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true)
+  .annotate(Tool.OpenWorld, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.linkedCallersOnly);
+
+export const ChannelToolkit = Toolkit.make(CreateTool, PostTool, ReadTool, MembersTool, SyncTool);

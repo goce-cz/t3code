@@ -9,10 +9,10 @@ const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&
 // A bare mention stands alone: not inside a word, an address or a token.
 const BARE_BEFORE = String.raw`(?<![\p{L}\p{N}_.<@])`;
 const BARE_AFTER = String.raw`(?![\p{L}\p{N}_-])`;
-const BARE_KEYWORD = new RegExp(`${BARE_BEFORE}@(user|channel)${BARE_AFTER}`, "giu");
+const BARE_KEYWORD = new RegExp(`${BARE_BEFORE}@(user|channel|here)${BARE_AFTER}`, "giu");
 
 /**
- * Writes the lenient forms agents use as tokens: bare `@user` and `@channel`, and `@threadId`
+ * Writes the lenient forms agents use as tokens: bare `@user`, `@channel` and `@here`, and `@threadId`
  * for a current member's exact thread id. Keyword tokens are lowercased.
  */
 export function normalizeChannelMentions(
@@ -22,7 +22,9 @@ export function normalizeChannelMentions(
   let next = text
     .replace(channelMentionPattern(), (token, target: string) => {
       const keyword = target.toLowerCase();
-      return keyword === "user" || keyword === "channel" ? `<@${keyword}>` : token;
+      return keyword === "user" || keyword === "channel" || keyword === "here"
+        ? `<@${keyword}>`
+        : token;
     })
     .replace(BARE_KEYWORD, (_, keyword: string) => `<@${keyword.toLowerCase()}>`);
   // Longest first, so an id that prefixes another does not take its mention.
@@ -42,12 +44,14 @@ const participantKey = (participant: ChannelParticipant) =>
 
 /**
  * Who the tokens in `text` tag, in order and once each, never the author. `<@channel>` tags every
- * member, and the user too when an agent writes it. A thread that is not a member is no tag.
+ * member, and the user too when an agent writes it; `<@here>` likewise, but only the members
+ * `here` accepts (not settled, known here). A thread that is not a member is no tag.
  */
 export function channelMentionTags(
   text: string,
   author: ChannelParticipant,
   members: ReadonlyArray<ChannelMemberRef>,
+  here: (member: ChannelMemberRef) => boolean = () => false,
 ): ReadonlyArray<ChannelParticipant> {
   const tags = new Map<string, ChannelParticipant>();
   const add = (participant: ChannelParticipant) => {
@@ -56,9 +60,11 @@ export function channelMentionTags(
   };
   for (const [, target] of text.matchAll(channelMentionPattern())) {
     if (target === "user") add({ kind: "user" });
-    else if (target === "channel") {
+    else if (target === "channel" || target === "here") {
       if (author.kind === "agent") add({ kind: "user" });
-      for (const member of members) add({ kind: "agent", ...member });
+      for (const member of members) {
+        if (target === "channel" || here(member)) add({ kind: "agent", ...member });
+      }
     } else {
       const member = members.find((candidate) => candidate.threadId === target);
       if (member !== undefined) add({ kind: "agent", ...member });

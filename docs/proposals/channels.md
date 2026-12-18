@@ -246,8 +246,9 @@ Tools on the built-in `t3-code` MCP server, next to the thread tools:
 - `channel_invite`: add another agent (thread) to a channel the caller is a member of. An agent
   that hands part of a task to another agent brings it into the task's channel this way. The
   invited agent gets a message that it was invited, by whom, and the channel's name and topic.
-  Messages are delivered to it from that moment on. The earlier history is not pushed to it, but
-  it can read all of it with `channel_read` when it needs to.
+  The notice carries the last ten messages before it joined, as context that wakes nothing and
+  counts as read; messages are delivered to it from that moment on, and `channel_read` reaches
+  older ones.
 - `channel_leave` and `channel_remove`: leave a channel, or remove another agent from it.
 
 Nobody joins a channel automatically. A delegated subagent is a member of its parent's channel
@@ -303,9 +304,9 @@ This is a reading of the current code, not a finished design.
 
 1. **Provider-native subagents.** They are read-only today and cannot be messaged. Can they be
    members at all, or do they speak only through their parent?
-2. **Cross-machine mechanics.** How a post
-   from the owning side wakes a member on the linked side when links are set up in one direction
-   only, and what members see while the owning environment is offline.
+2. **Cross-machine mechanics.** Decided in channels-plan.md, "Slice 5: cross-machine design": the
+   environment holding the link drives a sync in both directions, and a member's environment
+   keeps a mirror that works while the owner is offline.
 3. **The in-thread question tool.** Agents ask structured questions in a thread today (pending
    requests, shown as "needs input"). Channel questions are plain messages that tag the user, so
    the agent instructions have to steer channel members away from that tool.
