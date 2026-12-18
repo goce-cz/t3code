@@ -55,6 +55,7 @@ import * as RemoteOpenTargets from "../src/environment/RemoteOpenTargets.ts";
 import * as ServerEnvironment from "../src/environment/ServerEnvironment.ts";
 import * as EnvironmentTheme from "../src/environmentTheme.ts";
 import * as HomeWidgets from "../src/homeWidgets.ts";
+import * as Channels from "../src/channels/ChannelService.ts";
 import * as GitWorkflowService from "../src/git/GitWorkflowService.ts";
 import * as Keybindings from "../src/keybindings.ts";
 import * as EventLoopMonitor from "../src/observability/EventLoopMonitor.ts";
@@ -776,6 +777,7 @@ export function makeWireBenchmarkServicesLayer(input: WireBenchmarkServicesInput
 
   return Layer.mergeAll(
     ThreadLaunchService.layer,
+    Channels.layerMemory,
     layerThreadWorktreeRestore,
     VcsStatusBroadcaster.layer.pipe(
       Layer.provide(

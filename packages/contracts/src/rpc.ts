@@ -502,6 +502,28 @@ import {
   HomeWidgetListResult,
 } from "./homeWidget.ts";
 import {
+  ChannelAmendInput,
+  ChannelCreateInput,
+  ChannelError,
+  ChannelHistoryInput,
+  ChannelInput,
+  ChannelMarkReadInput,
+  ChannelMember,
+  ChannelMemberInput,
+  ChannelMessage,
+  ChannelMessagesPage,
+  ChannelPostInput,
+  ChannelPostResult,
+  ChannelSetArchivedInput,
+  ChannelSetMutedInput,
+  ChannelSetPinnedInput,
+  ChannelShell,
+  ChannelStreamEvent,
+  ChannelsStreamEvent,
+  ChannelsSubscribeInput,
+  ChannelUpdateInput,
+} from "./channel.ts";
+import {
   SecretRequestAnswerInput,
   SecretRequestError,
   SecretStorePastedInput,
@@ -718,6 +740,21 @@ export const WS_METHODS = {
   homeWidgetsSubscribe: "homeWidgets.subscribe",
   homeWidgetsDelete: "homeWidgets.delete",
   homeWidgetsApplyEdits: "homeWidgets.applyEdits",
+  channelsSubscribe: "channels.subscribe",
+  channelsSubscribeChannel: "channels.subscribeChannel",
+  channelsHistory: "channels.history",
+  channelsCreate: "channels.create",
+  channelsPost: "channels.post",
+  channelsAmend: "channels.amend",
+  channelsUpdate: "channels.update",
+  channelsSetMuted: "channels.setMuted",
+  channelsSetPinned: "channels.setPinned",
+  channelsSetArchived: "channels.setArchived",
+  channelsDelete: "channels.delete",
+  channelsMarkRead: "channels.markRead",
+  channelsInviteMember: "channels.inviteMember",
+  channelsRemoveMember: "channels.removeMember",
+  channelsReleaseHold: "channels.releaseHold",
   scheduledTasksUpsert: "scheduledTasks.upsert",
   scheduledTasksSetEnabled: "scheduledTasks.setEnabled",
   scheduledTasksDelete: "scheduledTasks.delete",
@@ -2708,6 +2745,93 @@ const WsHomeWidgetsApplyEditsRpc = Rpc.make(WS_METHODS.homeWidgetsApplyEdits, {
   error: Schema.Union([HomeWidgetError, EnvironmentAuthorizationError]),
 });
 
+const ChannelRpcError = Schema.Union([ChannelError, EnvironmentAuthorizationError]);
+
+const WsChannelsSubscribeRpc = Rpc.make(WS_METHODS.channelsSubscribe, {
+  payload: ChannelsSubscribeInput,
+  success: ChannelsStreamEvent,
+  error: ChannelRpcError,
+  stream: true,
+});
+
+const WsChannelsSubscribeChannelRpc = Rpc.make(WS_METHODS.channelsSubscribeChannel, {
+  payload: ChannelInput,
+  success: ChannelStreamEvent,
+  error: ChannelRpcError,
+  stream: true,
+});
+
+const WsChannelsHistoryRpc = Rpc.make(WS_METHODS.channelsHistory, {
+  payload: ChannelHistoryInput,
+  success: ChannelMessagesPage,
+  error: ChannelRpcError,
+});
+
+const WsChannelsCreateRpc = Rpc.make(WS_METHODS.channelsCreate, {
+  payload: ChannelCreateInput,
+  success: ChannelShell,
+  error: ChannelRpcError,
+});
+
+const WsChannelsPostRpc = Rpc.make(WS_METHODS.channelsPost, {
+  payload: ChannelPostInput,
+  success: ChannelPostResult,
+  error: ChannelRpcError,
+});
+
+const WsChannelsAmendRpc = Rpc.make(WS_METHODS.channelsAmend, {
+  payload: ChannelAmendInput,
+  success: ChannelMessage,
+  error: ChannelRpcError,
+});
+
+const WsChannelsUpdateRpc = Rpc.make(WS_METHODS.channelsUpdate, {
+  payload: ChannelUpdateInput,
+  success: ChannelShell,
+  error: ChannelRpcError,
+});
+
+const WsChannelsSetMutedRpc = Rpc.make(WS_METHODS.channelsSetMuted, {
+  payload: ChannelSetMutedInput,
+  error: ChannelRpcError,
+});
+
+const WsChannelsSetPinnedRpc = Rpc.make(WS_METHODS.channelsSetPinned, {
+  payload: ChannelSetPinnedInput,
+  error: ChannelRpcError,
+});
+
+const WsChannelsSetArchivedRpc = Rpc.make(WS_METHODS.channelsSetArchived, {
+  payload: ChannelSetArchivedInput,
+  error: ChannelRpcError,
+});
+
+const WsChannelsDeleteRpc = Rpc.make(WS_METHODS.channelsDelete, {
+  payload: ChannelInput,
+  error: ChannelRpcError,
+});
+
+const WsChannelsMarkReadRpc = Rpc.make(WS_METHODS.channelsMarkRead, {
+  payload: ChannelMarkReadInput,
+  error: ChannelRpcError,
+});
+
+const WsChannelsInviteMemberRpc = Rpc.make(WS_METHODS.channelsInviteMember, {
+  payload: ChannelMemberInput,
+  success: ChannelMember,
+  error: ChannelRpcError,
+});
+
+const WsChannelsRemoveMemberRpc = Rpc.make(WS_METHODS.channelsRemoveMember, {
+  payload: ChannelMemberInput,
+  error: ChannelRpcError,
+});
+
+const WsChannelsReleaseHoldRpc = Rpc.make(WS_METHODS.channelsReleaseHold, {
+  payload: ChannelInput,
+  error: ChannelRpcError,
+});
+
 const WsGuestShareCreateRpc = Rpc.make(WS_METHODS.guestShareCreate, {
   payload: GuestShareCreateInput,
   success: GuestShareCreateResult,
@@ -2871,6 +2995,21 @@ export const WsRpcGroup = RpcGroup.make(
   WsHomeWidgetsSubscribeRpc,
   WsHomeWidgetsDeleteRpc,
   WsHomeWidgetsApplyEditsRpc,
+  WsChannelsSubscribeRpc,
+  WsChannelsSubscribeChannelRpc,
+  WsChannelsHistoryRpc,
+  WsChannelsCreateRpc,
+  WsChannelsPostRpc,
+  WsChannelsAmendRpc,
+  WsChannelsUpdateRpc,
+  WsChannelsSetMutedRpc,
+  WsChannelsSetPinnedRpc,
+  WsChannelsSetArchivedRpc,
+  WsChannelsDeleteRpc,
+  WsChannelsMarkReadRpc,
+  WsChannelsInviteMemberRpc,
+  WsChannelsRemoveMemberRpc,
+  WsChannelsReleaseHoldRpc,
   WsScheduledTasksUpsertRpc,
   WsScheduledTasksSetEnabledRpc,
   WsScheduledTasksDeleteRpc,

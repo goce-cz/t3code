@@ -1,0 +1,233 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import { assert, it } from "@effect/vitest";
+import {
+  type ChannelRef,
+  EnvironmentId,
+  type OrchestrationV2ThreadShell,
+  type RuntimeMode,
+  ThreadId,
+} from "@t3tools/contracts";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as Layer from "effect/Layer";
+import * as Stream from "effect/Stream";
+
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import * as Channels from "./ChannelService.ts";
+
+const environmentId = EnvironmentId.make("environment-local");
+const threadModes: Record<string, RuntimeMode> = {
+  "thread-full-a": "full-access",
+  "thread-full-b": "full-access",
+  "thread-auto": "auto",
+};
+const agent = (threadId: string) => ({
+  kind: "agent" as const,
+  environmentId,
+  threadId: ThreadId.make(threadId),
+});
+const member = (threadId: string) => ({ environmentId, threadId: ThreadId.make(threadId) });
+const user = { kind: "user" as const };
+
+const layer = Channels.layerMemory.pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      NodeCrypto.layerSecureRandom,
+      Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
+        getEnvironmentId: Effect.succeed(environmentId),
+      }),
+      Layer.succeed(ThreadManagement.ThreadManagementService, {
+        getThreadShell: (threadId: ThreadId) =>
+          Effect.succeed(
+            threadModes[threadId] === undefined
+              ? null
+              : ({
+                  id: threadId,
+                  title: `Title of ${threadId}`,
+                  runtimeMode: threadModes[threadId],
+                } as unknown as OrchestrationV2ThreadShell),
+          ),
+      } as unknown as ThreadManagement.ThreadManagementService["Service"]),
+    ),
+  ),
+);
+
+const shellOf = (channel: ChannelRef) =>
+  Effect.gen(function* () {
+    const channels = yield* Channels.ChannelService;
+    const [first] = yield* channels.subscribeChannels().pipe(Stream.take(1), Stream.runCollect);
+    assert(first?.type === "snapshot");
+    const shell = first.channels.find((candidate) => candidate.channelId === channel.channelId);
+    assert(shell !== undefined);
+    return shell;
+  });
+
+it.layer(layer)("ChannelService", (it) => {
+  it.effect("keeps members to the channel's mode and counts the user's unread messages", () =>
+    Effect.gen(function* () {
+      const channels = yield* Channels.ChannelService;
+      const created = yield* channels.create(user, {
+        ownerEnvironmentId: environmentId,
+        name: "release",
+        description: "Ship 1.2",
+        permissionLevel: "full-access",
+      });
+      const channel = { ownerEnvironmentId: environmentId, channelId: created.channelId };
+
+      yield* channels.inviteMember(user, { channel, member: member("thread-full-a") });
+      const refused = yield* channels
+        .inviteMember(agent("thread-full-a"), { channel, member: member("thread-auto") })
+        .pipe(Effect.flip);
+      assert.include(refused.message, "exactly the channel's mode");
+      const outsider = yield* channels
+        .post(agent("thread-auto"), { channel, text: "hi", tags: [] })
+        .pipe(Effect.flip);
+      assert.include(outsider.message, "Only members");
+      const untaggable = yield* channels
+        .post(agent("thread-full-a"), { channel, text: "hi", tags: [agent("thread-full-b")] })
+        .pipe(Effect.flip);
+      assert.include(untaggable.message, "not a member");
+
+      const question = yield* channels.post(agent("thread-full-a"), {
+        channel,
+        text: "Which branch?",
+        tags: [user],
+      });
+      yield* channels.post(agent("thread-full-a"), { channel, text: "Tests pass.", tags: [] });
+      const unread = yield* shellOf(channel);
+      assert.deepStrictEqual(
+        [unread.memberCount, unread.unreadCount, unread.unreadTagCount],
+        [1, 2, 1],
+      );
+
+      // A muted channel still reports its unread tags; the client decides what to show.
+      yield* channels.setMuted(channel, true);
+      assert.strictEqual((yield* shellOf(channel)).unreadTagCount, 1);
+      yield* channels.markRead({ channel });
+      const read = yield* shellOf(channel);
+      assert.deepStrictEqual([read.muted, read.unreadCount, read.unreadTagCount], [true, 0, 0]);
+
+      const notAuthor = yield* channels
+        .amend(user, { channel, messageId: question.message.id, text: "x" })
+        .pipe(Effect.flip);
+      assert.include(notAuthor.message, "Only the author");
+      const amended = yield* channels.amend(agent("thread-full-a"), {
+        channel,
+        messageId: question.message.id,
+        text: "Answered above, no need.",
+      });
+      assert.strictEqual(amended.text, "Which branch?");
+      assert.strictEqual(amended.amendment?.text, "Answered above, no need.");
+
+      const own = yield* channels.create(agent("thread-auto"), {
+        ownerEnvironmentId: environmentId,
+        name: "auto work",
+        description: "",
+      });
+      assert.deepStrictEqual([own.permissionLevel, own.memberCount], ["auto", 1]);
+
+      const foreign = yield* channels
+        .post(user, {
+          channel: { ...channel, ownerEnvironmentId: EnvironmentId.make("environment-peer") },
+          text: "hi",
+          tags: [],
+        })
+        .pipe(Effect.flip);
+      assert.include(foreign.message, "owned by this environment");
+    }),
+  );
+
+  it.effect("holds delivery after 20 agent messages in a row until the user releases it", () =>
+    Effect.gen(function* () {
+      const channels = yield* Channels.ChannelService;
+      const created = yield* channels.create(agent("thread-full-a"), {
+        ownerEnvironmentId: environmentId,
+        name: "storm",
+        description: "",
+      });
+      const channel = { ownerEnvironmentId: environmentId, channelId: created.channelId };
+      yield* channels.inviteMember(agent("thread-full-a"), {
+        channel,
+        member: member("thread-full-b"),
+      });
+      const postAs = (threadId: string, count: number) =>
+        Effect.forEach(Array.from({ length: count }), () =>
+          channels.post(agent(threadId), { channel, text: "reply", tags: [] }),
+        );
+
+      const subscribed = yield* Deferred.make<void>();
+      const holdEvents = yield* channels.subscribeChannel(channel).pipe(
+        Stream.tap(() => Deferred.succeed(subscribed, undefined)),
+        Stream.filter((event) => event.type === "hold.changed"),
+        Stream.take(2),
+        Stream.runCollect,
+        Effect.forkChild,
+      );
+      yield* Deferred.await(subscribed);
+
+      const beforeReset = yield* postAs("thread-full-a", 19);
+      assert.isFalse(beforeReset.at(-1)?.deliveryHeld);
+      yield* channels.post(user, { channel, text: "Keep it short.", tags: [] });
+      const afterReset = yield* postAs("thread-full-b", 19);
+      assert.isFalse(afterReset.at(-1)?.deliveryHeld);
+      const [tripped] = yield* postAs("thread-full-a", 1);
+      assert.isTrue(tripped?.deliveryHeld);
+      const [stillPosted] = yield* postAs("thread-full-b", 1);
+      assert.isTrue(stillPosted?.deliveryHeld);
+      assert.isTrue((yield* shellOf(channel)).deliveryHeld);
+
+      yield* channels.releaseHold(channel);
+      assert.isFalse((yield* shellOf(channel)).deliveryHeld);
+      assert.deepStrictEqual(
+        [...(yield* Fiber.join(holdEvents))],
+        [
+          { type: "hold.changed", deliveryHeld: true },
+          { type: "hold.changed", deliveryHeld: false },
+        ],
+      );
+    }),
+  );
+
+  it.effect("pages history by count and by bytes", () =>
+    Effect.gen(function* () {
+      const channels = yield* Channels.ChannelService;
+      const created = yield* channels.create(user, {
+        ownerEnvironmentId: environmentId,
+        name: "long",
+        description: "",
+        permissionLevel: "full-access",
+      });
+      const channel = { ownerEnvironmentId: environmentId, channelId: created.channelId };
+      yield* Effect.forEach(Array.from({ length: 60 }), (_, index) =>
+        channels.post(user, { channel, text: `message ${index + 1}`, tags: [] }),
+      );
+
+      const [snapshot] = yield* channels
+        .subscribeChannel(channel)
+        .pipe(Stream.take(1), Stream.runCollect);
+      assert(snapshot?.type === "snapshot");
+      assert.deepStrictEqual(
+        [snapshot.messages.length, snapshot.messages[0]?.seq, snapshot.before],
+        [50, 11, 11],
+      );
+      const older = yield* channels.history(channel, 11);
+      assert.deepStrictEqual(
+        [older.messages.length, older.messages[0]?.text, older.before],
+        [10, "message 1", null],
+      );
+
+      const large = "x".repeat(30 * 1024);
+      yield* Effect.forEach([1, 2, 3], () =>
+        channels.post(user, { channel, text: large, tags: [] }),
+      );
+      const bounded = yield* channels.history(channel, 64);
+      assert.deepStrictEqual(
+        bounded.messages.map((message) => message.seq),
+        [62, 63],
+      );
+      assert.strictEqual(bounded.before, 62);
+    }),
+  );
+});
