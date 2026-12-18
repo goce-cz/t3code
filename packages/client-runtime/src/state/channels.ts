@@ -613,7 +613,7 @@ export function inviteChannelReference(
 
 /**
  * Threads of the channel's environment that are not members, for the `@` menu below the members:
- * the composer's own thread matches, which need a query.
+ * the composer's own thread matches, or the most recent ones before anything is typed.
  */
 export function channelInviteCandidates(
   input: {
@@ -639,6 +639,7 @@ export function channelInviteCandidates(
       excludeThreadId: null,
       query: input.query,
       now: input.now,
+      recentWhenEmpty: true,
     },
     resolve,
   );

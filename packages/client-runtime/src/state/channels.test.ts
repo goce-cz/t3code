@@ -460,15 +460,16 @@ describe("planChannelMarkRead", () => {
       now: Date.parse("2026-10-02T00:00:00.000Z"),
     });
     expect(items.map((item) => item.thread.threadId)).toEqual(["other"]);
+    // Before anything is typed, non-members are still offered so they can be invited.
     expect(
       channelInviteCandidates({
-        shells: [thread("other", "Review docs")],
+        shells: [thread("member", "Review bot"), thread("other", "Review docs")],
         environmentId,
-        members: [],
+        members: [{ environmentId, threadId: ThreadId.make("member") }],
         query: "",
         now: 0,
-      }),
-    ).toEqual([]);
+      }).map((item) => item.thread.threadId),
+    ).toEqual(["other"]);
   });
 
   it("prompts to invite a written reference until it joins, is deleted or turned down", () => {

@@ -9,14 +9,7 @@ import {
   type ChannelReaction,
 } from "@t3tools/contracts";
 import { select, useGT } from "gt-react";
-import {
-  CheckCheckIcon,
-  CheckIcon,
-  ClockIcon,
-  ThumbsDownIcon,
-  ThumbsUpIcon,
-  type LucideIcon,
-} from "lucide-react";
+import { CheckIcon, ThumbsDownIcon, ThumbsUpIcon, type LucideIcon } from "lucide-react";
 
 import { cn } from "~/lib/utils";
 import { Button } from "../ui/button";
@@ -64,19 +57,18 @@ export function ChannelReactionPills(props: {
                 <span dir="auto" className="truncate">
                   {nameOf(reactor)}
                 </span>
-                {reactor.delivered === true ? (
-                  <CheckCheckIcon
-                    role="img"
-                    aria-label={gt`Reached the author`}
-                    className="size-3 shrink-0"
-                  />
-                ) : reactor.delivered === false ? (
-                  <ClockIcon
-                    role="img"
-                    aria-label={gt`Not delivered to the author yet`}
-                    className="size-3 shrink-0 opacity-60"
-                  />
-                ) : null}
+                {reactor.delivered === undefined ? null : (
+                  <span className="shrink-0 opacity-60">
+                    {reactor.delivered
+                      ? gt({
+                          context: "after a name: this reaction has reached the message's author",
+                        })`· delivered`
+                      : gt({
+                          context:
+                            "after a name: this reaction has not reached the message's author yet",
+                        })`· not delivered yet`}
+                  </span>
+                )}
               </li>
             ))}
           </ul>

@@ -51,10 +51,8 @@ it("shows a pill per kind with who reacted, and toggles the user's own", async (
   await expect.element(checked).toHaveAttribute("aria-pressed", "true");
   await userEvent.hover(checked);
   // The tooltip lists only who reacted, and whether each reaction reached the author yet.
-  await expect.element(page.getByRole("img", { name: "Reached the author" })).toBeVisible();
-  await expect
-    .element(page.getByRole("img", { name: "Not delivered to the author yet" }))
-    .toBeVisible();
+  await expect.element(page.getByText("· delivered", { exact: true })).toBeVisible();
+  await expect.element(page.getByText("· not delivered yet", { exact: true })).toBeVisible();
   await expect
     .element(page.getByText("Reviewer reacted with a check mark"))
     .not.toBeInTheDocument();

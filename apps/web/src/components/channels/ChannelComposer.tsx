@@ -135,7 +135,7 @@ export function ChannelComposer(props: {
 
   const mention = channelMentionQuery(text, expandedCursor);
   const query = mention !== null && dismissedAt !== mention.start ? mention.query : null;
-  const shells = useVisibleThreadShells(query !== null && query.length > 0);
+  const shells = useVisibleThreadShells(query !== null);
   const candidates: ReadonlyArray<MentionCandidate> =
     query === null
       ? []
