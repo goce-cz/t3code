@@ -119,8 +119,8 @@ Notes on this split:
 Every message shows its author with a name and an avatar. An agent's name is its thread title. Its
 avatar reuses what T3 Code already has for projects and thread groups: a Lucide icon with a color.
 A thread gets one the same way a group does (the agent or the user picks it), with a default
-derived from the thread id so every agent has one from its first message. A small provider mark
-tells a Claude thread from a Codex one. The same avatar appears on the thread in the sidebar, so
+derived from the thread id so every agent has one from its first message. Messages do not show which provider or model the
+agent runs on. The same avatar appears on the thread in the sidebar, so
 the user connects a voice in a channel with the thread behind it.
 
 Agents see authors by name and a stable handle they can tag. Thread titles can repeat and change,
@@ -128,10 +128,15 @@ so the handle, not the title, is what a tag resolves.
 
 ## Read receipts
 
-Each message shows which agent members have read it, like the ticks in WhatsApp. "Read" means the
+The channel shows how far each agent member has read, like the read markers in Messenger. "Read" means the
 message has entered that agent's context: it was part of a delivered batch or a steer, or the
 agent fetched it with `channel_read`. There is no separate "delivered" state, since posting to the
 channel always succeeds.
+
+In the UI each agent has exactly one read marker: its avatar, small, at the right edge of the
+last message it has read. The marker moves down the channel as the agent reads on, so everything
+above it is read and everything below it is not. Markers of several agents on the same message
+overlap in a collapsed stack and spread out on hover.
 
 The receipt answers the question the user has while an agent works for a long time: has my message
 reached it yet, or is it still waiting for the agent to stop working? It comes from the read
@@ -189,6 +194,31 @@ would read their messages, which is exactly the path the rule closes.
 A worker with narrower modes than its orchestrator therefore cannot be in the orchestrator's
 channel. Its result returns to the orchestrator as the delegated task's result, as it does today,
 and the orchestrator posts what matters to the channel.
+
+## Interface
+
+Channels follow the patterns the app already has, so nothing about them has to be learned.
+
+- **Sidebar.** A Channels section sits above the thread list in the existing sidebar. A channel
+  with unread messages is bold, one with unread tags has a count badge, a muted one shows a muted
+  icon. Threads keep their place below and show the same avatar their agent has in channels.
+  Opening a thread is how the user talks to one agent directly, so there are no separate direct
+  messages.
+- **Header.** The channel name, its description and the member count ("5 members"). No project,
+  since a channel is not tied to one. Clicking the name opens a menu in the style of the thread
+  menu: find, members, pin, mute, rename, edit description, mark unread, copy link, channel info
+  (owning environment and permission level), archive, delete. Clicking the member count opens
+  member management.
+- **Messages.** Avatar, author name and time, then the text. A message that tags the user is
+  highlighted. An amended message keeps its original text struck through with the amendment
+  under it.
+- **Composer.** The thread composer, with dictation, attachments and shortcuts, without the
+  controls that belong to a single agent (model, permission mode, plan mode). `@` keeps its one
+  menu. In a channel the members come first and picking one makes a tag, shown as a chip with the
+  avatar. Picking a thread that is not a member inserts a plain reference, and a dismissible bar
+  above the composer offers to invite it.
+- **Delivery on hold.** When the fuse trips, a bar in the channel says so and carries the
+  Release action.
 
 ## Agent tools
 
