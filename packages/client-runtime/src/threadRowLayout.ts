@@ -42,6 +42,13 @@ export const SIDEBAR_ROW_ITEMS = [
     })`Time and status`,
   },
   { id: "spacer", label: msg({ context: "flexible empty space in a layout" })`Spacer` },
+  // Shows the thread's status as a badge, so the status leaves the time's place.
+  {
+    id: "avatar",
+    label: msg({
+      context: "a thread's avatar picture, with its status shown on it",
+    })`Avatar and status`,
+  },
 ] as const satisfies ReadonlyArray<{ readonly id: SidebarRowItemId; readonly label: unknown }>;
 
 /** The forms an item can take, in their default-first order; empty for items with one look. */
@@ -82,7 +89,7 @@ export const MOBILE_DEFAULT_STORED_LAYOUT: DefaultStoredSidebarRowLayout = {
   top: ["projectIcon", "title:wrap", "time"],
   middle: [],
   bottom: ["environment:wide", "spacer", "pullRequest", "agents"],
-  hidden: ["projectName", "branch:wide", "terminals", "subagents", "issues"],
+  hidden: ["projectName", "branch:wide", "terminals", "subagents", "issues", "avatar"],
   keep: ["middle", "bottom"],
 };
 
@@ -125,12 +132,23 @@ export function resolveSidebarRowLayout(
       if (token) place(line, token);
     }
   }
-  // Items a saved layout never mentions, such as ones added later, take their default line.
+  // Items a saved layout never mentions, such as ones added later, take their default place: before
+  // the item they precede by default, wherever the layout put it, so a new leading item still leads.
   for (const line of SIDEBAR_ROW_LINES) {
-    for (const value of defaults[line]) {
-      const token = parseToken(value);
-      if (token && token.id !== "spacer") place(line, token);
-    }
+    const defaultTokens = defaults[line].flatMap((value) => parseToken(value) ?? []);
+    defaultTokens.forEach((token, index) => {
+      if (token.id === "spacer" || placed.has(token.id)) return;
+      placed.add(token.id);
+      const follower = defaultTokens
+        .slice(index + 1)
+        .find((next) => next.id !== "spacer" && placed.has(next.id));
+      const target = (["top", "middle", "bottom"] as const).find((candidate) =>
+        layout[candidate].some((placedToken) => placedToken.id === follower?.id),
+      );
+      const tokens = layout[target ?? line];
+      const at = tokens.findIndex((placedToken) => placedToken.id === follower?.id);
+      tokens.splice(at < 0 ? tokens.length : at, 0, { ...token, key: token.id });
+    });
   }
   return layout;
 }

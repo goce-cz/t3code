@@ -2424,6 +2424,7 @@
   "bbb06b41a032f146": "실행 중인 하위 에이전트",
   "62d0b7045746d0a3": "시간과 상태",
   "064952735a6b1186": "간격",
+  "8239c02f15759f67": "Avatar and status",
   "671bbeb40c37e051": "모바일에 동적 워크플로 추가",
   "2e109cbe2e177777": "사이드바에 대한 간단한 질문",
   "a8c4fb20a2f35c12": "불안정한 배포 검사 고치기",
@@ -11556,6 +11557,8 @@
       }
     ]
   ],
+  "d10f500d318610a2": "Not connected to the machine this agent runs on",
+  "ca4342a63f12e91c": ["Not connected to ", ["name"]],
   "eefa21ccc564896b": "Open an agent's thread first",
   "7ebe434f8bac0da4": "Could not change notifications",
   "acafcc7206608a46": "Could not archive the channel",

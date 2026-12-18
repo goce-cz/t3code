@@ -30,7 +30,9 @@ import { formatChatTimestampTooltip, formatDayAwareTimestamp } from "../../times
 import ChatMarkdown from "../ChatMarkdown";
 import { Spinner } from "../ui/spinner";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
-import { ChannelAgentAvatar, ChannelUserAvatar } from "./ChannelAvatar";
+import { ThreadAvatar, type ThreadAvatarStatus } from "../ThreadAvatar";
+import { ChannelUserAvatar } from "./ChannelAvatar";
+import { useChannelMemberStatuses } from "./channelMemberStatus";
 import { channelMentionMarkdown, renderChannelMention } from "./ChannelMention";
 import { ChannelMessageAttachments } from "./ChannelMessageAttachments";
 import { ChannelReactionPicker, ChannelReactionPills } from "./ChannelReactions";
@@ -63,6 +65,7 @@ export function ChannelMessageList(props: {
   const latestSeq = props.messages.at(-1)?.seq ?? 0;
   const names = { members: props.members, formerMembers: props.formerMembers };
   const markers = channelReadMarkers(props.messages, props.members);
+  const statuses = useChannelMemberStatuses(props.environmentId, props.members);
   const pendingIds = new Set(props.pendingPosts.map((message) => message.id));
   const rows =
     props.pendingPosts.length === 0
@@ -93,6 +96,7 @@ export function ChannelMessageList(props: {
       // Rows re-render on this, not on the closure: markers move without the messages changing.
       extraData={{
         markers,
+        statuses,
         names,
         latestSeq,
         deliveryHeld: props.deliveryHeld,
@@ -133,6 +137,11 @@ export function ChannelMessageList(props: {
               ? channelMemberTitle(names, item.author)
               : null
           }
+          authorStatus={
+            !isUnknownUnionMember(item.author) && item.author.kind === "agent"
+              ? (statuses.get(channelMemberKey(item.author)) ?? null)
+              : null
+          }
           names={names}
           readers={pendingIds.has(item.id) ? null : (markers.get(item.seq) ?? null)}
           pending={pendingIds.has(item.id)}
@@ -153,6 +162,7 @@ function ChannelMessageRow(props: {
   readonly channelId: string;
   readonly message: ChannelMessage;
   readonly authorTitle: string | null;
+  readonly authorStatus: ThreadAvatarStatus | null;
   readonly names: Pick<ChannelViewState, "members" | "formerMembers">;
   readonly readers: ReadonlyArray<ChannelMember> | null;
   readonly pending: boolean;
@@ -215,7 +225,7 @@ function ChannelMessageRow(props: {
             aria-label={gt`Open ${{ name: authorName }}`}
             {...openAgent}
           >
-            <ChannelAgentAvatar threadId={agent.threadId} size="message" />
+            <ThreadAvatar threadId={agent.threadId} size="message" status={props.authorStatus} />
           </button>
         ) : (
           <ChannelUserAvatar />
@@ -374,7 +384,7 @@ function ChannelReadMarker(props: {
       label={label}
       side="top"
     >
-      <ChannelAgentAvatar threadId={reader.threadId} size="marker" />
+      <ThreadAvatar threadId={reader.threadId} size="marker" />
     </SharedTooltipTrigger>
   );
 }

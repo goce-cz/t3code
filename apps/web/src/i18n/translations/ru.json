@@ -3330,6 +3330,7 @@
   "bbb06b41a032f146": "Работающие субагенты",
   "62d0b7045746d0a3": "Время и статус",
   "064952735a6b1186": "Отступ",
+  "8239c02f15759f67": "Avatar and status",
   "671bbeb40c37e051": "Добавить динамические сценарии в мобильное приложение",
   "2e109cbe2e177777": "Короткий вопрос о боковой панели",
   "a8c4fb20a2f35c12": "Починить нестабильную проверку деплоя",
@@ -13247,6 +13248,8 @@
       }
     ]
   ],
+  "d10f500d318610a2": "Not connected to the machine this agent runs on",
+  "ca4342a63f12e91c": ["Not connected to ", ["name"]],
   "eefa21ccc564896b": "Open an agent's thread first",
   "7ebe434f8bac0da4": "Could not change notifications",
   "acafcc7206608a46": "Could not archive the channel",
