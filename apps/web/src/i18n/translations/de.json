@@ -12365,6 +12365,8 @@
       }
     ]
   ],
+  "d10f500d318610a2": "Not connected to the machine this agent runs on",
+  "ca4342a63f12e91c": ["Not connected to ", ["name"]],
   "eefa21ccc564896b": "Open an agent's thread first",
   "7ebe434f8bac0da4": "Could not change notifications",
   "acafcc7206608a46": "Could not archive the channel",

@@ -33,6 +33,7 @@ import {
 import { Input } from "../ui/input";
 import { Textarea } from "../ui/textarea";
 import { ChannelAgentAvatar } from "./ChannelAvatar";
+import { useChannelMemberStatuses } from "./channelMemberStatus";
 
 /** Renames the channel or edits its description; `save` answers with an error or null. */
 export function ChannelTextDialog(props: {
@@ -172,6 +173,7 @@ export function ChannelMembersDialog(props: {
   const m = useMessages();
   const { environmentId, channelId } = props;
   const threads = useDestinationThreadShells(true);
+  const statuses = useChannelMemberStatuses(environmentId, props.members);
   const invite = useAtomCommand(channelEnvironment.inviteMember, { reportFailure: false });
   const remove = useAtomCommand(channelEnvironment.removeMember, { reportFailure: false });
   const [query, setQuery] = useState("");
@@ -262,7 +264,11 @@ export function ChannelMembersDialog(props: {
                     className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left text-sm hover:underline"
                     onClick={() => props.onOpenMember(member)}
                   >
-                    <ChannelAgentAvatar threadId={member.threadId} size="message" />
+                    <ChannelAgentAvatar
+                      threadId={member.threadId}
+                      size="message"
+                      status={statuses.get(key)}
+                    />
                     <span dir="auto" className="truncate">
                       {member.title}
                     </span>

@@ -718,12 +718,13 @@ const TOP_STATUS_ICONS = {
   failed: CircleAlertFilledIcon,
   done: CircleCheckFilledIcon,
   woke: AlarmClockFilledIcon,
+  snoozed: AlarmClockIcon,
+  settled: CircleCheckIcon,
 } as const;
 
-export function TopStatusIcon(props: {
-  icon: keyof typeof TOP_STATUS_ICONS;
-  className?: string | undefined;
-}) {
+export type TopStatusIconName = keyof typeof TOP_STATUS_ICONS;
+
+export function TopStatusIcon(props: { icon: TopStatusIconName; className?: string | undefined }) {
   const Icon = TOP_STATUS_ICONS[props.icon];
   // Icons center on the line box; Inter's caps sit half a pixel above its middle.
   return (
@@ -811,6 +812,26 @@ export function resolveThreadStatusPresentation(
                           className: "text-success-foreground",
                         }
                       : null;
+}
+
+/** A shelved thread's status where no shelf shows it; the sidebar draws these as its shelves. */
+export function resolveShelvedThreadStatusPresentation(
+  gt: ReturnType<typeof useGT>,
+  input: { readonly snoozed: boolean; readonly settled: boolean },
+) {
+  return input.snoozed
+    ? {
+        label: gt({ context: "thread status" })`Snoozed`,
+        icon: "snoozed" as const,
+        className: "text-info-foreground",
+      }
+    : input.settled
+      ? {
+          label: gt({ context: "thread status" })`Settled`,
+          icon: "settled" as const,
+          className: "text-muted-foreground",
+        }
+      : null;
 }
 
 /** Resolves a thread row's status and top-right badge; null `topStatus` leaves the slot to time. */

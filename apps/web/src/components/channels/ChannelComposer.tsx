@@ -58,6 +58,7 @@ import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
 import { ChannelAgentAvatar } from "./ChannelAvatar";
+import { useChannelMemberStatuses } from "./channelMemberStatus";
 import { channelImagePreviewKey } from "./ChannelMessageAttachments";
 import { useChannelAttachments } from "./useChannelAttachments";
 
@@ -245,6 +246,16 @@ export function ChannelComposer(props: {
               }),
           ),
         ];
+  const candidateRef = (candidate: MentionCandidate) =>
+    candidate.kind === "member"
+      ? candidate.member
+      : candidate.kind === "thread"
+        ? { environmentId, threadId: candidate.threadId }
+        : null;
+  const statuses = useChannelMemberStatuses(
+    environmentId,
+    candidates.flatMap((candidate) => candidateRef(candidate) ?? []),
+  );
   const active = Math.min(highlight, Math.max(candidates.length - 1, 0));
   const firstThread = candidates.findIndex((candidate) => candidate.kind === "thread");
   const startsProject = (index: number) => {
@@ -540,6 +551,13 @@ export function ChannelComposer(props: {
                                   : candidate.threadId
                               }
                               size="message"
+                              status={statuses.get(
+                                channelMemberKey(
+                                  candidate.kind === "member"
+                                    ? candidate.member
+                                    : { environmentId, threadId: candidate.threadId },
+                                ),
+                              )}
                             />
                             <span
                               dir="auto"
