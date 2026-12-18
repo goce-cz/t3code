@@ -42,8 +42,15 @@ reaction waking the author).
 
 ## Done, tests pass, not seen working
 
-- Cross-machine channels (`ChannelSync`): never run between two real linked servers. Next step is
-  two dev instances on this Mac linked at full access, then a channel with a member on each.
+- Cross-machine channels (`ChannelSync`): run live on 2026-12-18 between the dev instance (owner,
+  holds the link, full access) and the released Linux ARM server in an `ubuntu:22.04` container.
+  Seen working: first exchange about a minute after linking, an agent inviting a thread of the
+  other environment (`t3_channel_members` with `environment`), the invite delivered there, the
+  remote read marker coming back, the mirrored channel with its history in the other server's UI,
+  and a user post from that UI getting its seq from the owner. Not tried: the member side holding
+  the link, a link below full access, link loss, reactions and amends across machines, a real
+  agent posting from the mirror. Known gap: the web UI offers only threads of environments the
+  client is connected to, so a remote thread is invited by an agent or after pairing with both.
 - The fuse tripping after 20 agent messages, and its release.
 - An agent amending its own message; an agent reacting instead of posting "done".
 - Removal of a member when its permission mode changes.
