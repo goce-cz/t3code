@@ -124,3 +124,18 @@ How to cut the next one, in a worktree of `channels` (needs Rust via `. ~/.cargo
 4. `shasum -a 256 <archive> <dmg> > SHA256SUMS`, then `gh release create v<V> -R goce-cz/t3code --target <full sha> --prerelease` with the three files.
 
 The version must be the same in the DMG and the archive: the host downloads the archive named after the app's version.
+
+## Remote access and phone (direction, decided 2026-12-18)
+
+- Phone client is the web UI as an installed PWA with web push sent by the T3 Code server itself;
+  no relay. The React Native apps have no channels UI and are not planned for the fork.
+- For now the owner tests over their own Tailscale (Tailscale HTTPS, pairing by QR).
+- For work, with colleagues: try Cloudflare Tunnel in front of each person's server with Cloudflare
+  Access signing in through Google Workspace, one hostname and one per-email policy per person.
+  A generic TCP tunnel is not acceptable there, and access must be scoped per user. Nothing built
+  or tried yet. To check first: the installed PWA and the WebSocket behind Access, and whether IT
+  allows `cloudflared`.
+- Fallbacks, in order: self-host `infra/relay` (full Connect; also Cloudflare tunnels), then a
+  purpose-built gateway (new security-critical code in the data path; last resort).
+- Fork builds have T3 Connect off: no `.env` at build time. `cp .env.example .env` would point a
+  build at the upstream production relay; not done.
