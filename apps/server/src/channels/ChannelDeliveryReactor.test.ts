@@ -259,13 +259,15 @@ it.layer(layer)("ChannelDeliveryReactor", (it) => {
 
   it.effect("a settled member is woken by a tag, not by untagged messages", () =>
     Effect.gen(function* () {
-      const { channels, reactor, channel } = yield* setUp(["settled-a", "settled-b"]);
+      const { channels, reactor, channel, markerOf } = yield* setUp(["settled-a", "settled-b"]);
       threadStates.set("settled-b", { runtimeMode: "full-access", working: false, settled: true });
+      const markerBefore = yield* markerOf("settled-b");
 
       yield* channels.post(user, { channel, text: "for your information", tags: [] });
       yield* reactor.recheck(member("settled-b"));
       yield* reactor.drain;
       assert.strictEqual(sentTo("settled-b").length, 0);
+      assert.strictEqual(yield* markerOf("settled-b"), markerBefore);
 
       yield* channels.post(agent("settled-a"), {
         channel,
@@ -277,6 +279,7 @@ it.layer(layer)("ChannelDeliveryReactor", (it) => {
       const text = sentTo("settled-b")[0]?.text ?? "";
       assert.include(text, "for your information");
       assert.include(text, "please check");
+      assert.strictEqual(yield* markerOf("settled-b"), (markerBefore ?? 0) + 2);
     }),
   );
 
