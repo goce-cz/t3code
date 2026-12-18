@@ -238,7 +238,7 @@ function ChannelMessageRow(props: {
           )}
         </div>
         {props.readers ? (
-          <div className="absolute end-2 bottom-1 flex -space-x-1">
+          <div className="flex shrink-0 -space-x-1 self-end">
             {props.readers.map((reader) => (
               <ChannelReadMarker
                 key={channelMemberKey(reader)}
