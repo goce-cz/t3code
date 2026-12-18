@@ -104,7 +104,8 @@ serves).
 | `channel_peers (environment_id PK, direction, session_id, access)`                                       | both   | How each peer was last reached: `outgoing` (we hold the link) or `incoming` (its session here).                                                               |
 
 **Exchange** (`t3_channel_sync`, `EnabledWhen: linkedCallersOnly`, refused for any other caller,
-read-only links refused). Input and result have the same shape, `{ from, owned[], mirrored[] }`:
+read-only links refused). Input and result have the same shape, `{ from, owned[], mirrored[],
+files? }` (`files` carries attachment bytes; see "Attachments and file references"):
 
 - `owned[]`, owner to mirror, per channel shared with that peer (it has members there): the whole
   channel state (record and members, sent when the revision moved), the messages with
@@ -199,14 +200,39 @@ provider receives them as it would a file the user attached; the batch text name
 files. A batch stops early when adding a message's files would break the provider's per-turn
 limits; the rest go in the next delivery. `t3_channel_read` lists file names only.
 
-**Cross-machine.** Only the records sync. Bytes live on the environment that took the upload:
-ChannelSync carries `attachmentsOn` with a message's files, and the side that does not hold
-them shows the message with `attachmentsElsewhere` (the holder's environment id). The client
-draws a placeholder naming that machine, and delivery there tells the agent the files exist but
-are not available. Moving bytes would need a push through the remote
-`t3_attachment_prepare_upload` when the caller holds them and a pull through a signed asset URL
-when the callee does; thread attachments do not cross links either today (handoff pushes,
-launches in linked environments carry none).
+**Cross-machine.** The bytes ride the same `t3_channel_sync` exchange as the messages, in an
+optional `files` part of the envelope, in both directions: the request carries the caller's, the
+answer the callee's. No second transport.
+
+- A message syncs first with `attachmentsOn` (who holds the bytes); a side that lacks them shows
+  it with `attachmentsElsewhere` and pulls. Each envelope lists `wants` (files the sender lacks
+  that the receiver holds, each from an offset); the receiver answers in its next envelope with
+  `chunks` (base64, the whole file's size, and its SHA-256 on the piece that ends it) or
+  `missing`. A mirror pulls from its owner only; an owner pulls a mirror's post from that mirror
+  and, once it holds the file, sends the message again with itself as holder, so the other
+  mirrors pull it from the owner. Files go only where the channel is shared by the existing rules
+  (owner, or link ceiling and members or `keep`); anything else is answered `missing`.
+- Budget: one envelope carries at most 2 MiB of file bytes (about 2.7 MiB as base64) and asks
+  for at most 16 files; a larger file comes in pieces over several exchanges, a backlog newest
+  message first. `/mcp` itself sets no body limit, but the MCP gateway refuses requests over
+  8 MiB and an exchange should pass any proxy or tunnel quickly. Text never waits for bytes.
+- State is in `channels.sqlite` (schema step 7): `channel_file_transfers` (per attachment: bytes
+  received, attempts, `receiving`/`done`/`failed`, when the message arrived) and
+  `channel_peers.takes_files`. The receiver's row is the cursor and the request is the ack, so the
+  sender keeps no state: a lost or replayed exchange resends a piece, and a piece that does not
+  continue the file is ignored. Pieces grow a `.part` file; a complete one becomes visible only
+  when size and hash match, otherwise it is discarded and asked for again (three tries in all).
+  When all of a message's files arrived its marker clears and clients get `message.amended`.
+- Delivery: a message whose files are on their way (the peer exchanges files, none failed) waits
+  up to 30 seconds from its arrival here, and holds the messages after it in that channel; the
+  files' arrival triggers delivery at once. After that, or when the peer sends no files, it goes
+  out as before, telling the agent the files exist but are not available here.
+- A peer on a build without `files` neither asks nor answers; a caller stops offering files once
+  an answer comes back without them, a callee answers with files only to a request that has them.
+  Its messages keep the placeholder.
+- Deleting a channel (or forgetting a mirror) removes received and partial copies with the rest.
+  Amending keeps the files and withdrawing hides them, as locally; a withdrawn message's files are
+  not fetched, and copies already received stay until the channel goes.
 
 **File references.** A channel has no project. The `@` menu offers, after members and threads
 that are not members, files from the folders (project root or worktree) of the member threads on

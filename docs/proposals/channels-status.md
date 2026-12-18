@@ -60,6 +60,12 @@ reaction waking the author).
 - Attachments on channel messages (paste, drop, attach button, rendering, delivery to agents as
   thread-owned copies) and `@` file references from members' projects. Server delivery and sync
   are tested; the web side is type-checked only.
+- Attachment bytes between linked environments, inside the channel sync exchange (see the plan's
+  "Cross-machine" under attachments). Tested in `ChannelSync.test.ts` for both link directions,
+  files from either side, a relay through the owner to a second mirror, a file over one
+  exchange's budget, a lost and replayed exchange, a corrupt piece, a peer on
+  `v0.1.17-channels.2` in either role, deletion, and delivery waiting for a late file. Not run
+  between two real servers yet; never measured how long a large file takes over a real tunnel.
 - The eval cases in `evals/mcp-tool-use/cases/channels.ndjson` are written and have never been
   run (they call paid models).
 
@@ -75,8 +81,6 @@ it joins and leaves once more. Not seen live: live rename, the not-yet-delivered
 
 - Agent avatar on sidebar thread rows: needs a new token in the configurable row layout
   (`packages/client-runtime/src/threadRowLayout.ts`), not a hard-coded icon.
-- Moving attachment bytes between linked environments: a remote member sees a placeholder and
-  its agent is told the file is elsewhere (see the plan).
 - Forking a channel.
 - Mobile: no channels UI; `i18n:check` fails on the mobile catalogs because the channel strings
   were never generated there. All new strings are English only.
