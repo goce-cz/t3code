@@ -86,6 +86,7 @@ export function ChannelMessageList(props: {
               ? (membersByKey.get(channelMemberKey(item.author)) ?? null)
               : null
           }
+          membersByKey={membersByKey}
           readers={markers.get(item.seq) ?? null}
           timestampFormat={props.timestampFormat}
           onOpenMember={props.onOpenMember}
@@ -99,6 +100,7 @@ function ChannelMessageRow(props: {
   readonly environmentId: EnvironmentId;
   readonly message: ChannelMessage;
   readonly author: ChannelMember | null;
+  readonly membersByKey: ReadonlyMap<string, ChannelMember>;
   readonly readers: ReadonlyArray<ChannelMember> | null;
   readonly timestampFormat: TimestampFormat;
   readonly onOpenMember: (member: ChannelMemberRef) => void;
@@ -117,6 +119,17 @@ function ChannelMessageRow(props: {
       ? gt({ context: "the user, as the author of a channel message" })`You`
       : (props.author?.title ?? gt`Former member`);
   const tagsUser = messageTagsUser(message);
+  const tagLabels = message.tags.flatMap((tag) => {
+    if (isUnknownUnionMember(tag)) return [];
+    if (tag.kind === "user") {
+      return [
+        { key: "user", label: gt({ context: "a tag of the user in a channel message" })`@you` },
+      ];
+    }
+    const key = channelMemberKey(tag);
+    const title = props.membersByKey.get(key)?.title ?? gt`Former member`;
+    return [{ key, label: `@${title}` }];
+  });
   const amendment = message.amendment;
   return (
     <div className="chat-content-lane px-4">
@@ -167,6 +180,19 @@ function ChannelMessageRow(props: {
                 m,
               )}
             </time>
+            {tagLabels.length > 0 ? (
+              <span className="flex min-w-0 flex-wrap items-baseline gap-1">
+                {tagLabels.map((tag) => (
+                  <span
+                    key={tag.key}
+                    dir="auto"
+                    className="max-w-48 truncate rounded-full bg-muted px-1.5 text-xs text-muted-foreground"
+                  >
+                    {tag.label}
+                  </span>
+                ))}
+              </span>
+            ) : null}
           </div>
           {amendment ? (
             <>

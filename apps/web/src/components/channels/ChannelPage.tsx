@@ -192,7 +192,8 @@ function ChannelView({
   }
 
   const members = state?.members ?? [];
-  const memberCount = state === null ? channel.memberCount : members.length;
+  // Members are the agents; the user is always in the channel too.
+  const memberCount = (state === null ? channel.memberCount : members.length) + 1;
   const deliveryHeld = state?.deliveryHeld ?? channel.deliveryHeld;
   const environmentLabel =
     environments.find((environment) => environment.environmentId === environmentId)
@@ -258,10 +259,16 @@ function ChannelView({
       {
         id: channel.muted ? "unmute" : "mute",
         label: channel.muted ? gt`Unmute channel` : gt`Mute channel`,
+        icon: channel.muted ? "bell" : "bell-off",
         disabled: !canOperate,
       },
       { id: "rename", label: gt`Rename channel`, icon: "pencil", disabled: !canOperate },
-      { id: "description", label: gt`Edit description`, disabled: !canOperate },
+      {
+        id: "description",
+        label: gt`Edit description`,
+        icon: "text-align-start",
+        disabled: !canOperate,
+      },
       { id: "info", label: gt`Channel info`, icon: "settings" },
       {
         id: channel.archived ? "unarchive" : "archive",

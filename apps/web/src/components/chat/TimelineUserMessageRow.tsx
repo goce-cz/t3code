@@ -10,6 +10,7 @@ import {
   type EnvironmentId,
   isThreadMoveMessage,
   type MessageId,
+  type OrchestrationV2ChannelDelivery,
   type ScheduledTaskId,
   ThreadId,
 } from "@t3tools/contracts";
@@ -19,6 +20,7 @@ import {
   splitUserMessageFileQuotes,
 } from "@t3tools/client-runtime/user-message";
 import { Link } from "@tanstack/react-router";
+import { channelRouteParams, useListedChannels } from "../../state/channels";
 import { useQuietThreadShellSelector } from "../../state/entities";
 import { useEnvironment, useEnvironmentMachines } from "../../state/environments";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
@@ -44,6 +46,7 @@ import {
   ChevronDownIcon,
   DownloadIcon,
   EyeIcon,
+  HashIcon,
   type LucideIcon,
   MessagesSquareIcon,
   MonitorUpIcon,
@@ -415,6 +418,8 @@ export function UserMessageRow({ row }: { row: Extract<TimelineRow, { kind: "mes
           {specialRow}
           {note ? <div className="flex justify-end pe-1 pt-1">{note}</div> : null}
         </>
+      ) : row.message.channelDelivery !== undefined ? (
+        <ChannelDeliveryRow row={row} delivery={row.message.channelDelivery} note={note} />
       ) : resolveUserMessagePresentation(row.message).attribution === "automation" ? (
         <AutomationMessageRow row={row} note={note} />
       ) : (
@@ -565,6 +570,122 @@ function AutomationMessageRow({
           </div>
         </div>
       ) : null}
+    </div>
+  );
+}
+
+/**
+ * Channel messages T3 Code delivered to this agent. The text is written for the model, so the row
+ * names the channels and keeps that text folded.
+ */
+function ChannelDeliveryRow({
+  row,
+  delivery,
+  note,
+}: {
+  row: Extract<TimelineRow, { kind: "message" }>;
+  delivery: OrchestrationV2ChannelDelivery;
+  note: ReactNode;
+}) {
+  const ctx = use(TimelineRowCtx);
+  const gt = useGT();
+  const listed = useListedChannels();
+  const [expanded, setExpanded] = useState(false);
+  const revealRef = findRevealRef(() => setExpanded(true));
+  const bodyMounted = expanded || ctx.findActive;
+  const channels = delivery.channels.map((ref) => ({
+    key: `${ref.ownerEnvironmentId}:${ref.channelId}`,
+    channel:
+      listed.find(
+        (channel) =>
+          channel.ownerEnvironmentId === ref.ownerEnvironmentId &&
+          channel.channelId === ref.channelId,
+      ) ?? null,
+  }));
+  return (
+    <div className="group flex flex-col items-start gap-1" data-channel-delivery="">
+      {row.message.inputIntent === "steer" ||
+      row.message.inputIntent === "promoted_queued_to_steer" ? (
+        <UserMessageIntentMarker
+          intent={row.message.inputIntent}
+          unread={row.projectedItem?.item.status === "pending"}
+        />
+      ) : null}
+      <div
+        className={cn(
+          "min-w-0 max-w-[80%] rounded-xl border border-border bg-card text-card-foreground",
+          expanded && "w-full",
+        )}
+      >
+        <MessageAuthorHeading>{gt`Channel messages`}</MessageAuthorHeading>
+        <div className="flex w-full min-w-0 items-center gap-1.5 px-3 py-1.5 text-sm">
+          <HashIcon aria-hidden className="size-4 shrink-0 stroke-2 text-muted-foreground" />
+          <span className="shrink-0 text-muted-foreground">{gt`Channel messages`}</span>
+          <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-1.5">
+            {channels.map(({ key, channel }) =>
+              channel === null ? (
+                <span key={key} className="text-muted-foreground">
+                  {gt`a channel`}
+                </span>
+              ) : (
+                <Link
+                  key={key}
+                  to="/channels/$environmentId/$channelId"
+                  params={channelRouteParams(channel)}
+                  dir="auto"
+                  className="max-w-full truncate rounded-sm font-medium hover:underline focus-visible:outline-2 focus-visible:outline-ring"
+                >
+                  #{channel.name}
+                </Link>
+              ),
+            )}
+          </span>
+          <TimelineRowTimestamp
+            createdAt={row.message.createdAt}
+            timestampFormat={ctx.timestampFormat}
+          />
+          <SharedTooltipTrigger
+            render={
+              <button
+                type="button"
+                aria-expanded={expanded}
+                aria-label={expanded ? gt`Hide delivered text` : gt`Show delivered text`}
+                data-scroll-anchor-ignore
+                onClick={() => setExpanded((value) => !value)}
+                className="flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+              />
+            }
+            label={expanded ? gt`Hide delivered text` : gt`Show delivered text`}
+          >
+            <ChevronDownIcon
+              aria-hidden
+              className={cn("size-3.5 transition-transform", expanded && "rotate-180")}
+            />
+          </SharedTooltipTrigger>
+        </div>
+        {bodyMounted ? (
+          <div className="overflow-hidden rounded-b-xl">
+            {/* `beforematch` does not bubble, so the reveal listener sits on the hidden fold itself. */}
+            <div
+              ref={revealRef}
+              hidden={!expanded}
+              className={cn(
+                "border-t border-border px-3 py-2 text-muted-foreground",
+                !ctx.findActive && "max-h-96 overflow-auto",
+              )}
+              data-thread-find-text="true"
+            >
+              <UserMessageBody
+                text={row.message.text}
+                skills={ctx.skills}
+                markdownCwd={ctx.markdownCwd}
+              />
+            </div>
+          </div>
+        ) : null}
+      </div>
+      <UserMessageProjectedStatus row={row} />
+      {note ? <div className="flex max-w-full ps-1">{note}</div> : null}
     </div>
   );
 }
