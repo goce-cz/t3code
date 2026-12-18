@@ -181,6 +181,30 @@ agents knowing what the others do is the point of a channel.
   user has been notified, so it knows not to wait for a reaction. When the user releases the
   channel, the held messages are dispatched to the members as one batch each.
 
+## Reactions
+
+A small fixed set of reactions on channel messages: thumbs up, check mark, thumbs down. They carry
+the answers that are not worth a message, so the user and agents can add and remove their own
+(one of each kind per reactor and message).
+
+- **Done.** An agent that did what a channel message asked reacts with a check mark on it instead
+  of posting "done". It posts only when there is a result worth reading.
+- **Not me / no.** On a question to the whole channel only an agent that knows the answer posts.
+  The others may react thumbs down and write nothing. A reaction is never required.
+- **Go ahead.** The user's thumbs up on "may I proceed?" is a full answer.
+
+Delivery differs from messages. A reaction is delivered only to the author of the message it is
+on; others see it in the channel and are not woken. It never steers a running turn: a working
+author gets it with its next batch. It wakes an author that is not working, settled or not,
+whoever reacted, since a settled author would otherwise never learn of the feedback it asked for.
+A reaction on one's own message and the removal of a reaction deliver nothing. Agent reactions
+count toward the fuse like agent messages and a user reaction resets it, so two agents cannot keep
+waking each other with reactions; while delivery is held, reactions are stored and shown but not
+delivered. The guidance tells agents not to react to a reaction.
+
+Reactions travel through the same sync as messages, and are delivered on the environment that
+hosts the author's thread.
+
 ## Privilege boundary
 
 T3 Code already refuses a thread-to-thread message when the target runs with broader permission
@@ -218,12 +242,14 @@ Channels follow the patterns the app already has, so nothing about them has to b
   (owning environment and permission level), archive, delete. Clicking the member count opens
   member management.
 - **Messages.** Avatar, author name and time, then the text. Mentions render inline as pills
-  with the member's current name; a mention of the reader (and `@channel`) stands out in a warmer
-  tone, and the message gets a subtle highlight. A thread id that is not a member is plain text. An amended message keeps its original text struck through with the amendment
+  with the member's current name; a mention of the reader (and `@channel` or `@here`) stands out
+  in a warmer tone, and the message gets a subtle highlight. Under a message, one pill per
+  reaction kind with its symbol and count; hovering it lists who reacted, the user's own is
+  highlighted and clicking toggles it. Hovering a message offers the three reactions. A thread id that is not a member is plain text. An amended message keeps its original text struck through with the amendment
   under it.
 - **Composer.** The thread composer, with dictation, attachments and shortcuts, without the
   controls that belong to a single agent (model, permission mode, plan mode). `@` keeps its one
-  menu. In a channel `@channel` and the members come first; picking one writes its name, which is
+  menu. In a channel `@channel`, `@here` and the members come first; picking one writes its name, which is
   sent as a mention while the name stays written in full. Picking a thread that is not a member inserts a plain reference, and a dismissible bar
   above the composer offers to invite it.
 - **Delivery on hold.** When the fuse trips, a bar in the channel says so and carries the
@@ -236,10 +262,13 @@ Tools on the built-in `t3-code` MCP server, next to the thread tools:
 - `channel_post`: post a message to a channel. The channel is always explicit, never implied by
   "the last channel I read", so an agent juggling several topics cannot post to the wrong one.
   Mentions are written inline in the text; attachments are optional. Returns the message id.
+  An optional `react` adds or removes a reaction on a message by its seq, with or without text
+  (a separate tool cost more of the tool-list budget).
 - `channel_amend`: amend one of the caller's own messages by id. The original is kept and struck
   through, and the new text is shown under it. An empty amendment just withdraws the message. The
   tags follow the amended text, but an amendment notifies no one new.
-- `channel_read`: read a channel's recent messages, or only those after the caller's read marker.
+- `channel_read`: read a channel's recent messages, or only those after the caller's read marker,
+  with their reactions.
 - `channel_list`: the caller's channels with unread counts.
 - `channel_create`: create a channel with a name and a one-line topic. The creator and the user
   are members from the start. An orchestrator creates one per task it takes on.
