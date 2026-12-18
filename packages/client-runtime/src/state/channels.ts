@@ -18,12 +18,14 @@ import { type AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
 
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import { subscribe } from "../rpc/client.ts";
+import type { EnvironmentThreadShell } from "./models.ts";
 import {
   type AtomCommandResult,
   createAtomCommandScheduler,
   createEnvironmentRpcCommand,
   createEnvironmentSubscriptionAtomFamily,
 } from "./runtime.ts";
+import { isThreadWorking } from "./threadInbox.ts";
 
 /** Identifies a channel across environments: the owner and its id. */
 export function channelKey(ref: {
@@ -237,6 +239,38 @@ export function channelReadMarkers(
     else markers.set(seq, [member]);
   }
   return markers;
+}
+
+/** Why an agent's read marker is where it is: read through the latest message, or why not. */
+export type ChannelReaderStanding =
+  | "caught-up"
+  | "held"
+  | "archived"
+  | "working"
+  | "settled"
+  | "pending";
+
+/**
+ * The standing of `member` against the channel's latest message. `thread` is the member's thread
+ * shell, null when this client does not have it, which leaves only what the channel itself knows.
+ */
+export function channelReaderStanding(input: {
+  readonly lastReadSeq: number;
+  readonly latestSeq: number;
+  readonly deliveryHeld: boolean;
+  readonly thread:
+    | (Parameters<typeof isThreadWorking>[0] &
+        Pick<EnvironmentThreadShell, "archivedAt" | "settledOverride">)
+    | null;
+}): ChannelReaderStanding {
+  if (input.lastReadSeq >= input.latestSeq) return "caught-up";
+  if (input.deliveryHeld) return "held";
+  const { thread } = input;
+  if (thread === null) return "pending";
+  if (thread.archivedAt !== null) return "archived";
+  if (isThreadWorking(thread)) return "working";
+  if (thread.settledOverride === "settled") return "settled";
+  return "pending";
 }
 
 function handleBase(title: string) {

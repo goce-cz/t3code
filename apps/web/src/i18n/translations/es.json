@@ -12183,9 +12183,22 @@
   "32906eedaf3f26c6": ["Detener ", ["name"]],
   "933754876d6ccd32": "Detener",
   "b7fc3c8b11777d62": ["Abrir ", ["name"]],
-  "b68247f40c392bb8": ["Read by ", ["names"]],
+  "17b9a7fd8311c3d4": [["name"], " has read everything"],
+  "f2b105bdc81a4836": [
+    "Delivery is on hold. ",
+    ["name"],
+    " gets newer messages after you release it."
+  ],
+  "625e24df17ef3f94": [["name"], " is archived and gets no messages."],
+  "013a05f756d53d85": [
+    ["name"],
+    " is working. It gets newer messages when it finishes, or at once if tagged."
+  ],
+  "9bc7cbf59e5933c2": [["name"], " is settled. It gets newer messages when someone tags it."],
+  "e30bedbfa1c41697": [["name"], " has not received the newer messages yet"],
   "adacb4cf1952568a": "No messages yet. Tag a member with @ to ask it something.",
   "d5d2b6c41bfcb4d8": "Withdrawn",
+  "eefa21ccc564896b": "Open an agent's thread first",
   "7ebe434f8bac0da4": "Could not change notifications",
   "acafcc7206608a46": "Could not archive the channel",
   "ab5c5f4e99e47fd5": ["Delete channel \"", ["name"], "\"?"],

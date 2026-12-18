@@ -133,6 +133,8 @@ export function SubagentPaneHeader(props: {
 export default function SideThreadPane(props: {
   /** The thread whose panel shows the tab. */
   readonly parentRef: ScopedThreadRef;
+  /** False when `parentRef` only keys a page's panel, so it names no thread to read. */
+  readonly parentIsThread?: boolean;
   readonly surface: ThreadSurface;
   readonly parentPanel: SideChatParentPanel;
   readonly onClose: () => void;
@@ -190,7 +192,9 @@ export default function SideThreadPane(props: {
   const ownerParentRef =
     ownerParentId !== null && ownerParentId !== threadId
       ? scopeThreadRef(parentRef.environmentId, ownerParentId)
-      : parentRef;
+      : props.parentIsThread === false
+        ? null
+        : parentRef;
   const ownerParentProjection = useQuietThreadProjection(ownerParentRef)?.projection;
   // A tab opens for side chats and subagents only, so an unloaded one is still one of them.
   const kind = sideThreadKindOf(threadMeta) ?? "subagent";

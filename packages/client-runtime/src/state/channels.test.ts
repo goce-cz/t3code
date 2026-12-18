@@ -2,6 +2,7 @@ import {
   ChannelId,
   ChannelMessageId,
   EnvironmentId,
+  ProviderInstanceId,
   ThreadId,
   type ChannelMember,
   type ChannelMessage,
@@ -13,6 +14,7 @@ import {
   channelMemberHandles,
   channelMentionQuery,
   channelReadMarkers,
+  channelReaderStanding,
   channelShowsUnread,
   channelTagsInText,
   mergeChannelMessages,
@@ -204,6 +206,63 @@ describe("channelReadMarkers", () => {
       [5, ["a", "b"]],
       [8, ["d"]],
     ]);
+  });
+
+  it("moves a marker off its old message when the member reads on", () => {
+    const messages = [message(3), message(5), message(8)];
+    expect([...channelReadMarkers(messages, [member("a", 5)]).keys()]).toEqual([5]);
+    expect([...channelReadMarkers(messages, [member("a", 8)]).keys()]).toEqual([8]);
+  });
+});
+
+describe("channelReaderStanding", () => {
+  const thread = (
+    overrides: { working?: boolean; archived?: boolean; settled?: boolean } = {},
+  ) => ({
+    latestRun: null,
+    hasActionableProposedPlan: false,
+    hasPendingApprovals: false,
+    hasPendingUserInput: false,
+    pendingSubagentRequest: null,
+    interactionMode: "default" as const,
+    archivedAt: overrides.archived ? "2026-12-01T00:00:00.000Z" : null,
+    settledOverride: overrides.settled ? ("settled" as const) : null,
+    runtime: overrides.working
+      ? {
+          status: "running" as const,
+          activeRunId: null,
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          providerName: "Codex",
+          lastError: null,
+          updatedAt: "2026-12-01T00:00:00.000Z",
+        }
+      : null,
+  });
+  const standing = (input: Partial<Parameters<typeof channelReaderStanding>[0]>) =>
+    channelReaderStanding({
+      lastReadSeq: 3,
+      latestSeq: 5,
+      deliveryHeld: false,
+      thread: thread(),
+      ...input,
+    });
+
+  it("reads as caught up on the latest message, whatever else holds", () => {
+    expect(standing({ lastReadSeq: 5, deliveryHeld: true })).toBe("caught-up");
+  });
+
+  it("names the first reason in order: hold, archive, work, settled", () => {
+    const all = thread({ working: true, archived: true, settled: true });
+    expect(standing({ deliveryHeld: true, thread: all })).toBe("held");
+    expect(standing({ thread: all })).toBe("archived");
+    expect(standing({ thread: thread({ working: true, settled: true }) })).toBe("working");
+    expect(standing({ thread: thread({ settled: true }) })).toBe("settled");
+    expect(standing({})).toBe("pending");
+  });
+
+  it("knows only the hold without the thread's shell", () => {
+    expect(standing({ thread: null })).toBe("pending");
+    expect(standing({ thread: null, deliveryHeld: true })).toBe("held");
   });
 });
 

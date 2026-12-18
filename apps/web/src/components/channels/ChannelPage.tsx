@@ -7,11 +7,13 @@ import {
   settlePromise,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
+import type { SideThreadOpenIntent } from "@t3tools/client-runtime/side-thread";
 import type {
   ChannelId,
   ChannelMemberRef,
   ContextMenuItem,
   EnvironmentId,
+  ScopedThreadRef,
 } from "@t3tools/contracts";
 import { useNavigate, useParams } from "@tanstack/react-router";
 import { part, plural, T, useGT, useMessages } from "gt-react";
@@ -35,7 +37,8 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { ChannelComposer, ChannelHoldBanner } from "./ChannelComposer";
 import { ChannelInfoDialog, ChannelMembersDialog, ChannelTextDialog } from "./ChannelDialogs";
 import { ChannelMessageList } from "./ChannelMessageList";
-import { openChannelMemberThread } from "./channelNavigation";
+import { channelPanelRef, openChannelMemberThread } from "./channelNavigation";
+import { ChannelPanelToggle, ChannelSidePanel, useChannelPanel } from "./ChannelSidePanel";
 
 type ChannelMenuId =
   | "members"
@@ -51,19 +54,30 @@ type ChannelMenuId =
 type ChannelDialog = "members" | "rename" | "description" | "info";
 
 export function ChannelPage() {
+  const gt = useGT();
   const params = useParams({ from: "/_chat/channels/$environmentId/$channelId" });
   const environmentId = params.environmentId as EnvironmentId;
   const channelId = params.channelId as ChannelId;
+  const key = `${environmentId}\u0000${channelId}`;
+  const panelRef = channelPanelRef(environmentId, channelId);
   return (
     <SidebarInset
       {...workspaceAreaProps("channel", 1)}
       className="h-dvh min-h-0 overflow-hidden overscroll-y-none"
     >
-      <ChannelView
-        key={`${environmentId}\u0000${channelId}`}
-        environmentId={environmentId}
-        channelId={channelId}
-      />
+      <div className="relative flex min-h-0 flex-1">
+        <ChannelView
+          key={`view\u0000${key}`}
+          environmentId={environmentId}
+          channelId={channelId}
+          panelRef={panelRef}
+        />
+        <ChannelSidePanel
+          key={`panel\u0000${key}`}
+          panelRef={panelRef}
+          toggleUnavailableLabel={gt`Open an agent's thread first`}
+        />
+      </div>
     </SidebarInset>
   );
 }
@@ -79,9 +93,11 @@ function ChannelNotice(props: { readonly children: React.ReactNode }) {
 function ChannelView({
   environmentId,
   channelId,
+  panelRef,
 }: {
   readonly environmentId: EnvironmentId;
   readonly channelId: ChannelId;
+  readonly panelRef: ScopedThreadRef;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -161,11 +177,12 @@ function ChannelView({
       description: thrownErrorMessage(squashAtomCommandFailure(result), m) ?? undefined,
     });
   };
-  const openMember = (member: ChannelMemberRef) => openChannelMemberThread(navigate, member);
+  const openMember = (member: ChannelMemberRef, intent: SideThreadOpenIntent) =>
+    openChannelMemberThread(navigate, panelRef, member, intent);
 
   if (listed.status === "unavailable") {
     return (
-      <ChannelPageFrame title={null}>
+      <ChannelPageFrame panelRef={panelRef} title={null}>
         <ChannelNotice>
           <T>This channel's environment is not connected or does not support channels.</T>
         </ChannelNotice>
@@ -174,7 +191,7 @@ function ChannelView({
   }
   if (listed.status === "missing") {
     return (
-      <ChannelPageFrame title={null}>
+      <ChannelPageFrame panelRef={panelRef} title={null}>
         <ChannelNotice>
           <T>This channel no longer exists.</T>
         </ChannelNotice>
@@ -183,7 +200,7 @@ function ChannelView({
   }
   if (channel === null) {
     return (
-      <ChannelPageFrame title={null}>
+      <ChannelPageFrame panelRef={panelRef} title={null}>
         <ChannelNotice>
           <Spinner size="sm" />
         </ChannelNotice>
@@ -320,6 +337,7 @@ function ChannelView({
 
   return (
     <ChannelPageFrame
+      panelRef={panelRef}
       title={
         <div className="flex min-w-0 items-center gap-3">
           <button
@@ -372,6 +390,7 @@ function ChannelView({
           messages={view.messages}
           members={members}
           timestampFormat={timestampFormat}
+          deliveryHeld={deliveryHeld}
           canLoadOlder={view.before !== null && !view.loadingOlder}
           loadingOlder={view.loadingOlder}
           onLoadOlder={loadOlder}
@@ -406,7 +425,7 @@ function ChannelView({
           canEdit={canOperate}
           onOpenMember={(member) => {
             setDialog(null);
-            openMember(member);
+            openMember(member, "primary");
           }}
           onClose={() => setDialog(null)}
         />
@@ -430,13 +449,19 @@ function ChannelView({
 }
 
 function ChannelPageFrame(props: {
+  readonly panelRef: ScopedThreadRef;
   readonly title: React.ReactNode;
   readonly children: React.ReactNode;
 }) {
   const gt = useGT();
+  const panelOpen = useChannelPanel(props.panelRef).open;
   return (
-    <div className="flex min-h-0 flex-1 flex-col bg-background">
-      <WorkspacePageHeader electron={isElectron} className="relative bg-background">
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
+      <WorkspacePageHeader
+        electron={isElectron}
+        reserveNativeControls={!panelOpen}
+        className="relative bg-background"
+      >
         <WorkspaceBreadcrumb ariaLabel={gt`Channel breadcrumb`}>
           <WorkspaceBreadcrumbItem current>
             <h1 className="min-w-0 [-webkit-app-region:no-drag]">
@@ -444,6 +469,20 @@ function ChannelPageFrame(props: {
             </h1>
           </WorkspaceBreadcrumbItem>
         </WorkspaceBreadcrumb>
+        {panelOpen ? null : (
+          <>
+            <div className="min-w-0 flex-1" />
+            <div
+              className="flex items-center gap-1 [-webkit-app-region:no-drag]"
+              data-workspace-titlebar-controls
+            >
+              <ChannelPanelToggle
+                panelRef={props.panelRef}
+                unavailableLabel={gt`Open an agent's thread first`}
+              />
+            </div>
+          </>
+        )}
       </WorkspacePageHeader>
       {props.children}
     </div>
