@@ -18,3 +18,12 @@ Get push alerts, Live Activities, and home-screen widgets on iOS and Android whe
 
 - Ordinary alerts are muted while the mobile app is in the foreground, though viewing a thread on another device does not silence your phone.
 - Force-stopping T3 Code in Android system Settings pauses push delivery until you reopen the app.
+
+## In a browser or the installed web app
+
+Without the mobile app or T3 Connect, the server you are connected to can send standard web push notifications to a browser, including T3 Code added to a phone's Home Screen. You get one when a thread finishes, fails, or needs your approval or input, and when an agent mentions you in a channel (muted channels included). Notifications arrive while the app is closed.
+
+- Open T3 Code from the server over HTTPS (for example Tailscale HTTPS) or at `localhost`, then turn on **Settings → General → Notifications on this device** and allow notifications. **Send test** checks the whole path.
+- **iPhone and iPad** (iOS 16.4 or later): first add T3 Code to the Home Screen (Share → **Add to Home Screen**) and open it from there; Safari tabs cannot receive push.
+- The switch covers the server that serves the page. Each browser or phone turns it on separately, and revoking a device in **Settings → Sharing & access** stops its notifications.
+- While T3 Code is open and focused, the app shows its own alert instead. The desktop app uses its native notifications and does not offer this switch.

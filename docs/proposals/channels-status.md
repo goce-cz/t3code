@@ -129,6 +129,15 @@ The version must be the same in the DMG and the archive: the host downloads the 
 
 - Phone client is the web UI as an installed PWA with web push sent by the T3 Code server itself;
   no relay. The React Native apps have no channels UI and are not planned for the fork.
+- Web push (branch `channels-web-push`, built 2026-12-18): the server sends RFC 8030/8291/8292
+  web push itself (`apps/server/src/webPush/`, no new dependency). VAPID key in the secret store
+  (`web-push-vapid-key`), subscriptions in `web-push.sqlite` beside the main database (no main
+  migration). It pushes what the relay treats as needing attention (wait for approval or input,
+  finished or failed run) and agent messages that tag the user, muted channels included. Settings
+  → General → "Notifications on this device"; worker in `apps/web/public/sw.js` with no fetch
+  handler. A device subscribes only on the environment serving the page. Tests cover the RFC 8291
+  vector, the VAPID JWT, subscribe/unsubscribe/prune on 410 and both triggers against a local
+  fake push service. Not tried in a real browser or on a phone yet.
 - For now the owner tests over their own Tailscale (Tailscale HTTPS, pairing by QR).
 - For work, with colleagues: try Cloudflare Tunnel in front of each person's server with Cloudflare
   Access signing in through Google Workspace, one hostname and one per-email policy per person.
