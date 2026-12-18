@@ -50,6 +50,9 @@ reaction waking the author).
 - The invite bar for a non-member thread; a channel opened in the right panel from the sidebar.
 - Reaction tooltip and removing a reaction by clicking the pill.
 - Pending posts on a mirrored channel.
+- Attachments on channel messages (paste, drop, attach button, rendering, delivery to agents as
+  thread-owned copies) and `@` file references from members' projects. Server delivery and sync
+  are tested; the web side is type-checked only.
 - The eval cases in `evals/mcp-tool-use/cases/channels.ndjson` are written and have never been
   run (they call paid models).
 
@@ -65,7 +68,8 @@ it joins and leaves once more. Not seen live: live rename, the not-yet-delivered
 
 - Agent avatar on sidebar thread rows: needs a new token in the configurable row layout
   (`packages/client-runtime/src/threadRowLayout.ts`), not a hard-coded icon.
-- Attachments on channel messages.
+- Moving attachment bytes between linked environments: a remote member sees a placeholder and
+  its agent is told the file is elsewhere (see the plan).
 - Forking a channel.
 - Mobile: no channels UI; `i18n:check` fails on the mobile catalogs because the channel strings
   were never generated there. All new strings are English only.

@@ -461,6 +461,55 @@ export function useComposerPathSearch(
   );
 }
 
+const EMPTY_FOLDERS_PATH_SEARCH_ATOM = Atom.make<
+  ReadonlyArray<Atom.Type<ReturnType<typeof projectEnvironment.searchEntries>>>
+>([]).pipe(Atom.withLabel("web:folders-path-search:empty"));
+
+const foldersPathSearchAtom = Atom.family((searchKey: string) => {
+  const [environmentId, cwds, query, limit] = JSON.parse(searchKey) as [
+    EnvironmentId,
+    ReadonlyArray<string>,
+    string,
+    number,
+  ];
+  const searches = cwds.map((cwd) =>
+    projectEnvironment.searchEntries({ environmentId, input: { cwd, query, limit } }),
+  );
+  return Atom.make((get) => searches.map((search) => get(search))).pipe(
+    Atom.withLabel(`web:folders-path-search:${searchKey}`),
+  );
+});
+
+/** Files matching `query` in several folders of one environment, listed by folder in order. */
+export function useFoldersPathSearch(target: {
+  readonly environmentId: EnvironmentId;
+  readonly cwds: ReadonlyArray<string>;
+  readonly query: string | null;
+  readonly limit: number;
+}) {
+  const currentMessages = useMessages();
+  const { canReadFiles } = useFilesystemReadAccess(target.environmentId, currentMessages);
+  const query =
+    target.query
+      ?.trim()
+      .slice(0, 256)
+      .replace(/[\uD800-\uDBFF]$/, "") ?? "";
+  const searchKey = useDebouncedValue(
+    canReadFiles && query.length > 0 && target.cwds.length > 0
+      ? JSON.stringify([target.environmentId, target.cwds, query, target.limit])
+      : null,
+    PROJECT_PATH_SEARCH_DEBOUNCE_MS,
+  );
+  const results = useAtomValue(
+    searchKey === null ? EMPTY_FOLDERS_PATH_SEARCH_ATOM : foldersPathSearchAtom(searchKey),
+  );
+  const cwds = searchKey === null ? [] : (JSON.parse(searchKey)[1] as ReadonlyArray<string>);
+  return cwds.map((cwd, index) => ({
+    cwd,
+    entries: AsyncResult.getOrElse(results[index]!, () => null)?.entries ?? EMPTY_PROJECT_ENTRIES,
+  }));
+}
+
 interface ProjectContentSearchTarget {
   readonly environmentId: EnvironmentId | null;
   readonly cwd: string | null;

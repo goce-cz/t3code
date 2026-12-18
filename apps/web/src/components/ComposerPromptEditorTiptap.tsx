@@ -214,7 +214,7 @@ export interface ComposerPromptEditorProps {
   cursor: number;
   richTextEnabled?: boolean;
   literalText?: boolean;
-  /** False where `@word` names no file, so it stays text instead of becoming a file chip. */
+  /** False where `@word` names no file, so it stays text; a markdown file link still becomes a chip. */
   fileMentions?: boolean;
   contextRecords: ComposerDraftContextRecords;
   buildContextClipboardFragment?:
@@ -1602,7 +1602,7 @@ function ComposerPromptEditorTiptapInner(
     const tokens = literalText ? [] : collectComposerPromptInlineTokens(`${text}\n`);
     const isChip = (token: (typeof tokens)[number] | undefined) =>
       token?.type === "secret" ||
-      (token?.type === "mention" && fileMentions) ||
+      (token?.type === "mention" && (fileMentions || !token.source.startsWith("@"))) ||
       (token?.type === "skill" && skillLabelFor(token.value) !== null) ||
       (token?.type === "model" && isKnownModel(token.instanceId, token.model));
     const lastToken = tokens.at(-1);

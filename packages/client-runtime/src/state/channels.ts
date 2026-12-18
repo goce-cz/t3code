@@ -368,7 +368,8 @@ export function channelMentionQuery(
   caret: number,
 ): { readonly start: number; readonly query: string } | null {
   const before = text.slice(0, caret);
-  const match = /(^|\s)@([\p{L}\p{N}_-]*)$/u.exec(before);
+  // Dots and slashes let the query name a file as well as a member.
+  const match = /(^|\s)@([\p{L}\p{N}_./-]*)$/u.exec(before);
   if (match === null) return null;
   return { start: caret - match[2]!.length - 1, query: match[2]!.toLowerCase() };
 }

@@ -27,6 +27,7 @@ import { readLocalApi } from "../../localApi";
 import { channelEnvironment, useListedChannel } from "../../state/channels";
 import { environmentSummaries } from "../../state/presentation";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { ExpandedImageDialogHost } from "../chat/ExpandedImageDialog";
 import { WorkspaceBreadcrumb, WorkspaceBreadcrumbItem } from "../WorkspaceBreadcrumb";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import { Spinner } from "../ui/spinner";
@@ -34,6 +35,7 @@ import { toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { ChannelComposer, ChannelHoldBanner } from "./ChannelComposer";
 import { ChannelInfoDialog, ChannelMembersDialog, ChannelTextDialog } from "./ChannelDialogs";
+import { channelImagePreviewKey } from "./ChannelMessageAttachments";
 import { ChannelMessageList } from "./ChannelMessageList";
 import { openChannelMemberThread } from "./channelNavigation";
 import { ChannelPanelToggle, useChannelPanel } from "./ChannelPanelToggle";
@@ -368,6 +370,7 @@ export function ChannelConversation({
       ) : (
         <ChannelMessageList
           environmentId={environmentId}
+          channelId={channelId}
           messages={view.messages}
           pendingPosts={view.pendingPosts}
           members={members}
@@ -440,6 +443,7 @@ export function ChannelConversation({
           onClose={() => setDialog(null)}
         />
       ) : null}
+      <ExpandedImageDialogHost threadKey={channelImagePreviewKey(environmentId, channelId)} />
     </ChannelFrame>
   );
 }

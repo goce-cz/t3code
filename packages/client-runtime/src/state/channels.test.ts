@@ -349,6 +349,7 @@ describe("mentions", () => {
     expect(channelMentionQuery("hi @Rev", 7)).toEqual({ start: 3, query: "rev" });
     expect(channelMentionQuery("mail@host", 9)).toBeNull();
     expect(channelMentionQuery("@", 1)).toEqual({ start: 0, query: "" });
+    expect(channelMentionQuery("see @src/App.tsx", 16)).toEqual({ start: 4, query: "src/app.tsx" });
   });
 
   it("posts mention chips as their tokens and other chips as written", () => {

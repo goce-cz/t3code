@@ -13,12 +13,16 @@ import {
 } from "@t3tools/client-runtime/state/channels";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { ChannelId, ChannelMember, EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { serializeComposerFileLink } from "@t3tools/shared/composerTrigger";
+import { projectScriptCwd } from "@t3tools/shared/projectScripts";
 import { useGT, useMessages } from "gt-react";
 import { ArrowUpIcon, AtSignIcon, PauseCircleIcon, UserPlusIcon } from "lucide-react";
-import { useRef, useState, type ReactNode } from "react";
+import { useRef, useState, type DragEvent, type ReactNode } from "react";
 
 import { collapseExpandedComposerCursor } from "~/composer-logic";
+import { DraftId } from "~/composerDraftStore";
 import { useClientSettings } from "~/hooks/useSettings";
+import { useTheme } from "~/hooks/useTheme";
 import { cn } from "~/lib/utils";
 import {
   TextFieldDictationCover,
@@ -26,10 +30,24 @@ import {
   useTextFieldSpeech,
 } from "~/speech/useTextFieldSpeech";
 import { channelEnvironment } from "~/state/channels";
-import { useVisibleThreadShells } from "~/state/entities";
+import { useProjects, useVisibleThreadShells } from "~/state/entities";
+import { useFoldersPathSearch } from "~/state/queries";
 import { useAtomCommand } from "~/state/use-atom-command";
 
+import {
+  ComposerAttachButton,
+  ComposerAttachInput,
+  ComposerAttachmentFileList,
+  ComposerAttachmentMediaRow,
+  ComposerFilePreviewDialog,
+} from "../chat/ComposerAttachmentStrip";
 import { ComposerBanner } from "../chat/ComposerBanner";
+import {
+  isPreviewableComposerVideo,
+  shouldHandleComposerAttachmentPaste,
+} from "../chat/composerAttachmentFiles";
+import { openExpandedImagePreview } from "../chat/ExpandedImageDialog";
+import { PierreEntryIcon } from "../chat/PierreEntryIcon";
 import { ComposerSurface, composerMainSurfaceClassName } from "../chat/ComposerSurface";
 import { EMPTY_COMPOSER_CONTEXT_RECORDS } from "../composerContextPresentation";
 import {
@@ -40,6 +58,8 @@ import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
 import { ChannelAgentAvatar } from "./ChannelAvatar";
+import { channelImagePreviewKey } from "./ChannelMessageAttachments";
+import { useChannelAttachments } from "./useChannelAttachments";
 
 type MentionCandidate =
   | { readonly kind: "channel"; readonly key: string }
@@ -50,16 +70,28 @@ type MentionCandidate =
       readonly key: string;
       readonly threadId: ThreadId;
       readonly title: string;
+    }
+  | {
+      readonly kind: "file";
+      readonly key: string;
+      readonly path: string;
+      readonly name: string;
+      readonly folder: string;
+      readonly project: string;
     };
 
 const CHANNEL_MENTION = "@channel";
 const HERE_MENTION = "@here";
 const NO_SKILLS: never[] = [];
+const FILES_PER_PROJECT = 8;
+const NO_IDS: never[] = [];
 
 const mentionNameOf = (title: string, fallback: string) =>
   `@${title.replace(/\s+/g, " ").trim() || fallback}`;
 
-function noop() {}
+async function noCopy() {}
+
+const draggingFiles = (event: DragEvent) => event.dataTransfer.types.includes("Files");
 
 /**
  * A channel's composer: Enter sends. A member picked from the `@` menu becomes a chip that is sent
@@ -97,7 +129,13 @@ export function ChannelComposer(props: {
   const post = useAtomCommand(channelEnvironment.post, { reportFailure: false });
   const invite = useAtomCommand(channelEnvironment.inviteMember, { reportFailure: false });
   const canInvite = useAtomValue(channelEnvironment.inviteMember.permissionAtom(environmentId));
+  const attachments = useChannelAttachments(environmentId);
+  const attachInputRef = useRef<HTMLInputElement>(null);
+  const [dragOver, setDragOver] = useState(false);
+  const [previewFileId, setPreviewFileId] = useState<string | null>(null);
+  const { resolvedTheme } = useTheme();
   const locked = props.blocked !== null || posting;
+  const canAttach = attachments.canAttach && !locked;
 
   const replaceText = (next: string, nextExpandedCursor: number, focus: boolean) => {
     const nextCursor = collapseExpandedComposerCursor(next, nextExpandedCursor);
@@ -136,6 +174,33 @@ export function ChannelComposer(props: {
   const mention = channelMentionQuery(text, expandedCursor);
   const query = mention !== null && dismissedAt !== mention.start ? mention.query : null;
   const shells = useVisibleThreadShells(query !== null);
+  const projects = useProjects();
+  // A channel has no project: files come from the projects its members here work in.
+  const folders = new Map<string, string>();
+  if (query !== null) {
+    for (const member of props.members) {
+      if (member.environmentId !== environmentId) continue;
+      const shell = shells.find(
+        (entry) => entry.environmentId === environmentId && entry.id === member.threadId,
+      );
+      const project = projects.find(
+        (entry) => entry.environmentId === environmentId && entry.id === shell?.projectId,
+      );
+      if (!shell || !project) continue;
+      const cwd = projectScriptCwd({
+        project: { cwd: project.workspaceRoot },
+        worktreePath: shell.worktreePath,
+      });
+      if (!folders.has(cwd)) folders.set(cwd, project.title);
+    }
+  }
+  const fileSearch = useFoldersPathSearch({
+    environmentId,
+    cwds: [...folders.keys()],
+    query:
+      mention === null || query === null ? null : text.slice(mention.start + 1, expandedCursor),
+    limit: FILES_PER_PROJECT,
+  });
   const candidates: ReadonlyArray<MentionCandidate> =
     query === null
       ? []
@@ -164,15 +229,40 @@ export function ChannelComposer(props: {
             threadId: item.thread.threadId,
             title: item.label,
           })),
+          ...fileSearch.flatMap(({ cwd, entries }) =>
+            entries
+              .filter((entry) => entry.kind === "file")
+              .map((entry) => {
+                const slash = entry.path.lastIndexOf("/");
+                return {
+                  kind: "file" as const,
+                  key: `file:${cwd}:${entry.path}`,
+                  path: `${cwd.replace(/[\\/]+$/, "")}/${entry.path}`,
+                  name: entry.path.slice(slash + 1),
+                  folder: entry.path.slice(0, Math.max(0, slash)),
+                  project: folders.get(cwd) ?? cwd,
+                };
+              }),
+          ),
         ];
   const active = Math.min(highlight, Math.max(candidates.length - 1, 0));
   const firstThread = candidates.findIndex((candidate) => candidate.kind === "thread");
+  const startsProject = (index: number) => {
+    const candidate = candidates[index];
+    const previous = candidates[index - 1];
+    return (
+      candidate?.kind === "file" &&
+      (previous?.kind !== "file" || previous.project !== candidate.project)
+    );
+  };
   const prompt = channelInvitePrompt(draft, text);
 
   const pick = (candidate: MentionCandidate) => {
     if (mention === null) return;
     let inserted: string;
-    if (candidate.kind === "thread") {
+    if (candidate.kind === "file") {
+      inserted = `${serializeComposerFileLink(candidate.path)} `;
+    } else if (candidate.kind === "thread") {
       const name = mentionNameOf(candidate.title, candidate.threadId);
       inserted = `${name} `;
       setDraft({
@@ -226,17 +316,29 @@ export function ChannelComposer(props: {
   };
 
   const submit = async (value: string) => {
-    if (locked || value.trim().length === 0) return;
+    if (locked || attachments.busy) return;
+    if (value.trim().length === 0 && attachments.count === 0) return;
     setPosting(true);
+    const files = await attachments.uploaded();
+    if (files === null) {
+      setPosting(false);
+      toastManager.add({
+        type: "error",
+        title: gt`An attachment has not uploaded. Retry it or remove it, then send again.`,
+      });
+      return;
+    }
     const result = await post({
       environmentId,
       input: {
         channel: { ownerEnvironmentId: environmentId, channelId },
         text: channelDraftMessage(value, draft),
+        ...(files.attachments.length > 0 ? { attachments: files.attachments } : {}),
       },
     });
     setPosting(false);
     if (result._tag === "Success") {
+      attachments.clear(files.ids);
       setText("");
       setCursor(0);
       setExpandedCursor(0);
@@ -253,7 +355,26 @@ export function ChannelComposer(props: {
   };
   const submitAfterDictation = () => speech.submitAfterDictation((value) => void submit(value));
   const submitDisabled =
-    speech.preparing || (text.trim().length === 0 && !speech.blocksSubmission) || locked;
+    speech.preparing ||
+    (text.trim().length === 0 && attachments.count === 0 && !speech.blocksSubmission) ||
+    attachments.busy ||
+    locked;
+
+  const onPaste = (event: React.ClipboardEvent<HTMLElement>) => {
+    if (!canAttach) return;
+    const files = Array.from(event.clipboardData.files);
+    const plainText = event.clipboardData.getData("text/plain");
+    if (files.length === 0 || !shouldHandleComposerAttachmentPaste({ files, plainText })) return;
+    event.preventDefault();
+    event.stopPropagation();
+    void attachments.add(files);
+  };
+  const videos = attachments.files.filter((file) =>
+    isPreviewableComposerVideo(file, environmentId),
+  );
+  const otherFiles = attachments.files.filter((file) => !videos.includes(file));
+  const previewFile = attachments.files.find((file) => file.id === previewFileId);
+  const attachmentTarget = DraftId.make(`channel:${environmentId}:${channelId}`);
 
   const onCommandKeyDown = (key: string, event: KeyboardEvent) => {
     if (event.isComposing || event.keyCode === 229) return false;
@@ -319,7 +440,30 @@ export function ChannelComposer(props: {
               event.preventDefault();
               submitAfterDictation();
             }}
+            onDragOverCapture={(event) => {
+              if (!canAttach || !draggingFiles(event)) return;
+              event.preventDefault();
+              setDragOver(true);
+            }}
+            onDragLeaveCapture={(event) => {
+              if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+                setDragOver(false);
+              }
+            }}
+            onDropCapture={(event) => {
+              setDragOver(false);
+              if (!canAttach || !draggingFiles(event)) return;
+              event.preventDefault();
+              event.stopPropagation();
+              void attachments.add(Array.from(event.dataTransfer.files));
+            }}
           >
+            {canAttach ? (
+              <ComposerAttachInput
+                ref={attachInputRef}
+                onPickFiles={(files) => void attachments.add(files)}
+              />
+            ) : null}
             {banner}
             <div className="relative">
               {candidates.length > 0 ? (
@@ -330,12 +474,15 @@ export function ChannelComposer(props: {
                 >
                   {candidates.map((candidate, index) => (
                     <li key={candidate.key} role="presentation">
-                      {index === firstThread ? (
+                      {index === firstThread || startsProject(index) ? (
                         <div
                           role="presentation"
-                          className="px-2 pt-2 pb-1 text-xs font-medium text-muted-foreground"
+                          dir="auto"
+                          className="truncate px-2 pt-2 pb-1 text-xs font-medium text-muted-foreground"
                         >
-                          {gt`Not in this channel`}
+                          {candidate.kind === "file"
+                            ? gt`Files in ${{ project: candidate.project }}`
+                            : gt`Not in this channel`}
                         </div>
                       ) : null}
                       <button
@@ -351,7 +498,26 @@ export function ChannelComposer(props: {
                         onMouseMove={() => setHighlight(index)}
                         onClick={() => pick(candidate)}
                       >
-                        {candidate.kind === "channel" || candidate.kind === "here" ? (
+                        {candidate.kind === "file" ? (
+                          <>
+                            <span className="flex size-7 shrink-0 items-center justify-center">
+                              <PierreEntryIcon
+                                pathValue={candidate.name}
+                                kind="file"
+                                theme={resolvedTheme}
+                              />
+                            </span>
+                            <span dir="auto" className="shrink-0 truncate">
+                              {candidate.name}
+                            </span>
+                            <span
+                              dir="auto"
+                              className="min-w-0 flex-1 truncate text-xs text-muted-foreground"
+                            >
+                              {candidate.folder}
+                            </span>
+                          </>
+                        ) : candidate.kind === "channel" || candidate.kind === "here" ? (
                           <>
                             <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-muted text-muted-foreground">
                               <AtSignIcon aria-hidden className="size-4" />
@@ -393,9 +559,59 @@ export function ChannelComposer(props: {
                   ))}
                 </ul>
               ) : null}
-              <div className={composerMainSurfaceClassName()}>
+              <div
+                className={cn(
+                  composerMainSurfaceClassName(),
+                  dragOver && "bg-accent/45 ring-1 ring-inset ring-primary/70",
+                )}
+              >
                 <TextFieldDictationCover speech={speech}>
                   <div ref={fieldRef} className="px-3.5 pt-3 pb-1">
+                    {attachments.images.length > 0 ||
+                    attachments.preparing.length > 0 ||
+                    videos.length > 0 ? (
+                      <ComposerAttachmentMediaRow
+                        images={attachments.images}
+                        expandedImages={attachments.images}
+                        preparingImages={attachments.preparing}
+                        videos={videos}
+                        pendingSnapShotAnimations={NO_IDS}
+                        pendingSnapShotIds={NO_IDS}
+                        uncommittedSnapShotIds={NO_IDS}
+                        nonPersistedImageIds={NO_IDS}
+                        snapShotAnimations={false}
+                        supportsAttachmentUploads
+                        maxFileAttachmentBytes={attachments.maxFileBytes}
+                        environmentId={environmentId}
+                        attachmentDraftTarget={attachmentTarget}
+                        canOperateThread={!locked}
+                        onExpandImage={(preview) =>
+                          openExpandedImagePreview(
+                            channelImagePreviewKey(environmentId, channelId),
+                            preview,
+                          )
+                        }
+                        onCopySnapshot={noCopy}
+                        onSaveImageEdit={attachments.replaceImage}
+                        onFileOpen={(file) => setPreviewFileId(file.id)}
+                        onRemoveImage={attachments.remove}
+                        onRemoveFile={attachments.remove}
+                      />
+                    ) : null}
+                    {otherFiles.length > 0 ? (
+                      <ComposerAttachmentFileList
+                        files={otherFiles}
+                        resolvedTheme={resolvedTheme}
+                        supportsAttachmentUploads
+                        maxFileAttachmentBytes={attachments.maxFileBytes}
+                        fileStagingLimit={attachments.maxFileBytes}
+                        environmentId={environmentId}
+                        attachmentDraftTarget={attachmentTarget}
+                        canOperateThread={!locked}
+                        onPreviewFile={setPreviewFileId}
+                        onRemoveFile={attachments.remove}
+                      />
+                    ) : null}
                     <ComposerPromptEditorTiptap
                       ariaLabel={gt`Message ${{ channel: props.channelName }}`}
                       editorRef={editorRef}
@@ -422,11 +638,15 @@ export function ChannelComposer(props: {
                         if (changed) setDismissedAt(null);
                       }}
                       onCommandKeyDown={onCommandKeyDown}
-                      onPaste={noop}
+                      onPaste={onPaste}
                     />
                   </div>
                 </TextFieldDictationCover>
-                <div className="flex items-center justify-end gap-2 px-2.5 pb-2.5">
+                <div className="flex items-center gap-2 px-2.5 pb-2.5">
+                  {canAttach ? (
+                    <ComposerAttachButton onOpenPicker={() => attachInputRef.current?.click()} />
+                  ) : null}
+                  <span className="flex-1" />
                   <TextFieldSpeechControls speech={speech} disabled={locked} />
                   <button
                     type="submit"
@@ -446,6 +666,13 @@ export function ChannelComposer(props: {
           </form>
         </ComposerSurface.Host>
       </ComposerSurface.Shell>
+      {previewFile ? (
+        <ComposerFilePreviewDialog
+          file={previewFile}
+          onRemove={attachments.remove}
+          onPreviewFileIdChange={setPreviewFileId}
+        />
+      ) : null}
       {/* The chat composer's bottom inset, so the card sits where the thread composer does. */}
       <div
         aria-hidden
