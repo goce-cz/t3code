@@ -88,3 +88,19 @@ it joins and leaves once more. Not seen live: live rename, the not-yet-delivered
 - Contract additions on thread messages (`channelDelivery`) are optional fields; an upstream
   build ignores them. This was reasoned from the schemas, not tested by switching builds.
 - A desktop build for another Mac: `pnpm dist:desktop:dmg:arm64` (not run yet).
+
+## Releases of the fork
+
+Built locally, published as GitHub releases on `goce-cz/t3code`. First one: `v0.1.17-channels.1`, built from `24244e1db5`.
+
+- Desktop: `T3-Code-<V>-arm64.dmg`. Ad-hoc signed, not notarized, no update feed, same bundle id as the official app (`com.t3tools.t3code`), so it replaces it and uses the same `~/.t3/userdata`.
+- SSH hosts: the desktop app makes the host download `t3-<V>-linux-arm64.tar.gz` and `SHA256SUMS` from the fork's release `v<V>` (`CLI_RELEASE_REPOSITORY` in `packages/shared/src/cliRelease.ts`). Checked by an anonymous download and checksum match; not yet tried on a real host.
+
+How to cut the next one, in a worktree of `channels` (needs Rust via `. ~/.cargo/env`, Node 26.14.0, Docker):
+
+1. `pnpm install --frozen-lockfile`, then `node scripts/update-release-package-versions.ts <V>` (do not commit the bump).
+2. DMG: `node scripts/build-desktop-artifact.ts --platform mac --target dmg --arch arm64 --build-version <V>` with `GITHUB_REPOSITORY` and `T3CODE_DESKTOP_UPDATE_REPOSITORY` unset.
+3. Linux ARM archive: in an `ubuntu:22.04` container, install first, then version bump, `vp run --filter t3 build`, `cli.ts build-exe`, cargo build of `native/resource-monitor`, `build-cli-archive.ts --platform linux --arch arm64`, `smoke-cli-archive.ts`.
+4. `shasum -a 256 <archive> <dmg> > SHA256SUMS`, then `gh release create v<V> -R goce-cz/t3code --target <full sha> --prerelease` with the three files.
+
+The version must be the same in the DMG and the archive: the host downloads the archive named after the app's version.
