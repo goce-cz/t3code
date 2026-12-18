@@ -9,7 +9,9 @@ export function resolveDesktopPairingUrl(endpointUrl: string, credential: string
 
 export function resolveHostedPairingUrl(endpointUrl: string, credential: string): string | null {
   const url = new URL(endpointUrl);
-  if (url.protocol !== "https:") {
+  // The fork's client is served by its own server. The default hosted app is upstream's build,
+  // without channels, so a pairing link goes there only when a hosted app is configured.
+  if (url.protocol !== "https:" || !import.meta.env.VITE_HOSTED_APP_URL?.trim()) {
     return null;
   }
 
