@@ -55,16 +55,11 @@ reaction waking the author).
 
 ## In progress
 
-A subagent works in the worktree `~/g/t3code-fix`, branch `channels-former-members`:
-
-- Removed members keep their real names on old messages, mentions and reactions (today they turn
-  into "Former member").
-- A renamed thread shows its new title everywhere in the channel without a reload.
-- Reaction tooltip lists only names, and marks for each whether that reaction has reached the
-  message's author yet.
-
-When it reports: review, merge into `channels`, check in the dev instance, push, remove the
-worktree.
+Nothing. The last merged piece (`channels-former-members`) keeps the real names of members that
+left, updates renamed threads live, and makes the reaction tooltip list names with a delivered
+mark. Seen live: names on old messages and mentions after a removal, the "Left the channel" list
+with "Invite again", and the tooltip. A member removed before that merge has no stored name until
+it joins and leaves once more. Not seen live: live rename, the not-yet-delivered clock.
 
 ## Not built
 
