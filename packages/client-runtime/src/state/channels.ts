@@ -9,6 +9,7 @@ import {
   type ChannelMessage,
   type ChannelMessageId,
   type ChannelMessagesPage,
+  type ChannelReaction,
   type ChannelRef,
   type ChannelShell,
   type ChannelsStreamEvent,
@@ -121,6 +122,19 @@ export interface ChannelViewState {
   readonly deliveryHeld: boolean | null;
   /** Amendments to messages older than `messages`, laid over pages read with history. */
   readonly amendments: ReadonlyMap<ChannelMessageId, ChannelMessage>;
+  /** Reactions on messages older than `messages`, laid over pages read with history. */
+  readonly reactions: ReadonlyMap<ChannelMessageId, ReadonlyArray<ChannelReaction>>;
+  /** The user's posts a mirror queued for the channel's owner, oldest first. */
+  readonly pendingPosts: ReadonlyArray<ChannelMessage>;
+}
+
+function withReactions(
+  message: ChannelMessage,
+  reactions: ReadonlyArray<ChannelReaction>,
+): ChannelMessage {
+  if (reactions.length > 0) return { ...message, reactions };
+  const { reactions: _dropped, ...rest } = message;
+  return rest;
 }
 
 function insertMessage(messages: ReadonlyArray<ChannelMessage>, message: ChannelMessage) {
@@ -146,12 +160,18 @@ export function reduceChannelStream(
       userLastReadSeq: event.userLastReadSeq,
       deliveryHeld: null,
       amendments: state?.amendments ?? new Map(),
+      reactions: state?.reactions ?? new Map(),
+      pendingPosts: event.pendingPosts ?? [],
     };
   }
   if (state === null) return state;
   switch (event.type) {
     case "message.posted":
-      return { ...state, messages: insertMessage(state.messages, event.message) };
+      return {
+        ...state,
+        messages: insertMessage(state.messages, event.message),
+        pendingPosts: state.pendingPosts.filter((pending) => pending.id !== event.message.id),
+      };
     case "message.amended": {
       const index = state.messages.findIndex((message) => message.id === event.message.id);
       if (index >= 0) {
@@ -161,7 +181,27 @@ export function reduceChannelStream(
       }
       const amendments = new Map(state.amendments);
       amendments.set(event.message.id, event.message);
-      return { ...state, amendments };
+      const reactions = new Map(state.reactions);
+      reactions.delete(event.message.id);
+      return { ...state, amendments, reactions };
+    }
+    case "reactions.changed": {
+      const index = state.messages.findIndex((message) => message.id === event.messageId);
+      if (index >= 0) {
+        const messages = [...state.messages];
+        messages[index] = withReactions(state.messages[index]!, event.reactions);
+        return { ...state, messages };
+      }
+      const reactions = new Map(state.reactions);
+      reactions.set(event.messageId, event.reactions);
+      return { ...state, reactions };
+    }
+    case "pendingPosts.changed": {
+      const posted = new Set(state.messages.map((message) => message.id));
+      return {
+        ...state,
+        pendingPosts: event.pendingPosts.filter((pending) => !posted.has(pending.id)),
+      };
     }
     case "member.changed": {
       const key = channelMemberKey(event.member);
@@ -220,12 +260,21 @@ export function mergeChannelMessages(
   }
   const earlier = older.messages
     .filter((message) => message.seq < first.seq)
-    .map((message) => live.amendments.get(message.id) ?? message);
+    .map((message) => {
+      const current = live.amendments.get(message.id) ?? message;
+      const reactions = live.reactions.get(message.id);
+      return reactions === undefined ? current : withReactions(current, reactions);
+    });
   return { messages: [...earlier, ...live.messages], before: older.before };
 }
 
 export function messageTagsUser(message: Pick<ChannelMessage, "tags">) {
   return message.tags.some((tag) => tag.kind === "user");
+}
+
+/** Whether the user is among a reaction's reactors. */
+export function reactionByUser(reaction: Pick<ChannelReaction, "by">) {
+  return reaction.by.some((reactor) => reactor.kind === "user");
 }
 
 /**
@@ -300,6 +349,7 @@ export function channelMentionQuery(
 export type ChannelMentionTarget =
   | { readonly kind: "user" }
   | { readonly kind: "channel" }
+  | { readonly kind: "here" }
   | { readonly kind: "thread"; readonly threadId: ThreadId };
 
 export type ChannelTextSegment =
@@ -408,7 +458,7 @@ export function splitChannelMentions(text: string): ReadonlyArray<ChannelTextSeg
     segments.push({
       kind: "mention",
       target:
-        target === "user" || target === "channel"
+        target === "user" || target === "channel" || target === "here"
           ? { kind: target }
           : { kind: "thread", threadId: ThreadId.make(target) },
       inLink: linkTexts.some(([start, end]) => match.index > start && match.index < end),
@@ -683,6 +733,7 @@ export function createChannelEnvironmentAtoms<R, E>(
         return {
           state: null,
           messages: [] as ReadonlyArray<ChannelMessage>,
+          pendingPosts: [] as ReadonlyArray<ChannelMessage>,
           before: null,
           loadingOlder: false,
           failed: result._tag === "Failure",
@@ -692,6 +743,7 @@ export function createChannelEnvironmentAtoms<R, E>(
       return {
         state,
         messages: merged.messages,
+        pendingPosts: state.pendingPosts,
         before: merged.before,
         loadingOlder: pages.loading,
         failed: false,
@@ -770,6 +822,12 @@ export function createChannelEnvironmentAtoms<R, E>(
     amend: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:channels:amend",
       tag: WS_METHODS.channelsAmend,
+      scheduler,
+      concurrency: perChannel,
+    }),
+    react: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:channels:react",
+      tag: WS_METHODS.channelsReact,
       scheduler,
       concurrency: perChannel,
     }),

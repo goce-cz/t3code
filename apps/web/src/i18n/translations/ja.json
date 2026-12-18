@@ -8992,6 +8992,7 @@
   "a0c32c9651332f0f": "Mention",
   "12630150177ff3d8": "Not in this channel",
   "f8d722e4597dec2b": "Everyone in this channel",
+  "4e97f8f22a6807a7": "Everyone not settled",
   "26967476818f6a7b": ["Message ", ["channel"]],
   "dc013a537a03958f": ["Message #", ["channel"]],
   "254b21c777d4c3ee": "Posting message",
@@ -11668,7 +11669,37 @@
   "9bc7cbf59e5933c2": [["name"], " is settled. It gets newer messages when someone tags it."],
   "e30bedbfa1c41697": [["name"], " has not received the newer messages yet"],
   "993df5aff52c82f6": "No messages yet. Mention a member with @ to ask it something.",
+  "e19163f6215f90b7": "Sending…",
   "d5d2b6c41bfcb4d8": "Withdrawn",
+  "44f6f5b93bea31c2": "you",
+  "b94bbeff9f376b79": "former member",
+  "1de9e57a846dbb73": [
+    ["names"],
+    " reacted with ",
+    [
+      "kind",
+      "select",
+      {
+        "check": "a check mark",
+        "other": "a reaction",
+        "thumbs_down": "thumbs down",
+        "thumbs_up": "thumbs up"
+      }
+    ]
+  ],
+  "c5b6a80a935c74f0": "React to this message",
+  "c4fa857c80d24e35": [
+    [
+      "kind",
+      "select",
+      {
+        "check": "Check mark",
+        "other": "React",
+        "thumbs_down": "Thumbs down",
+        "thumbs_up": "Thumbs up"
+      }
+    ]
+  ],
   "eefa21ccc564896b": "Open an agent's thread first",
   "7ebe434f8bac0da4": "Could not change notifications",
   "acafcc7206608a46": "Could not archive the channel",
@@ -18157,6 +18188,7 @@
   "5c678f0caebe7eb0": "Former member",
   "a49b9b8feffd121e": "@you",
   "81a76db4340a40e2": "@channel",
+  "ef11dc920e7c1306": "@here",
   "c3fb9d245d5ad31b": "@former member",
   "93b04434101c9bf1": "すべてのスレッドを検索...",
   "541e21fa1e96b792": "スケジュールタスクが未完成です",

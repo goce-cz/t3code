@@ -207,6 +207,58 @@ it.layer(layer)("ChannelService", (it) => {
     }),
   );
 
+  it.effect("keeps one reaction of each kind per member and the user, grouped by kind", () =>
+    Effect.gen(function* () {
+      const channels = yield* Channels.ChannelService;
+      const created = yield* channels.create(agent("thread-full-a"), {
+        ownerEnvironmentId: environmentId,
+        name: "reactions",
+        description: "",
+      });
+      const channel = { ownerEnvironmentId: environmentId, channelId: created.channelId };
+      yield* channels.inviteMember(user, { channel, member: member("thread-full-b") });
+      const posted = yield* channels.post(agent("thread-full-a"), { channel, text: "Merged?" });
+      const message = posted.message.id;
+      const reactionsNow = channels
+        .history(channel, Number.MAX_SAFE_INTEGER)
+        .pipe(Effect.map((page) => page.messages.at(-1)?.reactions));
+
+      yield* channels.react(user, { channel, message, kind: "check" });
+      yield* channels.react(user, { channel, message, kind: "check" });
+      yield* channels.react(agent("thread-full-b"), {
+        channel,
+        message: posted.message.seq,
+        kind: "check",
+      });
+      yield* channels.react(agent("thread-full-b"), { channel, message, kind: "thumbs_up" });
+      assert.deepStrictEqual(yield* reactionsNow, [
+        { kind: "thumbs_up", by: [agent("thread-full-b")] },
+        { kind: "check", by: [user, agent("thread-full-b")] },
+      ]);
+
+      const outsider = yield* channels
+        .react(agent("thread-auto"), { channel, message, kind: "thumbs_down" })
+        .pipe(Effect.flip);
+      assert.include(outsider.message, "Only members");
+      const missing = yield* channels
+        .react(user, { channel, message: 99, kind: "check" })
+        .pipe(Effect.flip);
+      assert.include(missing.message, "No message in this channel has seq 99");
+
+      yield* channels.react(user, { channel, message, kind: "check", remove: true });
+      yield* channels.react(user, { channel, message, kind: "check", remove: true });
+      yield* channels.react(agent("thread-full-b"), {
+        channel,
+        message,
+        kind: "thumbs_up",
+        remove: true,
+      });
+      assert.deepStrictEqual(yield* reactionsNow, [
+        { kind: "check", by: [agent("thread-full-b")] },
+      ]);
+    }),
+  );
+
   it.effect("pages history by count and by bytes", () =>
     Effect.gen(function* () {
       const channels = yield* Channels.ChannelService;

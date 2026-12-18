@@ -112,10 +112,10 @@ read-only links refused). Input and result have the same shape, `{ from, owned[]
   `revision` to adopt once complete; `opsThrough`, the highest mirror op applied; or `removed`
   with a reason (deleted, no members there any more, above the link's access).
 - `mirrored[]`, mirror to owner, per mirrored channel: its cursor (`afterSeq`, `revision`), its
-  outbox ops (`create`, `post`, `amend`, `join`, `remove`, `release`) with `lastOpSeq`, its local
+  outbox ops (`create`, `post`, `amend`, `join`, `remove`, `release`, `react`) with `lastOpSeq`, its local
   members' read markers and titles; or `refused` with a reason.
 
-New change kinds (reactions) are new op kinds: ops decode as a forward-compatible union, so an
+New change kinds are new op kinds (reactions were the first): ops decode as a forward-compatible union, so an
 owner that does not know a kind drops it and still acknowledges it through `lastOpSeq`; the
 mirror's outbox empties and nothing breaks. Owner state grows by new optional fields.
 
@@ -176,8 +176,9 @@ removes, as above. Removing a link is a revocation.
 `ownerEnvironmentId`. Mute, pin and the user's read marker stay per environment. Rename and
 archive are refused on a mirror (do them on the owner); delete on a mirror forgets the local copy
 only. A user post on a mirror
-appears there once the owner accepted it.
+enters its messages once the owner accepted it; until then the user's client shows it at the end
+of the channel as sending.
 
-**Left out:** pending posts are not shown before acceptance; no forwarding through a third
+**Left out:** an agent's pending posts are not shown before acceptance; no forwarding through a third
 environment (members must be on the owner or on a directly linked environment); user-only state
 is not synced; a peer environment id is not bound to one session.

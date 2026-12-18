@@ -85,6 +85,13 @@ const toolMessage = (reader: ChannelMemberRef) => (message: ChannelMessage) => (
   at: message.createdAt,
   text: channelTextFor(message.amendment?.text ?? message.text, reader),
   ...(message.amendment === undefined ? {} : { amendedFrom: channelTextFor(message.text, reader) }),
+  ...(message.reactions === undefined || message.reactions.length === 0
+    ? {}
+    : {
+        reactions: Object.fromEntries(
+          message.reactions.map((reaction) => [reaction.kind, reaction.by.map(handleOf)]),
+        ),
+      }),
 });
 
 const toolMembers = (reader: ChannelMemberRef, members: ReadonlyArray<ChannelMember>) =>
@@ -137,18 +144,30 @@ const handlers = {
     Effect.gen(function* () {
       const { actor, channel, channels } = yield* context(input.channel);
       if (channel === undefined) return yield* invalid("Pass `channel`.");
+      const { text, react } = input;
+      if (text === undefined && react === undefined)
+        return yield* invalid("Pass `text` or `react`.");
+      if (react !== undefined) {
+        yield* channels
+          .react(actor, { channel, message: react.seq, kind: react.kind, remove: react.remove })
+          .pipe(Effect.mapError(channelFailure));
+      }
+      if (text === undefined) {
+        if (input.amends !== undefined) return yield* invalid("Pass `text` to amend.");
+        return {};
+      }
       if (input.amends !== undefined) {
         const amended = yield* channels
-          .amend(actor, { channel, messageId: input.amends, text: input.text })
+          .amend(actor, { channel, messageId: input.amends, text })
           .pipe(Effect.mapError(channelFailure));
-        return { messageId: amended.id, ...postNote(input.text, false) };
+        return { messageId: amended.id, ...postNote(text, false) };
       }
       const posted = yield* channels
-        .post(actor, { channel, text: input.text })
+        .post(actor, { channel, text })
         .pipe(Effect.mapError(channelFailure));
       return {
         messageId: posted.message.id,
-        ...postNote(input.text, posted.deliveryHeld, posted.pending === true),
+        ...postNote(text, posted.deliveryHeld, posted.pending === true),
       };
     }),
   ),

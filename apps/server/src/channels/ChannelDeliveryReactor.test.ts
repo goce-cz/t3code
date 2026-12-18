@@ -179,9 +179,9 @@ it.layer(layer)("ChannelDeliveryReactor", (it) => {
       assert.include(text, `#release (${created.channelId})`);
       assert.include(
         text,
-        '"Title of invite-a" <@invite-a> invited you to this channel.\nTopic: Ship 1.2\nEarlier messages (last 10 of 12; older ones with t3_channel_read):\n"Title of invite-a" <@invite-a>: note 3\n',
+        '"Title of invite-a" <@invite-a> invited you to this channel.\nTopic: Ship 1.2\nEarlier messages (last 10 of 12; older ones with t3_channel_read):\n[3] "Title of invite-a" <@invite-a>: note 3\n',
       );
-      assert.include(text, "note 11\nthe user: Who checks the changelog?\n");
+      assert.include(text, "note 11\n[12] the user: Who checks the changelog?\n");
       assert.notInclude(text, "note 2\n");
       assert.notInclude(text, "after the invite");
       const [entry] = yield* channels.pendingDelivery(member("invite-b"));
@@ -254,13 +254,13 @@ it.layer(layer)("ChannelDeliveryReactor", (it) => {
       assert.match(
         text,
         new RegExp(
-          `#room-batch-a \\(${first.channel.channelId}\\)\\nMembers: [^\\n]+\\n"Title of batch-a" <@batch-a>: one\\n"Title of batch-a" <@batch-a>: three\\n`,
+          `#room-batch-a \\(${first.channel.channelId}\\)\\nMembers: [^\\n]+\\n\\[1\\] "Title of batch-a" <@batch-a>: one\\n\\[2\\] "Title of batch-a" <@batch-a>: three\\n`,
         ),
       );
       assert.match(
         text,
         new RegExp(
-          `#room-batch-c \\(${second.channel.channelId}\\)\\nMembers: [^\\n]+\\nthe user: two\\n`,
+          `#room-batch-c \\(${second.channel.channelId}\\)\\nMembers: [^\\n]+\\n\\[1\\] the user: two\\n`,
         ),
       );
       assert.include(text, "Reply in the channel if a message is for you");
@@ -341,6 +341,101 @@ it.layer(layer)("ChannelDeliveryReactor", (it) => {
       assert.include(toIdle?.text ?? "", "held");
       assert.strictEqual(sentTo("hold-a").length, 1);
       assert.notInclude(sentTo("hold-a")[0]?.text ?? "", "held");
+    }),
+  );
+
+  it.effect("a reaction reaches only its message's author, wakes it when settled, and once", () =>
+    Effect.gen(function* () {
+      const { channels, channel, deliverAll } = yield* setUp(["react-a", "react-b", "react-c"]);
+      const asked = yield* channels.post(agent("react-a"), { channel, text: "May I merge?" });
+      yield* deliverAll;
+      sends.length = 0;
+      threadStates.set("react-a", { runtimeMode: "full-access", working: false, settled: true });
+
+      const message = asked.message.id;
+      yield* channels.react(user, { channel, message, kind: "thumbs_up" });
+      yield* channels.react(agent("react-c"), { channel, message, kind: "check" });
+      yield* channels.react(agent("react-a"), { channel, message, kind: "check" });
+      yield* deliverAll;
+      assert.deepStrictEqual([sentTo("react-b").length, sentTo("react-c").length], [0, 0]);
+      const [toAuthor] = sentTo("react-a");
+      assert.strictEqual(sentTo("react-a").length, 1);
+      assert.include(
+        toAuthor?.text ?? "",
+        `the user reacted thumbs_up to your message (${message}): "May I merge?"\n"Title of react-c" <@react-c> reacted check to your message (${message}): "May I merge?"`,
+      );
+      assert.notInclude(toAuthor?.text ?? "", "you reacted");
+
+      yield* deliverAll;
+      yield* channels.react(user, { channel, message, kind: "thumbs_up", remove: true });
+      yield* deliverAll;
+      assert.strictEqual(sends.length, 1);
+    }),
+  );
+
+  it.effect("a reaction never steers a working author and a retry does not repeat it", () =>
+    Effect.gen(function* () {
+      const { channels, reactor, channel, deliverAll } = yield* setUp(["steer-a", "steer-b"]);
+      const asked = yield* channels.post(agent("steer-a"), {
+        channel,
+        text: `${"x".repeat(100)} and more`,
+      });
+      yield* deliverAll;
+      sends.length = 0;
+      threadStates.set("steer-a", { runtimeMode: "full-access", working: true });
+
+      yield* channels.react(agent("steer-b"), {
+        channel,
+        message: asked.message.id,
+        kind: "check",
+      });
+      yield* channels.post(user, { channel, text: "<@steer-a> status?" });
+      yield* deliverAll;
+      const [tagged] = sentTo("steer-a");
+      assert.include(tagged?.text ?? "", "<@you> status?");
+      assert.notInclude(tagged?.text ?? "", "reacted");
+
+      threadStates.set("steer-a", { runtimeMode: "full-access", working: false });
+      crashAfterNextSend = true;
+      yield* reactor.recheck(member("steer-a"));
+      yield* reactor.drain;
+      yield* deliverAll;
+      const delivered = sentTo("steer-a");
+      assert.strictEqual(delivered.length, 2);
+      assert.include(
+        delivered[1]?.text ?? "",
+        `"Title of steer-b" <@steer-b> reacted check to your message (${asked.message.id}): "${"x".repeat(80)}…"`,
+      );
+      assert.isAbove(delivered[1]?.channelDelivery?.channels[0]?.reactionsThrough ?? 0, 0);
+      const [pending] = yield* channels.pendingDelivery(member("steer-a"));
+      assert.deepStrictEqual(pending?.reactions, []);
+    }),
+  );
+
+  it.effect("reactions count toward the fuse and wait while the channel is held", () =>
+    Effect.gen(function* () {
+      const { channels, channel, deliverAll } = yield* setUp(["fuse-a", "fuse-b"]);
+      threadStates.set("fuse-a", { runtimeMode: "full-access", working: true });
+      threadStates.set("fuse-b", { runtimeMode: "full-access", working: true });
+      const first = yield* channels.post(agent("fuse-a"), { channel, text: "start" });
+      const postAs = (threadId: string, count: number) =>
+        Effect.forEach(Array.from({ length: count }), () =>
+          channels.post(agent(threadId), { channel, text: "reply" }),
+        );
+      yield* postAs("fuse-b", 18);
+      yield* channels.react(user, { channel, message: first.message.id, kind: "thumbs_up" });
+      const afterUser = yield* postAs("fuse-b", 19);
+      assert.isFalse(afterUser.at(-1)?.deliveryHeld);
+      yield* channels.react(agent("fuse-b"), { channel, message: first.message.id, kind: "check" });
+      const [held] = yield* postAs("fuse-b", 1);
+      assert.isTrue(held?.deliveryHeld);
+
+      threadStates.set("fuse-a", { runtimeMode: "full-access", working: false });
+      yield* deliverAll;
+      assert.strictEqual(sentTo("fuse-a").length, 0);
+      yield* channels.releaseHold(channel);
+      yield* deliverAll;
+      assert.include(sentTo("fuse-a")[0]?.text ?? "", "reacted check to your message");
     }),
   );
 

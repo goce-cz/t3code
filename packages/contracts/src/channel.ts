@@ -77,6 +77,22 @@ export const ChannelMember = Schema.Struct({
 });
 export type ChannelMember = typeof ChannelMember.Type;
 
+/**
+ * A reaction on a message. Clients map the keys to symbols; a key this build does not know is
+ * dropped where reactions arrive in lists, so a later kind does not break an older client.
+ */
+export const ChannelReactionKind = Schema.Literals(["thumbs_up", "check", "thumbs_down"]);
+export type ChannelReactionKind = typeof ChannelReactionKind.Type;
+
+/** One kind of reaction on a message and who reacted with it, oldest first. */
+export const ChannelReaction = Schema.Struct({
+  kind: ChannelReactionKind,
+  by: ForwardCompatibleUnionArray(channelParticipantMembers, "kind"),
+});
+export type ChannelReaction = typeof ChannelReaction.Type;
+
+const ChannelReactions = ForwardCompatibleArray(ChannelReaction);
+
 const ChannelMessageAmendment = Schema.Struct({
   /** Empty withdraws the message. */
   text: Schema.String,
@@ -93,6 +109,8 @@ export const ChannelMessage = Schema.Struct({
   tags: ForwardCompatibleUnionArray(channelParticipantMembers, "kind"),
   createdAt: IsoDateTime,
   amendment: Schema.optionalKey(ChannelMessageAmendment),
+  /** One entry per kind with at least one reactor; absent when there are none. */
+  reactions: Schema.optionalKey(ChannelReactions),
 });
 export type ChannelMessage = typeof ChannelMessage.Type;
 
@@ -123,6 +141,8 @@ const ChannelSnapshot = Schema.Struct({
   ...ChannelMessagesPage.fields,
   members: ForwardCompatibleArray(ChannelMember),
   userLastReadSeq: ChannelMessageSeq,
+  /** The user's posts this mirror has queued for the owner, oldest first; seq 0 until accepted. */
+  pendingPosts: Schema.optionalKey(ForwardCompatibleArray(ChannelMessage)),
 });
 const ChannelMessagePosted = Schema.Struct({
   type: Schema.Literal("message.posted"),
@@ -145,6 +165,18 @@ const ChannelReadMarkerMoved = Schema.Struct({
   reader: ForwardCompatibleUnion(channelParticipantMembers, "kind"),
   lastReadSeq: ChannelMessageSeq,
 });
+/** A message's reactions as they are now; `seq` places it, 0 for one not seen yet. */
+const ChannelReactionsChanged = Schema.Struct({
+  type: Schema.Literal("reactions.changed"),
+  messageId: ChannelMessageId,
+  seq: ChannelMessageSeq,
+  reactions: ChannelReactions,
+});
+/** The user's queued posts on a mirror, all of them; an accepted one arrives as a post. */
+const ChannelPendingPostsChanged = Schema.Struct({
+  type: Schema.Literal("pendingPosts.changed"),
+  pendingPosts: ForwardCompatibleArray(ChannelMessage),
+});
 const ChannelHoldChanged = Schema.Struct({
   type: Schema.Literal("hold.changed"),
   deliveryHeld: Schema.Boolean,
@@ -158,6 +190,8 @@ const channelStreamEventMembers = [
   ChannelMemberRemoved,
   ChannelReadMarkerMoved,
   ChannelHoldChanged,
+  ChannelReactionsChanged,
+  ChannelPendingPostsChanged,
 ] as const;
 
 /** A frame of `channels.subscribeChannel`; the stream ends when the channel is deleted. */
@@ -216,6 +250,15 @@ export const ChannelAmendInput = Schema.Struct({
 });
 export type ChannelAmendInput = typeof ChannelAmendInput.Type;
 
+/** Adds or removes the caller's own reaction of `kind`; each reactor has one of each kind. */
+export const ChannelReactInput = Schema.Struct({
+  channel: ChannelRef,
+  messageId: ChannelMessageId,
+  kind: ChannelReactionKind,
+  remove: Schema.optionalKey(Schema.Boolean),
+});
+export type ChannelReactInput = typeof ChannelReactInput.Type;
+
 export const ChannelUpdateInput = Schema.Struct({
   channel: ChannelRef,
   name: Schema.optionalKey(ChannelName),
@@ -258,6 +301,15 @@ const ChannelSyncMessage = Schema.Struct({
   tags: Schema.Array(ChannelParticipant),
   createdAt: IsoDateTime,
   amendment: Schema.optionalKey(ChannelMessageAmendment),
+  /** The owner's reactions on it; an older owner sends none, a newer one's unknown kinds drop. */
+  reactions: Schema.optionalKey(
+    ForwardCompatibleArray(
+      Schema.Struct({
+        kind: ChannelReactionKind,
+        by: Schema.Array(Schema.Struct({ reactor: ChannelParticipant, at: IsoDateTime })),
+      }),
+    ),
+  ),
 });
 
 const ChannelSyncMember = Schema.Struct({
@@ -329,6 +381,14 @@ const channelSyncOpMembers = [
     reason: Schema.optionalKey(Schema.String),
   }),
   op("release", {}),
+  op("react", {
+    messageId: ChannelMessageId,
+    by: ChannelParticipant,
+    /** The reaction's kind, a string so one the owner does not know drops only this op. */
+    reaction: Schema.String,
+    remove: Schema.optionalKey(Schema.Boolean),
+    at: IsoDateTime,
+  }),
 ] as const;
 
 /** A change made on a mirror that only the owner can make authoritative. */

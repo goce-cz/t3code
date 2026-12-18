@@ -3994,6 +3994,20 @@ const layerWsRpc = (
             Effect.annotateCurrentSpan({ "channel.id": input.channel.channelId }).pipe(
               Effect.andThen(channels.amend({ kind: "user" }, input)),
             ),
+          [WS_METHODS.channelsReact]: (input) =>
+            Effect.annotateCurrentSpan({ "channel.id": input.channel.channelId }).pipe(
+              Effect.andThen(
+                channels.react(
+                  { kind: "user" },
+                  {
+                    channel: input.channel,
+                    message: input.messageId,
+                    kind: input.kind,
+                    remove: input.remove,
+                  },
+                ),
+              ),
+            ),
           [WS_METHODS.channelsUpdate]: (input) =>
             Effect.annotateCurrentSpan({ "channel.id": input.channel.channelId }).pipe(
               Effect.andThen(channels.update({ kind: "user" }, input)),

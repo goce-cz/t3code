@@ -503,6 +503,7 @@ import {
 } from "./homeWidget.ts";
 import {
   ChannelAmendInput,
+  ChannelReactInput,
   ChannelCreateInput,
   ChannelError,
   ChannelHistoryInput,
@@ -746,6 +747,7 @@ export const WS_METHODS = {
   channelsCreate: "channels.create",
   channelsPost: "channels.post",
   channelsAmend: "channels.amend",
+  channelsReact: "channels.react",
   channelsUpdate: "channels.update",
   channelsSetMuted: "channels.setMuted",
   channelsSetPinned: "channels.setPinned",
@@ -2785,6 +2787,11 @@ const WsChannelsAmendRpc = Rpc.make(WS_METHODS.channelsAmend, {
   error: ChannelRpcError,
 });
 
+const WsChannelsReactRpc = Rpc.make(WS_METHODS.channelsReact, {
+  payload: ChannelReactInput,
+  error: ChannelRpcError,
+});
+
 const WsChannelsUpdateRpc = Rpc.make(WS_METHODS.channelsUpdate, {
   payload: ChannelUpdateInput,
   success: ChannelShell,
@@ -3010,6 +3017,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsChannelsInviteMemberRpc,
   WsChannelsRemoveMemberRpc,
   WsChannelsReleaseHoldRpc,
+  WsChannelsReactRpc,
   WsScheduledTasksUpsertRpc,
   WsScheduledTasksSetEnabledRpc,
   WsScheduledTasksDeleteRpc,

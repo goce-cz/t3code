@@ -1410,10 +1410,13 @@ const channelDeliveryPrompt = (
         })),
         messages,
         more: false,
+        reactionsDeliveredId: 0,
+        reactions: [],
       },
       messages,
       throughSeq: messages.length,
       invite: false,
+      reactions: [],
     };
   });
   return channelDeliveryText(self, channels, false);

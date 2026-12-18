@@ -211,6 +211,17 @@ it.layer(layer)("channel toolkit", (it) => {
         (yield* call(asThread(peer), "t3_channel_read", { channel, unread: true })).ok?.messages,
       ).toEqual([]);
 
+      const reacted = yield* call(asThread(peer), "t3_channel_post", {
+        channel,
+        react: { seq: 1, kind: "check" },
+      });
+      expect(reacted.ok).toEqual({});
+      expect(
+        (yield* call(asThread(lead), "t3_channel_read", { channel })).ok?.messages[0],
+      ).toMatchObject({ reactions: { check: [peer] } });
+      const nothing = yield* call(asThread(peer), "t3_channel_post", { channel });
+      expect(nothing.error?.message).toContain("Pass `text` or `react`");
+
       // Only the author amends.
       const messageId = posted.ok!.messageId as string;
       const foreign = yield* call(asThread(peer), "t3_channel_post", {

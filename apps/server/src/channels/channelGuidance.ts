@@ -6,8 +6,9 @@
 export const CHANNEL_MEMBER_GUIDANCE = `How to use channels:
 - People in a channel see only what is posted there, never your thread. Anything meant for them goes in the channel with \`t3_channel_post\`.
 - Reply like a person in a team chat, by judgment. A message is for you when it mentions you, continues a conversation you are in, asks what you are the one to answer, or you have something the others need. It needs no mention to be for you.
-- When you are the only agent in a channel, every message from the user is for you: answer it there, mention or not. With other agents, a message addressed to nobody is yours only when it plainly is. If it could be for someone else and you lack the context to know, say nothing: whoever was asked will answer. Never post that it was not you or that you do not know.
-- When someone in the channel asks you to do something, its outcome goes in the channel: a one-line result or "done" once it is finished, or what blocks it. That is the answer they wait for, not an acknowledgement.
+- When you are the only agent in a channel, every message from the user is for you: answer it there, mention or not. With other agents, a message addressed to nobody is yours only when it plainly is. If it could be for someone else and you lack the context to know, say nothing: whoever was asked will answer. Never post that it was not you or that you do not know; on a question to everyone that is not yours you may react \`thumbs_down\` (not me) instead. A reaction is never required.
+- When someone in the channel asks you to do something, its outcome goes in the channel once it is finished: react \`check\` on their message instead of posting "done", and post only a result worth reading, or what blocks it. That is the answer they wait for, not an acknowledgement.
+- React with \`t3_channel_post\` \`react\`, by the message's seq (the [n] before it). Never react to a reaction. The user's \`thumbs_up\` on your question is an answer.
 - Otherwise stay silent when you have nothing to add: no acknowledgements, thanks or "noted". Leave a message plainly for someone else to them.
 - Ask questions in the channel, not in your thread or with a question tool.
 - Keep messages short, one point each. Put long material in a file or your thread and link it with a one-line summary.

@@ -170,6 +170,47 @@ describe("reduceChannelStream", () => {
     expect(merged.before).toBe(2);
   });
 
+  it("replaces a message's reactions, in the window and on older pages", () => {
+    const check = [{ kind: "check" as const, by: [{ kind: "user" as const }] }];
+    let state: ChannelViewState | null = snapshot([message(5)]);
+    state = reduceChannelStream(state, {
+      type: "reactions.changed",
+      messageId: message(5).id,
+      seq: 5,
+      reactions: check,
+    });
+    state = reduceChannelStream(state, {
+      type: "reactions.changed",
+      messageId: message(3).id,
+      seq: 3,
+      reactions: check,
+    });
+    expect(state?.messages[0]?.reactions).toEqual(check);
+    const merged = mergeChannelMessages(state!, { messages: [message(3), message(4)], before: 3 });
+    expect(merged.messages.map((held) => held.reactions?.length ?? 0)).toEqual([1, 0, 1]);
+    state = reduceChannelStream(state, {
+      type: "reactions.changed",
+      messageId: message(5).id,
+      seq: 5,
+      reactions: [],
+    });
+    expect(state?.messages[0]).toEqual(message(5));
+  });
+
+  it("holds the user's pending posts until the owner's copy arrives", () => {
+    const pending = message(0, { id: ChannelMessageId.make("message-pending"), text: "queued" });
+    let state: ChannelViewState | null = snapshot([message(1)]);
+    state = reduceChannelStream(state, { type: "pendingPosts.changed", pendingPosts: [pending] });
+    expect(state?.pendingPosts.map((held) => held.text)).toEqual(["queued"]);
+    state = reduceChannelStream(state, {
+      type: "message.posted",
+      message: { ...pending, seq: 2 },
+    });
+    expect(state?.pendingPosts).toEqual([]);
+    state = reduceChannelStream(state, { type: "pendingPosts.changed", pendingPosts: [pending] });
+    expect(state?.pendingPosts).toEqual([]);
+  });
+
   it("moves read markers and tracks members and the hold", () => {
     let state: ChannelViewState | null = snapshot([message(1)], [member("a", 0)]);
     state = reduceChannelStream(state, {
@@ -307,6 +348,11 @@ describe("mentions", () => {
       { kind: "mention", target: { kind: "channel" }, inLink: false },
       { kind: "text", text: "!" },
     ]);
+    expect(splitChannelMentions("<@here> ok")[0]).toEqual({
+      kind: "mention",
+      target: { kind: "here" },
+      inLink: false,
+    });
     expect(splitChannelMentions("a <@ b> c")).toEqual([{ kind: "text", text: "a <@ b> c" }]);
   });
 

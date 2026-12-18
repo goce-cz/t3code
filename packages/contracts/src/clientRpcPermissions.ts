@@ -94,6 +94,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.channelsCreate]: AuthOrchestrationOperateScope,
   [WS_METHODS.channelsPost]: AuthOrchestrationOperateScope,
   [WS_METHODS.channelsAmend]: AuthOrchestrationOperateScope,
+  [WS_METHODS.channelsReact]: AuthOrchestrationOperateScope,
   [WS_METHODS.channelsUpdate]: AuthOrchestrationOperateScope,
   [WS_METHODS.channelsSetMuted]: AuthOrchestrationOperateScope,
   [WS_METHODS.channelsSetPinned]: AuthOrchestrationOperateScope,

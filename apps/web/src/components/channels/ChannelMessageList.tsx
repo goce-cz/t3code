@@ -14,6 +14,7 @@ import {
   type ChannelMember,
   type ChannelMemberRef,
   type ChannelMessage,
+  type ChannelReactionKind,
   type EnvironmentId,
 } from "@t3tools/contracts";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
@@ -28,13 +29,24 @@ import { Spinner } from "../ui/spinner";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { ChannelAgentAvatar, ChannelUserAvatar } from "./ChannelAvatar";
 import { channelMentionMarkdown, renderChannelMention } from "./ChannelMention";
+import { ChannelReactionPicker, ChannelReactionPills } from "./ChannelReactions";
+
+export type ChannelReactHandler = (
+  message: ChannelMessage,
+  kind: ChannelReactionKind,
+  mine: boolean,
+) => void;
 
 export function ChannelMessageList(props: {
   readonly environmentId: EnvironmentId;
   readonly messages: ReadonlyArray<ChannelMessage>;
+  /** The user's posts waiting for the channel's owner, shown after the messages. */
+  readonly pendingPosts: ReadonlyArray<ChannelMessage>;
   readonly members: ReadonlyArray<ChannelMember>;
   readonly timestampFormat: TimestampFormat;
   readonly deliveryHeld: boolean;
+  readonly canReact: boolean;
+  readonly onReact: ChannelReactHandler;
   readonly canLoadOlder: boolean;
   readonly loadingOlder: boolean;
   readonly onLoadOlder: () => void;
@@ -45,13 +57,23 @@ export function ChannelMessageList(props: {
   const latestSeq = props.messages.at(-1)?.seq ?? 0;
   const membersByKey = new Map(props.members.map((member) => [channelMemberKey(member), member]));
   const markers = channelReadMarkers(props.messages, props.members);
+  const pendingIds = new Set(props.pendingPosts.map((message) => message.id));
+  const rows =
+    props.pendingPosts.length === 0
+      ? props.messages
+      : [
+          ...props.messages,
+          ...props.pendingPosts.filter(
+            (pending) => !props.messages.some((message) => message.id === pending.id),
+          ),
+        ];
   const attachList = (list: LegendListRef | null) => {
     if (!list) return;
     const state = list.getState();
     onAtEndChange(state.isAtEnd);
     return state.listen("isAtEnd", onAtEndChange);
   };
-  if (props.messages.length === 0) {
+  if (rows.length === 0) {
     return (
       <div className="flex min-h-0 flex-1 items-center justify-center px-6 text-center text-sm text-muted-foreground">
         <T>No messages yet. Mention a member with @ to ask it something.</T>
@@ -61,9 +83,16 @@ export function ChannelMessageList(props: {
   return (
     <LegendList<ChannelMessage>
       ref={attachList}
-      data={props.messages}
+      data={rows}
       // Rows re-render on this, not on the closure: markers move without the messages changing.
-      extraData={{ markers, membersByKey, latestSeq, deliveryHeld: props.deliveryHeld }}
+      extraData={{
+        markers,
+        membersByKey,
+        latestSeq,
+        deliveryHeld: props.deliveryHeld,
+        pendingIds,
+        canReact: props.canReact,
+      }}
       keyExtractor={(message) => message.id}
       estimatedItemSize={72}
       initialScrollAtEnd
@@ -98,7 +127,10 @@ export function ChannelMessageList(props: {
               : null
           }
           membersByKey={membersByKey}
-          readers={markers.get(item.seq) ?? null}
+          readers={pendingIds.has(item.id) ? null : (markers.get(item.seq) ?? null)}
+          pending={pendingIds.has(item.id)}
+          canReact={props.canReact && !pendingIds.has(item.id)}
+          onReact={props.onReact}
           latestSeq={latestSeq}
           deliveryHeld={props.deliveryHeld}
           timestampFormat={props.timestampFormat}
@@ -115,6 +147,9 @@ function ChannelMessageRow(props: {
   readonly author: ChannelMember | null;
   readonly membersByKey: ReadonlyMap<string, ChannelMember>;
   readonly readers: ReadonlyArray<ChannelMember> | null;
+  readonly pending: boolean;
+  readonly canReact: boolean;
+  readonly onReact: ChannelReactHandler;
   readonly latestSeq: number;
   readonly deliveryHeld: boolean;
   readonly timestampFormat: TimestampFormat;
@@ -146,10 +181,12 @@ function ChannelMessageRow(props: {
       ? gt({ context: "a tag of the user in a channel message" })`@you`
       : target.kind === "channel"
         ? gt({ context: "a mention that notifies every member of a channel" })`@channel`
-        : `@${
-            mentionContext.members.find((member) => member.threadId === target.threadId)?.title ??
-            target.threadId
-          }`;
+        : target.kind === "here"
+          ? gt({ context: "a mention that notifies every channel member not settled" })`@here`
+          : `@${
+              mentionContext.members.find((member) => member.threadId === target.threadId)?.title ??
+              target.threadId
+            }`;
   const original = channelMentionMarkdown(withLegacyTagMentions(message.text, message), nameOf);
   const amended = channelMentionMarkdown(amendment?.text ?? "", nameOf);
   const openAgent = agent
@@ -159,7 +196,13 @@ function ChannelMessageRow(props: {
     : null;
   return (
     <div className="chat-content-lane px-4">
-      <div className={cn("relative flex gap-3 rounded-lg px-2 py-2", tagsUser && "bg-warning/5")}>
+      <div
+        className={cn(
+          "group/message relative flex gap-3 rounded-lg px-2 py-2",
+          tagsUser && "bg-warning/5",
+          props.pending && "opacity-60",
+        )}
+      >
         {agent ? (
           <button
             type="button"
@@ -188,6 +231,13 @@ function ChannelMessageRow(props: {
                 {authorName}
               </span>
             )}
+            {props.pending ? (
+              <span className="shrink-0 text-xs text-muted-foreground italic">
+                <T context="a channel message waiting for the channel's owner to accept it">
+                  Sending…
+                </T>
+              </span>
+            ) : null}
             <time
               dateTime={message.createdAt}
               aria-label={formatChatTimestampTooltip(message.createdAt, props.timestampFormat, m)}
@@ -236,7 +286,19 @@ function ChannelMessageRow(props: {
               renderContextReference={renderChannelMention(original.targets, mentionContext)}
             />
           )}
+          <ChannelReactionPills
+            reactions={message.reactions ?? []}
+            membersByKey={props.membersByKey}
+            canReact={props.canReact}
+            onToggle={(kind, mine) => props.onReact(message, kind, mine)}
+          />
         </div>
+        {props.canReact ? (
+          <ChannelReactionPicker
+            reactions={message.reactions ?? []}
+            onToggle={(kind, mine) => props.onReact(message, kind, mine)}
+          />
+        ) : null}
         {props.readers ? (
           <div className="flex shrink-0 -space-x-1 self-end">
             {props.readers.map((reader) => (
