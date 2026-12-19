@@ -7740,7 +7740,7 @@
   "3cfff9baf0809826": "ゲストのリクエスト",
   "fdfb7966ab932a7c": "入力が必要です",
   "c14ef1651db95d7f": "スレッドを開く",
-  "7c84fc0ced88584a": ["You were tagged in #", ["channel"]],
+  "d15338f4d7880913": ["You were mentioned in #", ["channel"]],
   "b12acfb4daf044b9": [
     [
       "count",
@@ -11672,11 +11672,11 @@
     " gets newer messages after you release it."
   ],
   "625e24df17ef3f94": [["name"], " is archived and gets no messages."],
-  "013a05f756d53d85": [
+  "e9da056b9195f790": [
     ["name"],
-    " is working. It gets newer messages when it finishes, or at once if tagged."
+    " is working. It gets newer messages when it finishes, or at once if mentioned."
   ],
-  "9bc7cbf59e5933c2": [["name"], " is settled. It gets newer messages when someone tags it."],
+  "09da6c5ca7d9d420": [["name"], " is settled. It gets newer messages when someone mentions it."],
   "e30bedbfa1c41697": [["name"], " has not received the newer messages yet"],
   "993df5aff52c82f6": "No messages yet. Mention a member with @ to ask it something.",
   "e19163f6215f90b7": "Sending…",
@@ -18231,7 +18231,7 @@
   "204b3bdea37df660": "Only agents that run with this permission level can be members.",
   "f510356291976f4f": "Undo",
   "77778bad196b035f": "Members",
-  "eeed83a8707a6423": "No agents yet.",
+  "7a45875c1cadaf11": "No threads yet.",
   "f4fde1dcc4584bd7": "Will be removed",
   "eb9ba557a93311b3": "Will be invited",
   "772c748b032efeb0": "Left the channel",

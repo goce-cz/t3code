@@ -1058,9 +1058,9 @@ function ChannelReadMarker(props: {
         : standing === "archived"
           ? gt`${{ name }} is archived and gets no messages.`
           : standing === "working"
-            ? gt`${{ name }} is working. It gets newer messages when it finishes, or at once if tagged.`
+            ? gt`${{ name }} is working. It gets newer messages when it finishes, or at once if mentioned.`
             : standing === "settled"
-              ? gt`${{ name }} is settled. It gets newer messages when someone tags it.`
+              ? gt`${{ name }} is settled. It gets newer messages when someone mentions it.`
               : gt`${{ name }} has not received the newer messages yet`;
   return (
     <SharedTooltipTrigger

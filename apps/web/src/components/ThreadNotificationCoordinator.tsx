@@ -558,7 +558,7 @@ export function startThreadNotifications(
   };
   const presentChannelTag = (shell: ListedChannel, added: number, m: MessageResolver) => {
     const { notificationMode: mode, inAppNotificationsEnabled } = getClientSettings();
-    const title = m(msg`You were tagged in #${{ channel: shell.name }}`);
+    const title = m(msg`You were mentioned in #${{ channel: shell.name }}`);
     const body = m(
       msg`${plural({ count: added }, { one: part`${{ count: added }} new mention`, other: part`${{ count: added }} new mentions` })}`,
     );
