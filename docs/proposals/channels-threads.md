@@ -29,6 +29,12 @@ unwatch in the first version.
   when the agent stops working, like any untagged message.
 - A mention inside a thread works as everywhere else: delivered between tool calls, and it makes
   the mentioned participant a watcher.
+- An agent that starts watching a thread it has not been receiving (it was mentioned in a reply,
+  or it joined the channel after the thread began) gets the thread so far with that delivery: the
+  root and the replies before it, marked as earlier context, in order. The root is always
+  included; when the thread is too long for the delivery budget the most recent replies are kept
+  and the delivery says how many were left out and that `t3_channel_read` shows them. Without
+  this the mention makes no sense to its reader. Same idea as the last messages an invite carries.
 - The user is notified (badge, notification, push) only by a mention, in a thread as everywhere
   else. A reply in a thread the user watches marks the channel unread and nothing more. This
   mirrors agents, who are steered only when mentioned.
