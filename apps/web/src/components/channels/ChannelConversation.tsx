@@ -97,6 +97,7 @@ export function ChannelConversation({
   const channelActions = useChannelActions();
   const react = useAtomCommand(channelEnvironment.react, { reportFailure: false });
   const pinMessage = useAtomCommand(channelEnvironment.pinMessage, { reportFailure: false });
+  const amend = useAtomCommand(channelEnvironment.amend, { reportFailure: false });
   const [reveal, setReveal] = useState<ChannelMessageReveal | null>(null);
   const expandedAtom = channelExpandedThreadsAtom(environmentId, channelId);
   const expanded = useAtomValue(expandedAtom);
@@ -301,6 +302,25 @@ export function ChannelConversation({
     });
     failureToast(pinned ? gt`Could not pin the message` : gt`Could not unpin the message`, result);
   };
+  const withdraw = async (message: ChannelMessage) => {
+    const api = readLocalApi();
+    if (!api) return;
+    const confirmed = await settlePromise(() =>
+      api.dialogs.confirm(
+        [
+          gt`Withdraw this message?`,
+          gt`Everyone in the channel sees "Message withdrawn" in its place.`,
+        ].join("\n"),
+        { variant: "destructive" },
+      ),
+    );
+    if (confirmed._tag === "Failure" || !confirmed.value) return;
+    const result = await amend({
+      environmentId,
+      input: { channel: ref, messageId: message.id, text: "" },
+    });
+    failureToast(gt`Could not withdraw the message`, result);
+  };
   const onReact = (message: ChannelMessage, kind: ChannelReactionKind, mine: boolean) =>
     void reactTo(message, kind, mine);
   const onPin = (message: ChannelMessage, pinned: boolean) => void pinTo(message, pinned);
@@ -470,6 +490,8 @@ export function ChannelConversation({
             onReact={onReact}
             pinnedIds={new Set(state.pins.map((pin) => pin.message.id))}
             onPin={onPin}
+            onEdit={writable ? (message) => void composerRef.current?.edit(message) : undefined}
+            onWithdraw={writable ? (message) => void withdraw(message) : undefined}
             reveal={reveal}
             canLoadOlder={view.before !== null && !view.loadingOlder}
             loadingOlder={view.loadingOlder}

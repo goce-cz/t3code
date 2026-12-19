@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
+  channelDraftFromMessage,
   channelDraftMessage,
   channelInviteCandidates,
   channelInvitePrompt,
@@ -13,6 +14,7 @@ import {
   EMPTY_CHANNEL_DRAFT_MENTIONS,
   inviteChannelReference,
   withChannelMentionChip,
+  type ChannelMentionTarget,
   type ChannelViewState,
 } from "@t3tools/client-runtime/state/channels";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
@@ -38,6 +40,7 @@ import {
   ArrowUpIcon,
   AtSignIcon,
   PauseCircleIcon,
+  PencilIcon,
   ReplyIcon,
   UserPlusIcon,
 } from "lucide-react";
@@ -144,6 +147,11 @@ export interface ChannelComposerHandle {
     anchor: AssistantCitationSourceAnchor,
     message: ChannelMessage,
   ) => boolean;
+  /**
+   * Loads one of the user's messages to edit in place of the draft, which comes back once the
+   * edit is saved or cancelled; false when the composer cannot take it.
+   */
+  readonly edit: (message: ChannelMessage) => boolean;
 }
 
 /**
@@ -193,6 +201,13 @@ export function ChannelComposer(props: {
   const richText = useClientSettings((settings) => settings.composerRichTextEnabled);
   const sendShortcut = useClientSettings((settings) => settings.sendShortcut);
   const post = useAtomCommand(channelEnvironment.post, { reportFailure: false });
+  const amend = useAtomCommand(channelEnvironment.amend, { reportFailure: false });
+  const [editing, setEditing] = useState<ChannelMessage | null>(null);
+  const stashed = useRef<{
+    readonly text: string;
+    readonly draft: typeof draft;
+    readonly cited: Map<string, ChannelQuoteSource>;
+  } | null>(null);
   const invite = useAtomCommand(channelEnvironment.inviteMember, { reportFailure: false });
   const canInvite = useAtomValue(channelEnvironment.inviteMember.permissionAtom(environmentId));
   const attachments = useChannelAttachments(environmentId);
@@ -201,7 +216,8 @@ export function ChannelComposer(props: {
   const [previewFileId, setPreviewFileId] = useState<string | null>(null);
   const { resolvedTheme } = useTheme();
   const locked = props.blocked !== null || posting;
-  const canAttach = attachments.canAttach && !locked;
+  // An edit changes the text only; its attachments stay as posted.
+  const canAttach = attachments.canAttach && !locked && editing === null;
   const replyingTo = props.replyingTo;
   // Where each cited message sits and who wrote it, by id, for the quotes the draft sends.
   const cited = useRef(
@@ -213,12 +229,14 @@ export function ChannelComposer(props: {
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- saves the draft to localStorage so it survives leaving the channel or reloading
   useEffect(() => {
+    // An edit in progress is not the draft; the draft is kept as it was.
+    if (editing !== null) return;
     updateChannelDraft(environmentId, channelId, {
       text,
       mentions: draft,
       cited: [...cited.current].map(([messageId, source]) => ({ messageId, ...source })),
     });
-  }, [environmentId, channelId, text, draft]);
+  }, [environmentId, channelId, text, draft, editing]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- moves focus into the editor when reply mode starts from a message's action
   useEffect(() => {
@@ -260,7 +278,39 @@ export function ChannelComposer(props: {
     },
   });
 
+  const mentionLabel = (target: ChannelMentionTarget) =>
+    target.kind === "thread"
+      ? mentionNameOf(channelMemberTitle(props.names, target) ?? target.threadId, target.threadId)
+      : target.kind === "user"
+        ? gt({ context: "a tag of the user in a channel message" })`@you`
+        : `@${target.kind}`;
+  const restoreDraft = () => {
+    const previous = stashed.current;
+    stashed.current = null;
+    setEditing(null);
+    setDraft(previous?.draft ?? EMPTY_CHANNEL_DRAFT_MENTIONS);
+    cited.current = previous?.cited ?? new Map();
+    const value = previous?.text ?? "";
+    replaceText(value, value.length, true);
+  };
+
   useImperativeHandle(props.handleRef, () => ({
+    edit: (message) => {
+      if (locked || speech.freezesEditor) return false;
+      if (stashed.current === null) {
+        stashed.current = {
+          text: editorRef.current?.readSnapshot().value ?? text,
+          draft,
+          cited: new Map(cited.current),
+        };
+      }
+      const loaded = channelDraftFromMessage(channelMessageDisplay(message).text, mentionLabel);
+      setEditing(message);
+      setDraft(loaded.mentions);
+      cited.current = new Map();
+      replaceText(loaded.text, loaded.text.length, true);
+      return true;
+    },
     cite: (citation, sourceAnchor, message) => {
       const editor = editorRef.current;
       if (locked || speech.freezesEditor || editor === null || message.seq === 0) return false;
@@ -456,7 +506,34 @@ export function ChannelComposer(props: {
     }
   };
 
+  const saveEdit = async (message: ChannelMessage, value: string) => {
+    if (value.trim().length === 0) return;
+    setPosting(true);
+    const result = await amend({
+      environmentId,
+      input: {
+        channel: { ownerEnvironmentId: environmentId, channelId },
+        messageId: message.id,
+        text: channelMessageWithCitations(channelDraftMessage(value, draft), citationSource),
+      },
+    });
+    setPosting(false);
+    if (result._tag === "Success") {
+      restoreDraft();
+      return;
+    }
+    toastManager.add({
+      type: "error",
+      title: gt`Could not edit the message`,
+      description: thrownErrorMessage(squashAtomCommandFailure(result), m) ?? undefined,
+    });
+  };
+
   const submit = async (value: string) => {
+    if (editing !== null) {
+      if (!locked) await saveEdit(editing, value);
+      return;
+    }
     if (locked || attachments.busy) return;
     if (value.trim().length === 0 && attachments.count === 0) return;
     setPosting(true);
@@ -502,6 +579,7 @@ export function ChannelComposer(props: {
   const submitAfterDictation = () => speech.submitAfterDictation((value) => void submit(value));
   const submitDisabled =
     speech.preparing ||
+    (editing !== null && text.trim().length === 0) ||
     (text.trim().length === 0 && attachments.count === 0 && !speech.blocksSubmission) ||
     attachments.busy ||
     locked;
@@ -551,6 +629,10 @@ export function ChannelComposer(props: {
       if (!event.repeat) submitAfterDictation();
       return true;
     }
+    if (key === "Escape" && editing !== null) {
+      restoreDraft();
+      return true;
+    }
     if (key === "Escape" && replyingTo !== null) {
       props.onCancelReply();
       return true;
@@ -578,11 +660,33 @@ export function ChannelComposer(props: {
         );
 
   const banner =
-    props.banner || prompt !== null || replyingTo !== null ? (
+    props.banner || prompt !== null || replyingTo !== null || editing !== null ? (
       <ComposerBanner.Dock>
         <ComposerBanner.Column>
           {props.banner}
-          {replyingTo !== null ? (
+          {editing !== null ? (
+            <ComposerBanner.Attachment>
+              <ComposerBanner.Root variant="info" density="comfortable">
+                <ComposerBanner.Row>
+                  <ComposerBanner.Icon>
+                    <PencilIcon />
+                  </ComposerBanner.Icon>
+                  <ComposerBanner.Content>
+                    <span className="min-w-0 truncate">
+                      {gt`Editing your message. Esc to cancel.`}
+                    </span>
+                  </ComposerBanner.Content>
+                  <ComposerBanner.Actions>
+                    <ComposerBanner.Dismiss
+                      type="button"
+                      aria-label={gt`Cancel editing`}
+                      onClick={restoreDraft}
+                    />
+                  </ComposerBanner.Actions>
+                </ComposerBanner.Row>
+              </ComposerBanner.Root>
+            </ComposerBanner.Attachment>
+          ) : replyingTo !== null ? (
             <ComposerBanner.Attachment>
               <ComposerBanner.Root variant="info" density="comfortable">
                 <ComposerBanner.Row>

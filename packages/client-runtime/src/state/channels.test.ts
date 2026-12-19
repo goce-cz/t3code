@@ -14,6 +14,7 @@ import {
   channelInviteCandidates,
   channelInvitePrompt,
   channelMentionQuery,
+  channelDraftFromMessage,
   channelDraftMessage,
   channelMentionChip,
   channelMemberTitle,
@@ -567,6 +568,23 @@ describe("mentions", () => {
         draft,
       ),
     ).toBe(`<@thread:docs> and <@channel>, @Stranger ${file}`);
+  });
+
+  it("turns a posted message back into a draft that posts the same text", () => {
+    const posted = [
+      "<@thread-a> and <@channel>: see `<@thread-b>` and [ask <@user>](https://example.com)",
+      "> [Analyst](t3-channel-message:12?from=thread-a):",
+      "> quoted <\u2060@here",
+    ].join("\n");
+    const edited = channelDraftFromMessage(posted, (target) =>
+      target.kind === "thread" ? `@${target.threadId}` : `@${target.kind}`,
+    );
+    expect(edited.mentions.tokens.map((entry) => entry.token)).toEqual([
+      "<@thread-a>",
+      "<@channel>",
+    ]);
+    expect(edited.text).not.toContain("<@thread-a>");
+    expect(channelDraftMessage(edited.text, edited.mentions)).toBe(posted);
   });
 
   it("splits text into runs and mentions", () => {

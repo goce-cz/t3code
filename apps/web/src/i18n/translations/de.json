@@ -9570,6 +9570,7 @@
   "08570ee0982df89d": "Wird gekoppelt...",
   "3bbae7c96b6cbfc3": "App öffnen",
   "d72d75e8ca8ab217": "Could not invite the thread.",
+  "67904c262da81b0e": "Could not edit the message",
   "d9829ff416cd9e16": "Could not send the message",
   "12ab8312829fd07a": "An attachment has not uploaded. Retry it or remove it, then send again.",
   "cc3a5aaa4f2e5b8f": "Could not post the message",
@@ -10326,6 +10327,8 @@
   ],
   "9bbecec926c3b695": "Wiederholen",
   "de5331276861cb54": "Nachricht kopieren",
+  "bdfb316219f1fdff": "Edit message",
+  "385b1724767d7245": "Withdraw message…",
   "4e61e6a74e395adc": [
     [
       "count",
@@ -12366,6 +12369,7 @@
     ]
   ],
   "c5b6a80a935c74f0": "React to this message",
+  "3d7bbc303ccd2dd1": "More actions",
   "1d06095f04ab742e": "Unpin channel",
   "66739e82a86d6414": "Pin channel",
   "c4fa857c80d24e35": [
@@ -12412,6 +12416,9 @@
   "322cdaadca853450": "Could not add the reaction",
   "0fac231a03453ced": "Could not pin the message",
   "4030feb9ec45f3a3": "Could not unpin the message",
+  "881f4c0eeefed0fd": "Withdraw this message?",
+  "203a0278db161d1c": "Everyone in the channel sees \"Message withdrawn\" in its place.",
+  "897af967925ec570": "Could not withdraw the message",
   "34b53aaa3965cd3a": "Could not load older messages",
   "165819876a9615b1": "Could not find the quoted message",
   "a3960630195c191b": "It is not in this channel.",
@@ -19213,6 +19220,8 @@
   "5cf86a3dadca73a2": "Message withdrawn",
   "5c678f0caebe7eb0": "Former member",
   "48620568a7083f53": "you",
+  "59497e6547bdae1f": "Editing your message. Esc to cancel.",
+  "74986395dafe43f4": "Cancel editing",
   "c957f45f0d9005fd": ["Withdrawn ", ["time"]],
   "8e20b5af172d2f89": ["Edited ", ["time"]],
   "c7ebfee088e926d0": "Reply",
