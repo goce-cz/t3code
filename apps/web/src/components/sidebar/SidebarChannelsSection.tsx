@@ -10,7 +10,7 @@ import { useMatches, useNavigate, useRouter } from "@tanstack/react-router";
 import * as Schema from "effect/Schema";
 import { part, plural, T, useGT } from "gt-react";
 import { BellOffIcon, HashIcon, PinIcon, PlusIcon } from "lucide-react";
-import { lazy, Suspense, useState, type MouseEvent } from "react";
+import type { MouseEvent } from "react";
 
 import { contextMenuSourceOf } from "../../contextMenuSource";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
@@ -26,14 +26,13 @@ import {
 import { useEnvironmentIdentities, useEnvironmentMachines } from "../../state/environments";
 import { textDirection } from "../../textDirection";
 import { useChannelActions } from "../channels/channelActions";
+import { openChannelCreateDialog } from "../channels/ChannelCreateDialogHost";
 import { mainViewPanelRef, openChannel } from "../channels/channelNavigation";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { Button } from "../ui/button";
 import { CollapsibleSectionHeader } from "../ui/collapsible-section-header";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { SidebarMenuButton, useSidebarMobile } from "../ui/sidebar";
-
-const ChannelCreateDialog = lazy(() => import("../channels/ChannelCreateDialog"));
 
 const EMPTY_CHANNELS: ReadonlyArray<ListedChannel> = [];
 
@@ -143,7 +142,6 @@ function ChannelsSection() {
     true,
     Schema.Boolean,
   );
-  const [creating, setCreating] = useState(false);
   // Rows show their own marks, so only a collapsed list sums them onto its heading.
   const attention = expanded ? null : channelListAttention(channels);
   return (
@@ -184,7 +182,9 @@ function ChannelsSection() {
                     size="icon-xs"
                     variant="ghost-muted"
                     aria-label={gt`New channel`}
-                    onClick={() => setCreating(true)}
+                    onClick={() =>
+                      openChannelCreateDialog({ onCreated: (channel) => open(channel) })
+                    }
                   />
                 }
                 label={
@@ -209,17 +209,6 @@ function ChannelsSection() {
           </li>
         ) : null}
       </ul>
-      {creating ? (
-        <Suspense fallback={null}>
-          <ChannelCreateDialog
-            onClose={() => setCreating(false)}
-            onCreated={(channel) => {
-              setCreating(false);
-              open(channel);
-            }}
-          />
-        </Suspense>
-      ) : null}
     </div>
   );
 }

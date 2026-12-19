@@ -268,6 +268,7 @@ import {
   remoteProjectSourceIcon,
   sourceControlHostIcon,
 } from "./CommandPaletteAddProject";
+import { useCommandPaletteChannelItems } from "./CommandPaletteChannelItems";
 import { useCommandPaletteThreadActions } from "./CommandPaletteThreadActions";
 import {
   CommandPaletteThreadQueryContext,
@@ -967,6 +968,7 @@ function OpenCommandPaletteDialog(props: {
     currentProjectId,
   );
   const currentProjectCwd = currentProject?.workspaceRoot ?? null;
+  const { channelItems, newChannelItem, openChannelActionItems } = useCommandPaletteChannelItems();
   const currentThreadActionItems = useCommandPaletteThreadActions({
     threadRef: activeThread ? scopeThreadRef(activeThread.environmentId, activeThread.id) : null,
     projectCwd: currentProjectCwd,
@@ -1634,6 +1636,8 @@ function OpenCommandPaletteDialog(props: {
     });
   }
 
+  if (newChannelItem) actionItems.push(newChannelItem);
+
   if (triageEnvironmentId !== null && canTriage) {
     actionItems.push({
       kind: "action",
@@ -1899,6 +1903,7 @@ function OpenCommandPaletteDialog(props: {
   }
 
   actionItems.push(...currentThreadActionItems);
+  actionItems.push(...openChannelActionItems);
 
   actionItems.push({
     kind: "action",
@@ -2261,6 +2266,7 @@ function OpenCommandPaletteDialog(props: {
               messages,
             )
           : allThreadItems,
+      channelSearchItems: isLinkedThreadSearch ? [] : channelItems,
       threadMessageItems: isLinkedThreadSearch ? [] : threadMessageItems,
       now: searchNow,
     },

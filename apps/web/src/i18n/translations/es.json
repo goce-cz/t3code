@@ -6750,6 +6750,7 @@
   "ca2d1b0ec390a5b5": "Remota",
   "85d5e261e96d9d94": "Hilo actual",
   "c3d067503b300cdb": "Sugerencias",
+  "c60de310b3db4c73": "Channels",
   "ecba5df38e97ffdd": "Proyectos",
   "5c9546c1890c92e4": "Ajustes",
   "12f9d264060c664a": "En los mensajes",
@@ -17788,6 +17789,7 @@
   "a12ba346e38de964": "Chat: nuevo sin proyecto",
   "9885c51393e9dc11": "Chat: buscar",
   "5e8bbccb58ddd7fe": "Chat: citar selección",
+  "27e9660759aaaea8": "Channel: New",
   "8d71d280ab32e12a": "Editor: abrir favorito",
   "7966c09e415a4f70": "Selector de modelos: alternar",
   "3f1877579ffd92cf": "Selector de modelos: proveedor anterior",
@@ -21837,6 +21839,7 @@
   "956cca1875a610d9": "Channels",
   "797061a98dade251": "Unread",
   "8dc600b820d672ed": "New channel",
+  "26b06d14002129ea": "Channel members…",
   "ef84de1d6d09d9da": "Muted",
   "d533a820eb5806d0": [
     [
