@@ -5,7 +5,11 @@ import {
 } from "@t3tools/client-runtime/state/channels";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { type EnvironmentId, ThreadId } from "@t3tools/contracts";
-import { type ChannelQuote, findChannelQuotes } from "@t3tools/shared/channelQuotes";
+import {
+  type ChannelQuote,
+  findChannelQuotes,
+  replaceChannelQuotes,
+} from "@t3tools/shared/channelQuotes";
 import {
   formatComposerContextHref,
   toComposerContextId,
@@ -21,6 +25,32 @@ export const channelCitationRef = (environmentId: EnvironmentId, channelId: stri
   scopeThreadRef(environmentId, ThreadId.make(channelId));
 
 const escapeMarkdown = (text: string) => text.replace(/[\\`*_[\]<>]/g, "\\$&");
+
+/**
+ * A message as it reads, for the clipboard: mentions by the names they show and each quote as a
+ * Markdown quote headed by its author, with what follows it set apart.
+ */
+export function channelMessageCopyText(
+  text: string,
+  quoteNameOf: (quote: ChannelQuote) => string,
+  nameOf: (target: ChannelMentionTarget) => string,
+): string {
+  const quoted = replaceChannelQuotes(text, (quote) =>
+    [
+      `> ${quoteNameOf(quote)}:`,
+      // Quoted mentions carry word joiners so they tag no one; copied, they read as names.
+      ...quote.text
+        .replaceAll("\u2060", "")
+        .split("\n")
+        .map((line) => (line === "" ? ">" : `> ${line}`)),
+      "",
+    ].join("\n"),
+  );
+  return splitChannelMentions(quoted)
+    .map((segment) => (segment.kind === "text" ? segment.text : nameOf(segment.target)))
+    .join("")
+    .trimEnd();
+}
 
 /**
  * Raw `<@…>` would parse as HTML, so each mention becomes a context link ChatMarkdown hands back

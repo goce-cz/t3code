@@ -44,6 +44,7 @@ import { toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { ChannelComposer, type ChannelComposerHandle, ChannelHoldBanner } from "./ChannelComposer";
 import { ChannelInfoDialog, ChannelMembersDialog, ChannelTextDialog } from "./ChannelDialogs";
+import { clearChannelDraft, readChannelDraft, updateChannelDraft } from "./channelDraftStore";
 import { channelImagePreviewKey } from "./ChannelMessageAttachments";
 import { ChannelMessageList, type ChannelMessageReveal } from "./ChannelMessageList";
 import { ChannelPinnedBar } from "./ChannelPinnedBar";
@@ -99,7 +100,7 @@ export function ChannelConversation({
   const view = useAtomValue(channelEnvironment.view(environmentId, channelId));
   const environments = useAtomValue(environmentSummaries.environmentsAtom);
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
-  const confirmDelete = useClientSettings((settings) => settings.confirmThreadDelete);
+  const confirmArchive = useClientSettings((settings) => settings.confirmThreadArchive);
   const canOperate = useAtomValue(channelEnvironment.post.permissionAtom(environmentId));
   const markRead = useAtomCommand(channelEnvironment.markRead, { reportFailure: false });
   const history = useAtomCommand(channelEnvironment.history, { reportFailure: false });
@@ -108,20 +109,26 @@ export function ChannelConversation({
   const setArchived = useAtomCommand(channelEnvironment.setArchived, { reportFailure: false });
   const update = useAtomCommand(channelEnvironment.update, { reportFailure: false });
   const remove = useAtomCommand(channelEnvironment.delete, { reportFailure: false });
-  const react = useAtomCommand(channelEnvironment.react);
-  const pinMessage = useAtomCommand(channelEnvironment.pinMessage);
+  const react = useAtomCommand(channelEnvironment.react, { reportFailure: false });
+  const pinMessage = useAtomCommand(channelEnvironment.pinMessage, { reportFailure: false });
   const [reveal, setReveal] = useState<ChannelMessageReveal | null>(null);
   const expandedAtom = channelExpandedThreadsAtom(environmentId, channelId);
   const expanded = useAtomValue(expandedAtom);
-  // Keyed by channel: the same conversation can be handed another channel.
+  // Keyed by channel: the same conversation can be handed another channel. Another channel's
+  // reply target comes from its saved draft.
   const [reply, setReply] = useState<{
     readonly channelKey: string;
-    readonly message: ChannelMessage;
+    readonly message: ChannelMessage | null;
   } | null>(null);
   const channelKey = `${environmentId}:${channelId}`;
-  const replyingTo = reply?.channelKey === channelKey ? reply.message : null;
-  const setReplyingTo = (message: ChannelMessage | null) =>
-    setReply(message === null ? null : { channelKey, message });
+  const replyingTo =
+    reply?.channelKey === channelKey
+      ? reply.message
+      : (readChannelDraft(environmentId, channelId)?.replyTo ?? null);
+  const setReplyingTo = (message: ChannelMessage | null) => {
+    setReply({ channelKey, message });
+    updateChannelDraft(environmentId, channelId, { replyTo: message });
+  };
   const revealNonce = useRef(0);
   const composerRef = useRef<ChannelComposerHandle>(null);
   const [dialog, setDialog] = useState<ChannelDialog | null>(null);
@@ -254,31 +261,45 @@ export function ChannelConversation({
       }
       case "archive":
       case "unarchive": {
+        if (action === "archive" && confirmArchive && api) {
+          const confirmed = await settlePromise(() =>
+            api.dialogs.confirm(gt`Archive channel "${{ name: channel.name }}"?`),
+          );
+          if (confirmed._tag === "Failure" || !confirmed.value) return;
+        }
         const result = await setArchived({
           environmentId,
           input: { channel: ref, archived: action === "archive" },
         });
-        if (result._tag === "Failure") failureToast(gt`Could not archive the channel`, result);
+        if (result._tag === "Failure") {
+          failureToast(
+            action === "archive"
+              ? gt`Could not archive the channel`
+              : gt`Could not unarchive the channel`,
+            result,
+          );
+        }
         return;
       }
       case "delete": {
-        if (confirmDelete && api) {
-          const confirmed = await settlePromise(() =>
-            api.dialogs.confirm(
-              [
-                gt`Delete channel "${{ name: channel.name }}"?`,
-                gt`This permanently deletes its messages for everyone in it.`,
-              ].join("\n"),
-              { variant: "destructive" },
-            ),
-          );
-          if (confirmed._tag === "Failure" || !confirmed.value) return;
-        }
+        // It deletes the messages for everyone, so it always asks, whatever the thread setting says.
+        if (!api) return;
+        const confirmed = await settlePromise(() =>
+          api.dialogs.confirm(
+            [
+              gt`Delete channel "${{ name: channel.name }}"?`,
+              gt`This permanently deletes its messages for everyone in it.`,
+            ].join("\n"),
+            { variant: "destructive" },
+          ),
+        );
+        if (confirmed._tag === "Failure" || !confirmed.value) return;
         const result = await remove({ environmentId, input: { channel: ref } });
         if (result._tag === "Failure") {
           failureToast(gt`Could not delete the channel`, result);
           return;
         }
+        clearChannelDraft(environmentId, channelId);
         if (placement.kind === "panel") placement.onClose();
         else void navigate({ to: "/" });
         return;
@@ -295,6 +316,7 @@ export function ChannelConversation({
       {
         id: channel.muted ? "unmute" : "mute",
         label: channel.muted ? gt`Unmute channel` : gt`Mute channel`,
+        ...(channel.muted ? {} : { detail: gt`Mentions still notify` }),
         icon: channel.muted ? "bell" : "bell-off",
         disabled: !canOperate,
       },
@@ -335,7 +357,7 @@ export function ChannelConversation({
     });
     if (result._tag === "Success") return null;
     return (
-      thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt`The change could not be saved.`
+      thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt`Could not save the change.`
     );
   };
 
@@ -346,13 +368,23 @@ export function ChannelConversation({
     if (result._tag === "Failure") failureToast(gt`Could not release the channel`, result);
   };
 
-  const onReact = (message: ChannelMessage, kind: ChannelReactionKind, mine: boolean) =>
-    void react({
+  const reactTo = async (message: ChannelMessage, kind: ChannelReactionKind, mine: boolean) => {
+    const result = await react({
       environmentId,
       input: { channel: ref, messageId: message.id, kind, ...(mine ? { remove: true } : {}) },
     });
-  const onPin = (message: ChannelMessage, pinned: boolean) =>
-    void pinMessage({ environmentId, input: { channel: ref, messageId: message.id, pinned } });
+    failureToast(mine ? gt`Could not remove the reaction` : gt`Could not add the reaction`, result);
+  };
+  const pinTo = async (message: ChannelMessage, pinned: boolean) => {
+    const result = await pinMessage({
+      environmentId,
+      input: { channel: ref, messageId: message.id, pinned },
+    });
+    failureToast(pinned ? gt`Could not pin the message` : gt`Could not unpin the message`, result);
+  };
+  const onReact = (message: ChannelMessage, kind: ChannelReactionKind, mine: boolean) =>
+    void reactTo(message, kind, mine);
+  const onPin = (message: ChannelMessage, pinned: boolean) => void pinTo(message, pinned);
 
   const setExpanded = (rootId: ChannelMessageId, open: boolean) => {
     const current = registry.get(expandedAtom);
@@ -419,7 +451,11 @@ export function ChannelConversation({
     }
     const message = find();
     if (message === undefined) {
-      toastManager.add({ type: "warning", title: gt`The quoted message is not in this channel` });
+      toastManager.add({
+        type: "warning",
+        title: gt`Could not find the quoted message`,
+        description: gt`It is not in this channel.`,
+      });
       return;
     }
     await revealMessage(message);
@@ -532,6 +568,7 @@ export function ChannelConversation({
         </>
       )}
       <ChannelComposer
+        key={channelKey}
         environmentId={environmentId}
         channelId={channelId}
         channelName={channel.name}
