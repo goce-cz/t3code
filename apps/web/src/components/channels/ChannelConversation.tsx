@@ -34,7 +34,9 @@ import {
 } from "../../state/channels";
 import { environmentSummaries } from "../../state/presentation";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { readAloudController } from "../../speech/readAloud";
 import { ExpandedImageDialogHost } from "../chat/ExpandedImageDialog";
+import { ReadAloudBar } from "../chat/ReadAloudBar";
 import { WorkspaceBreadcrumb, WorkspaceBreadcrumbItem } from "../WorkspaceBreadcrumb";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import { Spinner } from "../ui/spinner";
@@ -46,6 +48,7 @@ import { channelImagePreviewKey } from "./ChannelMessageAttachments";
 import { ChannelMessageList, type ChannelMessageReveal } from "./ChannelMessageList";
 import { ChannelPinnedBar } from "./ChannelPinnedBar";
 import { openChannelMemberThread } from "./channelNavigation";
+import { channelReadAloudScope, useChannelReading } from "./channelReadAloud";
 import { ChannelPanelToggle, useChannelPanel } from "./ChannelPanelToggle";
 
 type ChannelMenuId =
@@ -124,6 +127,16 @@ export function ChannelConversation({
   const [atEnd, setAtEnd] = useState(true);
   const [releasing, setReleasing] = useState(false);
   const sent = useRef({ seq: 0, at: 0 });
+  const readAloudScope = channelReadAloudScope(environmentId, channelId);
+  const reading = useChannelReading(readAloudScope);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Speech follows the displayed channel rather than the lifetime of virtualized message rows.
+  useEffect(
+    () => () => {
+      if (readAloudController.getSnapshot().id?.startsWith(readAloudScope))
+        readAloudController.stop();
+    },
+    [readAloudScope],
+  );
 
   const channel = listed.channel;
   const state = view.state;
@@ -492,14 +505,19 @@ export function ChannelConversation({
         }}
         blocked={canOperate ? null : gt`This connection cannot post in channels.`}
         banner={
-          deliveryHeld ? (
-            <ChannelHoldBanner
-              text={gt`Delivery to agents is paused after 20 agent messages in a row. Messages still appear here.`}
-              releaseLabel={gt({ context: "verb, resumes delivery to agents" })`Release`}
-              releasing={releasing}
-              canRelease={canOperate}
-              onRelease={() => void release()}
-            />
+          deliveryHeld || reading ? (
+            <>
+              {deliveryHeld ? (
+                <ChannelHoldBanner
+                  text={gt`Delivery to agents is paused after 20 agent messages in a row. Messages still appear here.`}
+                  releaseLabel={gt({ context: "verb, resumes delivery to agents" })`Release`}
+                  releasing={releasing}
+                  canRelease={canOperate}
+                  onRelease={() => void release()}
+                />
+              ) : null}
+              <ReadAloudBar scope={readAloudScope} />
+            </>
           ) : null
         }
       />

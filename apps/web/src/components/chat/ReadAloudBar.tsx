@@ -15,11 +15,15 @@ import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { CHANNEL_READ_ALOUD_PREFIX } from "../channels/channelReadAloud";
 import { ComposerBanner } from "./ComposerBanner";
 import { VoiceWaveform } from "./VoiceInputPill";
 
-/** Tucked above the composer while a reply is read: what it is doing, how loud, how fast. */
-export function ReadAloudBar() {
+/**
+ * Tucked above the composer while a reply is read: what it is doing, how loud, how fast. A
+ * channel's composer shows only its own messages' reading, a thread's none of a channel's.
+ */
+export function ReadAloudBar(props: { readonly scope?: string }) {
   const view = useOwnerWindow();
   const gt = useGT();
   const speedFormat = new Intl.NumberFormat(useFormattingLocale());
@@ -30,7 +34,10 @@ export function ReadAloudBar() {
   const away = useSyncExternalStore(subscribeReadAloudAway, readAloudAway);
   const settings = useClientSettings((value) => value.readAloud);
   const shown =
-    state.status === "loading" || state.status === "playing" || state.status === "paused";
+    (state.status === "loading" || state.status === "playing" || state.status === "paused") &&
+    (props.scope === undefined
+      ? state.id?.startsWith(CHANNEL_READ_ALOUD_PREFIX) !== true
+      : state.id?.startsWith(props.scope) === true);
   const [level, setLevel] = useState(0);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Follows the playing audio's loudness, which only the player reports.
   useEffect(() => (shown ? readAloudController.subscribeLevel(setLevel) : undefined), [shown]);

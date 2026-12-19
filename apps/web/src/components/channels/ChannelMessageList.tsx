@@ -45,7 +45,15 @@ import { contextMenuSourceOf } from "~/contextMenuSource";
 import { useSideThreadTrigger } from "~/hooks/useSideThreadTrigger";
 import { cn } from "~/lib/utils";
 import { readLocalApi } from "~/localApi";
-import { useQuietThreadShell } from "~/state/entities";
+import { readThreadShell, useQuietThreadShell } from "~/state/entities";
+import {
+  clearReadAloudHover,
+  hoverReadAloudWord,
+  jumpReadAloudOnClick,
+  readAloudHighlightRoot,
+  setReadAloudRevealer,
+} from "../../speech/readAloudHighlight";
+import { toastReadAloudError } from "../chat/ReadAloudButton";
 import { formatChatTimestampTooltip, formatDayAwareTimestamp } from "../../timestampFormat";
 import ChatMarkdown from "../ChatMarkdown";
 import { Spinner } from "../ui/spinner";
@@ -53,7 +61,9 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { ThreadAvatar, type ThreadAvatarStatus } from "../ThreadAvatar";
 import { ChannelUserAvatar } from "./ChannelAvatar";
 import { useChannelMemberStatuses } from "./channelMemberStatus";
-import { channelMentionMarkdown, renderChannelMention } from "./ChannelMention";
+import { renderChannelMention } from "./ChannelMention";
+import { channelMentionMarkdown } from "./channelMessageMarkdown";
+import { channelReadAloudScope, useChannelReadAloud } from "./channelReadAloud";
 import { ChannelMessageAttachments } from "./ChannelMessageAttachments";
 import { ChannelReactionPicker, ChannelReactionPills } from "./ChannelReactions";
 
@@ -168,6 +178,22 @@ export function ChannelMessageList(props: {
     scrollToReveal();
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- runs for each request and again when older history brings the row in
   }, [props.reveal?.nonce, revealIndex]);
+  const readAloudScope = channelReadAloudScope(props.environmentId, props.channelId);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Lends the read-aloud player a way back to a message that virtualization unmounted.
+  useEffect(
+    () =>
+      setReadAloudRevealer((id) => {
+        const index = rows.findIndex(
+          (row) =>
+            (row.kind === "message" || row.kind === "reply") &&
+            `${readAloudScope}${row.message.id}` === id,
+        );
+        if (index === -1) return false;
+        void listRef.current?.scrollToIndex({ index, viewPosition: 0.3, animated: true });
+        return true;
+      }),
+    [rows, readAloudScope],
+  );
   const attachList = (list: LegendListRef | null) => {
     listRef.current = list;
     if (!list) return;
@@ -309,6 +335,7 @@ export function ChannelMessageList(props: {
       onStartReachedThreshold={0.5}
       tabIndex={-1}
       data-workspace-focus-default
+      data-read-aloud-scroll
       showsHorizontalScrollIndicator={false}
       className="scrollbar-gutter-both h-full min-h-0 flex-1 overflow-x-hidden overscroll-y-contain [overflow-anchor:none]"
       ListHeaderComponent={
@@ -581,8 +608,22 @@ function ChannelMessageRow(props: {
     tags: message.tags,
     onOpenMember: props.onOpenMember,
   };
+  // A thread that is not a member is named as its chip shows it, never by its id.
+  const nameOf = (target: ChannelMentionTarget) =>
+    target.kind === "thread" && channelMemberTitle(props.names, target) === null
+      ? `@${
+          readThreadShell(scopeThreadRef(props.environmentId, target.threadId))?.title ??
+          gt({ context: "a mention of a thread this client does not know" })`thread`
+        }`
+      : mentionOf(target);
   const display = channelMessageDisplay(message);
-  const body = channelMentionMarkdown(withLegacyTagMentions(display.text, message), mentionOf);
+  const body = channelMentionMarkdown(withLegacyTagMentions(display.text, message), nameOf);
+  const readAloudId = `${channelReadAloudScope(props.environmentId, props.channelId)}${message.id}`;
+  const readAloud = useChannelReadAloud(
+    readAloudId,
+    !display.withdrawn && body.markdown.trim() ? body.markdown : null,
+  );
+  const hasActions = props.canReact || readAloud !== null;
   const editedAt =
     display.editedAt === null
       ? null
@@ -602,7 +643,7 @@ function ChannelMessageRow(props: {
     if (!api) return;
     const rect = event.currentTarget.getBoundingClientRect();
     const reactions = message.reactions ?? [];
-    const items: ContextMenuItem<ChannelReactionKind | "pin" | "reply">[] = [
+    const items: ContextMenuItem<ChannelReactionKind | "pin" | "reply" | "read-aloud">[] = [
       ...(props.onReply
         ? [
             {
@@ -612,7 +653,7 @@ function ChannelMessageRow(props: {
             },
           ]
         : []),
-      ...ChannelReactionKind.literals.map((kind) => ({
+      ...(props.canReact ? ChannelReactionKind.literals : []).map((kind) => ({
         id: kind,
         label: gt`${select(
           { kind },
@@ -635,6 +676,9 @@ function ChannelMessageRow(props: {
             },
           ]
         : []),
+      ...(readAloud
+        ? [{ id: "read-aloud" as const, label: readAloud.label, separatorBefore: true }]
+        : []),
     ];
     void api.contextMenu
       .show(items, { x: rect.left, y: rect.bottom + 4 }, contextMenuSourceOf(event))
@@ -642,6 +686,7 @@ function ChannelMessageRow(props: {
         if (clicked === null) return;
         if (clicked === "pin") togglePin();
         else if (clicked === "reply") props.onReply?.();
+        else if (clicked === "read-aloud") void readAloud?.toggle();
         else react(clicked, items.find((item) => item.id === clicked)?.checked === true);
       });
   };
@@ -658,7 +703,7 @@ function ChannelMessageRow(props: {
           props.nested && "ms-5 rounded-s-none border-s-2 border-border/70 ps-3",
           tagsUser && "bg-warning/5",
           props.highlighted && "bg-info/12",
-          props.canReact && "max-sm:pe-9 pointer-coarse:pe-9",
+          hasActions && "max-sm:pe-9 pointer-coarse:pe-9",
           props.pending && "opacity-60",
         )}
       >
@@ -766,13 +811,26 @@ function ChannelMessageRow(props: {
               </SharedTooltipTrigger>
             </p>
           ) : (
-            <ChatMarkdown
-              text={body.markdown}
-              cwd={undefined}
-              environmentId={props.environmentId}
-              lineBreaks
-              renderContextReference={renderChannelMention(body.targets, mentionContext)}
-            />
+            <div
+              ref={readAloudHighlightRoot(readAloudId)}
+              onMouseMove={(event) => hoverReadAloudWord(readAloudId, event.nativeEvent)}
+              onMouseLeave={() => clearReadAloudHover(readAloudId)}
+              onClick={(event) => {
+                const reading = jumpReadAloudOnClick(readAloudId, body.markdown, event.nativeEvent);
+                if (reading)
+                  void reading.then(() =>
+                    toastReadAloudError(readAloudId, gt`Could not read aloud`),
+                  );
+              }}
+            >
+              <ChatMarkdown
+                text={body.markdown}
+                cwd={undefined}
+                environmentId={props.environmentId}
+                lineBreaks
+                renderContextReference={renderChannelMention(body.targets, mentionContext)}
+              />
+            </div>
           )}
           <ChannelMessageAttachments
             environmentId={props.environmentId}
@@ -786,14 +844,15 @@ function ChannelMessageRow(props: {
             onToggle={react}
           />
         </div>
-        {props.canReact ? (
+        {hasActions ? (
           <>
             <ChannelReactionPicker
               reactions={message.reactions ?? []}
-              onToggle={react}
+              onToggle={props.canReact ? react : undefined}
               pinned={props.pinned}
               onTogglePin={canPin ? togglePin : undefined}
               onReply={props.onReply}
+              readAloud={readAloud}
             />
             <button
               type="button"
