@@ -289,6 +289,21 @@ it.layer(layer)("channel toolkit", (it) => {
       expect((yield* call(asThread(lead), "t3_channel_read", { channel })).ok?.pinned).toBe(
         undefined,
       );
+      // A thread holding an older copy of the tool sends the seq as a string, or names the message.
+      yield* call(asThread(peer), "t3_channel_post", { channel, pin: "3" });
+      const byId = yield* call(asThread(lead), "t3_channel_post", {
+        channel,
+        amends: asked.ok!.messageId,
+        pin: true,
+      });
+      expect(byId.ok).toEqual({ messageId: asked.ok!.messageId });
+      expect(
+        (yield* call(asThread(lead), "t3_channel_read", { channel })).ok?.pinned?.map(
+          (pin: { readonly seq: number }) => pin.seq,
+        ),
+      ).toEqual([1, 3]);
+      yield* call(asThread(lead), "t3_channel_post", { channel, unpin: "1" });
+      yield* call(asThread(lead), "t3_channel_post", { channel, unpin: 3 });
       const bare = yield* call(asThread(lead), "t3_channel_post", { channel, pin: true });
       expect(bare.error?.message).toContain("Pass `text` with `pin: true`");
       const missing = yield* call(asThread(lead), "t3_channel_post", { channel, pin: 99 });

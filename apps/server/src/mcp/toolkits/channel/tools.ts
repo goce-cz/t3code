@@ -25,6 +25,12 @@ const dependencies = [
   ChannelService.ChannelService,
 ];
 
+// A thread that loaded an older copy of a tool sends the parameters it does not know as strings.
+const Seq = Schema.Union([
+  NonNegativeInt,
+  Schema.FiniteFromString.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
+]);
+
 /** `you` marks the caller. The user is in every channel and not listed. */
 const ChannelMember = Schema.Struct({
   threadId: ThreadId,
@@ -80,17 +86,17 @@ const PostTool = Tool.make("t3_channel_post", {
   parameters: Schema.Struct({
     channel: ChannelId,
     text: Schema.optional(Schema.String.check(Schema.isMaxLength(100_000))),
-    replyTo: Schema.optional(NonNegativeInt),
+    replyTo: Schema.optional(Seq),
     amends: Schema.optional(ChannelMessageId),
     react: Schema.optional(
       Schema.Struct({
-        seq: NonNegativeInt,
+        seq: Seq,
         kind: ChannelReactionKind,
         remove: Schema.optional(Schema.Boolean),
       }),
     ),
-    pin: Schema.optional(Schema.Union([Schema.Literal(true), NonNegativeInt])),
-    unpin: Schema.optional(NonNegativeInt),
+    pin: Schema.optional(Schema.Union([Schema.Literal(true), Seq])),
+    unpin: Schema.optional(Seq),
   }),
   success: Schema.Struct({
     messageId: Schema.optional(ChannelMessageId),
@@ -113,8 +119,8 @@ const ReadTool = Tool.make("t3_channel_read", {
   parameters: Schema.Struct({
     channel: Schema.optional(ChannelId),
     unread: Schema.optional(Schema.Boolean),
-    thread: Schema.optional(NonNegativeInt),
-    before: Schema.optional(NonNegativeInt),
+    thread: Schema.optional(Seq),
+    before: Schema.optional(Seq),
   }),
   success: Schema.Union([
     Schema.Struct({

@@ -208,7 +208,13 @@ const handlers = {
       // `pin: true` pins the message this call posts or amends; a seq pins an existing one.
       const pinSeq = typeof input.pin === "number" ? input.pin : undefined;
       const pinThis = input.pin === true;
-      if (text === undefined && react === undefined && pinSeq === undefined && unpin === undefined)
+      if (
+        text === undefined &&
+        react === undefined &&
+        pinSeq === undefined &&
+        unpin === undefined &&
+        !(pinThis && input.amends !== undefined)
+      )
         return yield* invalid(
           pinThis ? "Pass `text` with `pin: true`, or a seq as `pin`." : "Pass `text` or `react`.",
         );
@@ -227,7 +233,13 @@ const handlers = {
           .pipe(Effect.mapError(channelFailure));
       }
       if (text === undefined) {
-        if (input.amends !== undefined) return yield* invalid("Pass `text` to amend.");
+        if (input.amends !== undefined) {
+          if (!pinThis) return yield* invalid("Pass `text` to amend.");
+          yield* channels
+            .pinMessage(actor, { channel, message: input.amends, pinned: true })
+            .pipe(Effect.mapError(channelFailure));
+          return { messageId: input.amends };
+        }
         if (pinThis) return yield* invalid("Pass `text` with `pin: true`, or a seq as `pin`.");
         return {};
       }
