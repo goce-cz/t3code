@@ -138,6 +138,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.channelsPost]: "channels",
   [WS_METHODS.channelsAmend]: "channels",
   [WS_METHODS.channelsReact]: "channels",
+  [WS_METHODS.channelsPinMessage]: "channels",
   [WS_METHODS.channelsUpdate]: "channels",
   [WS_METHODS.channelsSetMuted]: "channels",
   [WS_METHODS.channelsSetPinned]: "channels",

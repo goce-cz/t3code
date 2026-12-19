@@ -144,6 +144,20 @@ export const ChannelMessage = Schema.Struct({
 });
 export type ChannelMessage = typeof ChannelMessage.Type;
 
+/**
+ * A message pinned to its channel, so what still needs resolving does not scroll away. Pins belong
+ * to the channel: any member or the user pins and unpins any message, and withdrawing drops it.
+ */
+export const ChannelPin = Schema.Struct({
+  message: ChannelMessage,
+  pinnedBy: ForwardCompatibleUnion(channelParticipantMembers, "kind"),
+  pinnedAt: IsoDateTime,
+});
+export type ChannelPin = typeof ChannelPin.Type;
+
+/** Newest pin first. */
+const ChannelPins = ForwardCompatibleArray(ChannelPin);
+
 export const ChannelMessagesPage = Schema.Struct({
   /** Oldest first. */
   messages: ForwardCompatibleArray(ChannelMessage),
@@ -175,6 +189,8 @@ const ChannelSnapshot = Schema.Struct({
   userLastReadSeq: ChannelMessageSeq,
   /** The user's posts this mirror has queued for the owner, oldest first; seq 0 until accepted. */
   pendingPosts: Schema.optionalKey(ForwardCompatibleArray(ChannelMessage)),
+  /** The channel's pinned messages, newest pin first; absent when none or from an older server. */
+  pins: Schema.optionalKey(ChannelPins),
 });
 const ChannelMessagePosted = Schema.Struct({
   type: Schema.Literal("message.posted"),
@@ -211,6 +227,14 @@ const ChannelPendingPostsChanged = Schema.Struct({
   type: Schema.Literal("pendingPosts.changed"),
   pendingPosts: ForwardCompatibleArray(ChannelMessage),
 });
+/**
+ * The pinned messages, all of them, after a pin or unpin. A pinned message's later amendments and
+ * reactions arrive as `message.amended` and `reactions.changed` like any other message's.
+ */
+const ChannelPinsChanged = Schema.Struct({
+  type: Schema.Literal("pins.changed"),
+  pins: ChannelPins,
+});
 const ChannelHoldChanged = Schema.Struct({
   type: Schema.Literal("hold.changed"),
   deliveryHeld: Schema.Boolean,
@@ -226,6 +250,7 @@ const channelStreamEventMembers = [
   ChannelHoldChanged,
   ChannelReactionsChanged,
   ChannelPendingPostsChanged,
+  ChannelPinsChanged,
 ] as const;
 
 /** A frame of `channels.subscribeChannel`; the stream ends when the channel is deleted. */
@@ -266,6 +291,8 @@ export const ChannelPostInput = Schema.Struct({
   channel: ChannelRef,
   text: ChannelMessageText,
   attachments: Schema.optionalKey(ChannelAttachments),
+  /** Pins the new message to the channel. */
+  pin: Schema.optionalKey(Schema.Boolean),
 });
 export type ChannelPostInput = typeof ChannelPostInput.Type;
 
@@ -296,6 +323,14 @@ export const ChannelReactInput = Schema.Struct({
   remove: Schema.optionalKey(Schema.Boolean),
 });
 export type ChannelReactInput = typeof ChannelReactInput.Type;
+
+/** Pins a message to its channel or unpins it; pinning a pinned message changes nothing. */
+export const ChannelPinMessageInput = Schema.Struct({
+  channel: ChannelRef,
+  messageId: ChannelMessageId,
+  pinned: Schema.Boolean,
+});
+export type ChannelPinMessageInput = typeof ChannelPinMessageInput.Type;
 
 export const ChannelUpdateInput = Schema.Struct({
   channel: ChannelRef,
@@ -385,6 +420,15 @@ export const ChannelSyncOwned = Schema.Struct({
       members: Schema.Array(ChannelSyncMember),
       /** The owner's former members, all of them; an older owner sends none. */
       formerMembers: Schema.optionalKey(Schema.Array(ChannelSyncFormerMember)),
+      /**
+       * The owner's pins, all of them, possibly on messages the mirror does not hold yet. An older
+       * owner sends none and keeps no pins, so the mirror drops its own once they are acknowledged.
+       */
+      pins: Schema.optionalKey(
+        Schema.Array(
+          Schema.Struct({ messageId: ChannelMessageId, by: ChannelParticipant, at: IsoDateTime }),
+        ),
+      ),
     }),
   ),
   /** New messages after the mirror's `afterSeq`, then older ones amended since its revision. */
@@ -437,6 +481,13 @@ const channelSyncOpMembers = [
     by: ChannelParticipant,
     /** The reaction's kind, a string so one the owner does not know drops only this op. */
     reaction: Schema.String,
+    remove: Schema.optionalKey(Schema.Boolean),
+    at: IsoDateTime,
+  }),
+  op("pin", {
+    messageId: ChannelMessageId,
+    by: ChannelParticipant,
+    /** Unpins. */
     remove: Schema.optionalKey(Schema.Boolean),
     at: IsoDateTime,
   }),

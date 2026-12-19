@@ -255,6 +255,47 @@ it.layer(layer)("channel toolkit", (it) => {
     }),
   );
 
+  it.effect("pins as it posts, pins and unpins by seq, and lists the pins on read", () =>
+    Effect.gen(function* () {
+      const created = yield* call(asThread(lead), "t3_channel_create", {
+        name: "pins",
+        description: "",
+      });
+      const channel = created.ok!.channelId as string;
+      yield* call(asThread(lead), "t3_channel_members", {
+        channel,
+        action: "invite",
+        threadId: peer,
+      });
+      const asked = yield* call(asThread(lead), "t3_channel_post", {
+        channel,
+        text: "@user Ship on Friday or Monday?\nFriday needs the migration first.",
+        pin: true,
+      });
+      expect(asked.ok?.messageId).toBeDefined();
+      yield* call(asThread(peer), "t3_channel_post", { channel, text: "Migration is blocked." });
+      yield* call(asThread(lead), "t3_channel_post", { channel, text: "Tests pass." });
+
+      const pinned = yield* call(asThread(peer), "t3_channel_post", { channel, pin: 2 });
+      expect(pinned.ok).toEqual({});
+      expect((yield* call(asThread(peer), "t3_channel_read", { channel })).ok?.pinned).toEqual([
+        { seq: 2, from: peer, text: "Migration is blocked." },
+        { seq: 1, from: lead, text: "<@user> Ship on Friday or Monday?" },
+      ]);
+
+      // Resolved: unpinned by seq; a read with no pins lists none.
+      yield* call(asThread(lead), "t3_channel_post", { channel, unpin: 1 });
+      yield* call(asThread(peer), "t3_channel_post", { channel, unpin: 2 });
+      expect((yield* call(asThread(lead), "t3_channel_read", { channel })).ok?.pinned).toBe(
+        undefined,
+      );
+      const bare = yield* call(asThread(lead), "t3_channel_post", { channel, pin: true });
+      expect(bare.error?.message).toContain("Pass `text` with `pin: true`");
+      const missing = yield* call(asThread(lead), "t3_channel_post", { channel, pin: 99 });
+      expect(missing.error?.message).toContain("No message in this channel has seq 99");
+    }),
+  );
+
   it.effect("refuses invites across permission levels and across link fences", () =>
     Effect.gen(function* () {
       const created = yield* call(asThread(lead), "t3_channel_create", {

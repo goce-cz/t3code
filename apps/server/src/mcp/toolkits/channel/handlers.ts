@@ -5,6 +5,7 @@ import {
   type ChannelMemberRef,
   type ChannelMessage,
   type ChannelParticipant,
+  type ChannelPin,
   type ChannelRef,
   OrchestratorMcpFailure,
   UnknownUnionMember,
@@ -27,6 +28,8 @@ import { ChannelToolkit } from "./tools.ts";
 
 /** Past this a post gets a note, never a refusal. */
 const LONG_CHANNEL_MESSAGE_CHARS = 1500;
+/** How much of a pinned message's first line a read lists. */
+const PIN_LINE_CHARS = 160;
 
 const USER_HANDLE = "user";
 
@@ -102,6 +105,18 @@ const toolMessage = (reader: ChannelMemberRef) => (message: ChannelMessage) => (
       }),
 });
 
+/** A pin as a read lists it: the message's seq, author and first line. */
+const toolPin = (reader: ChannelMemberRef) => (pin: ChannelPin) => {
+  const line = channelTextFor(pin.message.amendment?.text ?? pin.message.text, reader)
+    .trim()
+    .split("\n", 1)[0]!;
+  return {
+    seq: pin.message.seq,
+    from: handleOf(pin.message.author),
+    text: line.length > PIN_LINE_CHARS ? `${line.slice(0, PIN_LINE_CHARS)}…` : line,
+  };
+};
+
 const toolMembers = (reader: ChannelMemberRef, members: ReadonlyArray<ChannelMember>) =>
   members.map(({ threadId, title }) => ({
     threadId,
@@ -171,26 +186,46 @@ const handlers = {
     Effect.gen(function* () {
       const { actor, channel, channels } = yield* context(input.channel);
       if (channel === undefined) return yield* invalid("Pass `channel`.");
-      const { text, react } = input;
-      if (text === undefined && react === undefined)
-        return yield* invalid("Pass `text` or `react`.");
+      const { text, react, unpin } = input;
+      // `pin: true` pins the message this call posts or amends; a seq pins an existing one.
+      const pinSeq = typeof input.pin === "number" ? input.pin : undefined;
+      const pinThis = input.pin === true;
+      if (text === undefined && react === undefined && pinSeq === undefined && unpin === undefined)
+        return yield* invalid(
+          pinThis ? "Pass `text` with `pin: true`, or a seq as `pin`." : "Pass `text` or `react`.",
+        );
       if (react !== undefined) {
         yield* channels
           .react(actor, { channel, message: react.seq, kind: react.kind, remove: react.remove })
           .pipe(Effect.mapError(channelFailure));
       }
+      for (const [seq, pinned] of [
+        [pinSeq, true],
+        [unpin, false],
+      ] as const) {
+        if (seq === undefined) continue;
+        yield* channels
+          .pinMessage(actor, { channel, message: seq, pinned })
+          .pipe(Effect.mapError(channelFailure));
+      }
       if (text === undefined) {
         if (input.amends !== undefined) return yield* invalid("Pass `text` to amend.");
+        if (pinThis) return yield* invalid("Pass `text` with `pin: true`, or a seq as `pin`.");
         return {};
       }
       if (input.amends !== undefined) {
         const amended = yield* channels
           .amend(actor, { channel, messageId: input.amends, text })
           .pipe(Effect.mapError(channelFailure));
+        if (pinThis) {
+          yield* channels
+            .pinMessage(actor, { channel, message: amended.id, pinned: true })
+            .pipe(Effect.mapError(channelFailure));
+        }
         return { messageId: amended.id, ...postNote(text, false) };
       }
       const posted = yield* channels
-        .post(actor, { channel, text })
+        .post(actor, { channel, text, pin: pinThis })
         .pipe(Effect.mapError(channelFailure));
       return {
         messageId: posted.message.id,
@@ -233,6 +268,7 @@ const handlers = {
         description: page.description,
         members: toolMembers(member, page.members),
         ...toolFormerMembers(page),
+        ...(page.pins.length === 0 ? {} : { pinned: page.pins.map(toolPin(member)) }),
         messages: page.messages.map(toolMessage(member)),
         ...(page.before === null || unread ? {} : { older: page.before }),
         ...(unread && page.more ? { more: true } : {}),

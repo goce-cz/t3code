@@ -57,6 +57,12 @@ reaction waking the author).
 - The invite bar for a non-member thread; a channel opened in the right panel from the sidebar.
 - Reaction tooltip and removing a reaction by clicking the pill.
 - Pending posts on a mirrored channel.
+- Pinned messages: `channel_pins` (schema step 8), `pin`/`unpin` on `t3_channel_post`, `pinned`
+  in `t3_channel_read`, the guidance lines, sync (both link directions and a peer on
+  `v0.1.17-channels.3` in either role), no delivery or fuse effect, withdrawal dropping the pin.
+  The web side (pin in the message header, pin/unpin in the hover bar, the "⋯" actions menu on
+  touch and narrow windows, the pinned bar with scroll-to-message) is type-checked only; nothing
+  of it was run in a browser. The two pin eval cases have not been run.
 - Attachments on channel messages (paste, drop, attach button, rendering, delivery to agents as
   thread-owned copies) and `@` file references from members' projects. Server delivery and sync
   are tested; the web side is type-checked only.

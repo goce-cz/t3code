@@ -11,6 +11,7 @@ import {
   type ChannelRef,
   type ChannelSyncEnvelope,
   ChatAttachmentId,
+  isUnknownUnionMember,
   EnvironmentId,
   type OrchestrationV2LinkOrigin,
   type OrchestrationV2ThreadShell,
@@ -191,6 +192,23 @@ const withoutFiles = ({ files: _files, ...envelope }: ChannelSyncEnvelope): Chan
   envelope;
 
 /**
+ * What a build before pins (v0.1.17-channels.3) sends and reads: no pins in the owner's state, and
+ * no `pin` ops, which its decoder drops while their seqs are still acknowledged.
+ */
+const withoutPins = (envelope: ChannelSyncEnvelope): ChannelSyncEnvelope => ({
+  ...envelope,
+  owned: envelope.owned.map(({ state, ...owned }) => {
+    if (state === undefined) return owned;
+    const { pins: _pins, ...rest } = state;
+    return { ...owned, state: rest };
+  }),
+  mirrored: envelope.mirrored.map((mirrored) => ({
+    ...mirrored,
+    ops: mirrored.ops.filter((op) => isUnknownUnionMember(op) || op.kind !== "pin"),
+  })),
+});
+
+/**
  * A link `holder` holds on `server`, as the follower drives it: the holder prepares, the server
  * answers through the `t3_channel_sync` handler's exchange, the holder applies the answer.
  * `older` runs one side as the previous build, which neither sends nor reads files.
@@ -200,6 +218,8 @@ const linkBetween = (
   server: Environment,
   access: AuthMcpClientAccess,
   older?: "holder" | "server",
+  /** Changes every envelope both ways, as a peer on an older build would see and send it. */
+  across: (envelope: ChannelSyncEnvelope) => ChannelSyncEnvelope = (envelope) => envelope,
 ) => {
   const towardServer: Channels.ChannelPeer = {
     environmentId: server.environmentId,
@@ -216,8 +236,11 @@ const linkBetween = (
   /** Every envelope that went either way, as it travelled. */
   const sent: Array<ChannelSyncEnvelope> = [];
   const answer = (envelope: ChannelSyncEnvelope) =>
-    ChannelSync.exchange(towardHolder, older === "server" ? withoutFiles(envelope) : envelope).pipe(
-      Effect.map((answered) => (older === "holder" ? withoutFiles(answered) : answered)),
+    ChannelSync.exchange(
+      towardHolder,
+      across(older === "server" ? withoutFiles(envelope) : envelope),
+    ).pipe(
+      Effect.map((answered) => across(older === "holder" ? withoutFiles(answered) : answered)),
       Effect.provide(server.context),
       Effect.provideService(ChannelSync.SyncWait, Duration.zero),
     );
@@ -276,13 +299,14 @@ const topologies = [
   const setUp = (
     topology: (typeof topologies)[number],
     access: AuthMcpClientAccess = "full-access",
+    across?: (envelope: ChannelSyncEnvelope) => ChannelSyncEnvelope,
   ) =>
     Effect.gen(function* () {
       const owner = yield* makeEnvironment("environment-owner");
       const mirror = yield* makeEnvironment("environment-member");
       const link = topology.ownerHolds
-        ? linkBetween(owner, mirror, access)
-        : linkBetween(mirror, owner, access);
+        ? linkBetween(owner, mirror, access, undefined, across)
+        : linkBetween(mirror, owner, access, undefined, across);
       // The first exchange is how each side learns the other can share channels.
       yield* link.settle;
       return { owner, mirror, link };
@@ -564,6 +588,111 @@ const topologies = [
         yield* owner.deliver;
         yield* mirror.deliver;
         assert.deepStrictEqual([owner.sends.length, mirror.sends.length], [1, 1]);
+      }),
+  );
+
+  /** The pins `environment` shows: each pinned message's seq and who pinned it, newest first. */
+  const pinsOn = (environment: Environment, channel: ChannelRef) =>
+    environment.channels.subscribeChannel(channel).pipe(
+      Stream.runHead,
+      Effect.map((first) =>
+        first._tag === "Some" && first.value.type === "snapshot"
+          ? (first.value.pins ?? []).map((pin) => [
+              pin.message.seq,
+              "threadId" in pin.pinnedBy ? pin.pinnedBy.threadId : "user",
+            ])
+          : [],
+      ),
+    );
+
+  /** A channel on the owner with `lead` there and `worker` on the mirror, invited and settled. */
+  const pinsChannel = (owner: Environment, mirror: Environment) =>
+    Effect.gen(function* () {
+      const lead = owner.thread("lead", { runtimeMode: "full-access", working: false });
+      const worker = mirror.thread("worker", { runtimeMode: "full-access", working: false });
+      const created = yield* owner.channels.create(lead, {
+        ownerEnvironmentId: owner.environmentId,
+        name: "pins",
+        description: "",
+      });
+      const channel = { ownerEnvironmentId: owner.environmentId, channelId: created.channelId };
+      yield* owner.channels.inviteMember(lead, {
+        channel,
+        member: { environmentId: mirror.environmentId, threadId: worker.threadId },
+      });
+      return { lead, worker, channel };
+    });
+
+  it.effect.each(topologies)(
+    "pins and unpins from either side reach the other when $name",
+    (topology) =>
+      Effect.gen(function* () {
+        const { owner, mirror, link } = yield* setUp(topology);
+        const { lead, worker, channel } = yield* pinsChannel(owner, mirror);
+        yield* link.settle;
+
+        // Pinned as it is posted on the mirror: the owner pins it when it accepts the post.
+        const decision = yield* mirror.channels.post(worker, {
+          channel,
+          text: "<@user> Which schema version?",
+          pin: true,
+        });
+        yield* link.settle;
+        yield* owner.channels.post(lead, { channel, text: "Blocked on CI." });
+        yield* link.settle;
+        yield* owner.channels.pinMessage(user, { channel, message: 2, pinned: true });
+        yield* link.settle;
+        const both = [
+          [2, "user"],
+          [1, "worker"],
+        ];
+        assert.deepStrictEqual(yield* pinsOn(owner, channel), both);
+        assert.deepStrictEqual(yield* pinsOn(mirror, channel), both);
+
+        // The mirror's unpin shows there at once and on the owner after the exchange.
+        yield* mirror.channels.pinMessage(worker, { channel, message: 2, pinned: false });
+        assert.deepStrictEqual(yield* pinsOn(mirror, channel), [[1, "worker"]]);
+        yield* link.settle;
+        assert.deepStrictEqual(yield* pinsOn(owner, channel), [[1, "worker"]]);
+
+        // Withdrawing the pinned question unpins it everywhere.
+        yield* mirror.channels.amend(worker, { channel, messageId: decision.message.id, text: "" });
+        yield* link.settle;
+        assert.deepStrictEqual(yield* pinsOn(owner, channel), []);
+        assert.deepStrictEqual(yield* pinsOn(mirror, channel), []);
+      }),
+  );
+
+  it.effect.each(topologies)(
+    "a peer on a build without pins still syncs, and pins stay where they are kept when $name",
+    (topology) =>
+      Effect.gen(function* () {
+        const { owner, mirror, link } = yield* setUp(topology, "full-access", withoutPins);
+        const { lead, worker, channel } = yield* pinsChannel(owner, mirror);
+        yield* link.settle;
+
+        // An older owner keeps no pins: the mirror's pin shows until the owner acknowledges it.
+        yield* mirror.channels.post(worker, { channel, text: "Need a decision.", pin: true });
+        yield* link.settle;
+        yield* owner.channels.post(lead, { channel, text: "On it." });
+        yield* link.settle;
+        yield* mirror.channels.pinMessage(worker, { channel, message: 2, pinned: true });
+        assert.deepStrictEqual(yield* pinsOn(mirror, channel), [[2, "worker"]]);
+        yield* link.settle;
+        // The older owner skipped the op, so its acknowledgement rides the follower's next round.
+        yield* link.round;
+        assert.deepStrictEqual(yield* pinsOn(mirror, channel), []);
+        assert.deepStrictEqual(yield* pinsOn(owner, channel), []);
+
+        // An older mirror never hears of the owner's pins; messages still flow both ways.
+        yield* owner.channels.pinMessage(user, { channel, message: 1, pinned: true });
+        yield* mirror.channels.post(worker, { channel, text: "Thanks." });
+        yield* link.settle;
+        assert.deepStrictEqual(yield* pinsOn(owner, channel), [[1, "user"]]);
+        assert.deepStrictEqual(yield* pinsOn(mirror, channel), []);
+        const texts = ["1:Need a decision.", "2:On it.", "3:Thanks."];
+        assert.deepStrictEqual(yield* owner.texts(channel), texts);
+        assert.deepStrictEqual(yield* mirror.texts(channel), texts);
       }),
   );
 

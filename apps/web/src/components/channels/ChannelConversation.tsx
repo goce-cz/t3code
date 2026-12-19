@@ -11,6 +11,9 @@ import type { SideThreadOpenIntent } from "@t3tools/client-runtime/side-thread";
 import type {
   ChannelId,
   ChannelMemberRef,
+  ChannelMessage,
+  ChannelPin,
+  ChannelReactionKind,
   ContextMenuItem,
   EnvironmentId,
   ScopedThreadRef,
@@ -36,7 +39,8 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { ChannelComposer, ChannelHoldBanner } from "./ChannelComposer";
 import { ChannelInfoDialog, ChannelMembersDialog, ChannelTextDialog } from "./ChannelDialogs";
 import { channelImagePreviewKey } from "./ChannelMessageAttachments";
-import { ChannelMessageList } from "./ChannelMessageList";
+import { ChannelMessageList, type ChannelMessageReveal } from "./ChannelMessageList";
+import { ChannelPinnedBar } from "./ChannelPinnedBar";
 import { openChannelMemberThread } from "./channelNavigation";
 import { ChannelPanelToggle, useChannelPanel } from "./ChannelPanelToggle";
 
@@ -98,6 +102,9 @@ export function ChannelConversation({
   const update = useAtomCommand(channelEnvironment.update, { reportFailure: false });
   const remove = useAtomCommand(channelEnvironment.delete, { reportFailure: false });
   const react = useAtomCommand(channelEnvironment.react);
+  const pinMessage = useAtomCommand(channelEnvironment.pinMessage);
+  const [reveal, setReveal] = useState<ChannelMessageReveal | null>(null);
+  const revealNonce = useRef(0);
   const [dialog, setDialog] = useState<ChannelDialog | null>(null);
   const [atEnd, setAtEnd] = useState(true);
   const [releasing, setReleasing] = useState(false);
@@ -310,6 +317,37 @@ export function ChannelConversation({
     if (result._tag === "Failure") failureToast(gt`Could not release the channel`, result);
   };
 
+  const onReact = (message: ChannelMessage, kind: ChannelReactionKind, mine: boolean) =>
+    void react({
+      environmentId,
+      input: { channel: ref, messageId: message.id, kind, ...(mine ? { remove: true } : {}) },
+    });
+  const onPin = (message: ChannelMessage, pinned: boolean) =>
+    void pinMessage({ environmentId, input: { channel: ref, messageId: message.id, pinned } });
+
+  /** Brings a pinned message into the list, paging back through history as far as it takes. */
+  const openPin = async (pin: ChannelPin) => {
+    const viewAtom = channelEnvironment.view(environmentId, channelId);
+    const held = () => registry.get(viewAtom).messages.some((m) => m.id === pin.message.id);
+    while (!held() && registry.get(viewAtom).before !== null) {
+      const result = await channelEnvironment.loadOlder(
+        registry,
+        environmentId,
+        channelId,
+        (input) => history(input),
+      );
+      if (result === null) return;
+      if (result._tag === "Failure") {
+        failureToast(gt`Could not load older messages`, result);
+        return;
+      }
+    }
+    if (!held()) return;
+    const nonce = ++revealNonce.current;
+    setReveal({ messageId: pin.message.id, nonce });
+    setTimeout(() => setReveal((current) => (current?.nonce === nonce ? null : current)), 2_000);
+  };
+
   const loadOlder = () => {
     void channelEnvironment
       .loadOlder(registry, environmentId, channelId, (input) => history(input))
@@ -368,33 +406,37 @@ export function ChannelConversation({
           {view.failed ? <T>The channel could not be loaded.</T> : <Spinner size="sm" />}
         </ChannelNotice>
       ) : (
-        <ChannelMessageList
-          environmentId={environmentId}
-          channelId={channelId}
-          messages={view.messages}
-          pendingPosts={view.pendingPosts}
-          members={members}
-          formerMembers={state.formerMembers}
-          timestampFormat={timestampFormat}
-          deliveryHeld={deliveryHeld}
-          canReact={canOperate}
-          onReact={(message, kind, mine) =>
-            void react({
-              environmentId,
-              input: {
-                channel: ref,
-                messageId: message.id,
-                kind,
-                ...(mine ? { remove: true } : {}),
-              },
-            })
-          }
-          canLoadOlder={view.before !== null && !view.loadingOlder}
-          loadingOlder={view.loadingOlder}
-          onLoadOlder={loadOlder}
-          onAtEndChange={setAtEnd}
-          onOpenMember={openMember}
-        />
+        <>
+          <ChannelPinnedBar
+            pins={state.pins}
+            names={{ members, formerMembers: state.formerMembers }}
+            timestampFormat={timestampFormat}
+            canEdit={canOperate}
+            onOpen={(pin) => void openPin(pin)}
+            onUnpin={(pin) => onPin(pin.message, false)}
+            onReact={onReact}
+          />
+          <ChannelMessageList
+            environmentId={environmentId}
+            channelId={channelId}
+            messages={view.messages}
+            pendingPosts={view.pendingPosts}
+            members={members}
+            formerMembers={state.formerMembers}
+            timestampFormat={timestampFormat}
+            deliveryHeld={deliveryHeld}
+            canReact={canOperate}
+            onReact={onReact}
+            pinnedIds={new Set(state.pins.map((pin) => pin.message.id))}
+            onPin={onPin}
+            reveal={reveal}
+            canLoadOlder={view.before !== null && !view.loadingOlder}
+            loadingOlder={view.loadingOlder}
+            onLoadOlder={loadOlder}
+            onAtEndChange={setAtEnd}
+            onOpenMember={openMember}
+          />
+        </>
       )}
       <ChannelComposer
         environmentId={environmentId}

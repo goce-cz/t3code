@@ -11659,6 +11659,8 @@
   "32906eedaf3f26c6": [["name"], " を停止"],
   "933754876d6ccd32": "停止",
   "b7fc3c8b11777d62": [["name"], " を開く"],
+  "3c39265886220b66": "Pinned to the channel",
+  "f10aa55a563e2dc2": "Message actions",
   "17b9a7fd8311c3d4": [["name"], " has read everything"],
   "f2b105bdc81a4836": [
     "Delivery is on hold. ",
@@ -11674,7 +11676,10 @@
   "e30bedbfa1c41697": [["name"], " has not received the newer messages yet"],
   "993df5aff52c82f6": "No messages yet. Mention a member with @ to ask it something.",
   "e19163f6215f90b7": "Sending…",
-  "d5d2b6c41bfcb4d8": "Withdrawn",
+  "33254f44fa688034": "(edited)",
+  "f1e549ef6ba44487": "Message withdrawn",
+  "85b596ed4c247c77": [["count"], " pinned"],
+  "753673597f9abf8f": ["Pinned by ", ["name"], ", ", ["time"]],
   "44f6f5b93bea31c2": "you",
   "b94bbeff9f376b79": "former member",
   "a63d5a44266a2f8f": "· delivered",
@@ -11706,6 +11711,8 @@
       }
     ]
   ],
+  "96394fdd84a52227": "Unpin from channel",
+  "f0a169d18e17b757": "Pin to channel",
   "d10f500d318610a2": "Not connected to the machine this agent runs on",
   "ca4342a63f12e91c": ["Not connected to ", ["name"]],
   "eefa21ccc564896b": "Open an agent's thread first",
@@ -18196,6 +18203,8 @@
   "76ef8a13053d23d5": "No threads to invite.",
   "8717fd44f61c0995": "You",
   "5c678f0caebe7eb0": "Former member",
+  "c957f45f0d9005fd": ["Withdrawn ", ["time"]],
+  "8e20b5af172d2f89": ["Edited ", ["time"]],
   "a49b9b8feffd121e": "@you",
   "81a76db4340a40e2": "@channel",
   "ef11dc920e7c1306": "@here",

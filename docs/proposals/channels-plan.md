@@ -113,12 +113,22 @@ files? }` (`files` carries attachment bytes; see "Attachments and file reference
   `revision` to adopt once complete; `opsThrough`, the highest mirror op applied; or `removed`
   with a reason (deleted, no members there any more, above the link's access).
 - `mirrored[]`, mirror to owner, per mirrored channel: its cursor (`afterSeq`, `revision`), its
-  outbox ops (`create`, `post`, `amend`, `join`, `remove`, `release`, `react`) with `lastOpSeq`, its local
+  outbox ops (`create`, `post`, `amend`, `join`, `remove`, `release`, `react`, `pin`) with `lastOpSeq`, its local
   members' read markers and titles; or `refused` with a reason.
 
 New change kinds are new op kinds (reactions were the first): ops decode as a forward-compatible union, so an
 owner that does not know a kind drops it and still acknowledges it through `lastOpSeq`; the
 mirror's outbox empties and nothing breaks. Owner state grows by new optional fields.
+
+**Pins** follow that rule. They live in `channel_pins` (schema step 8: channel, message, who,
+when), on the owner and on each mirror. The owner's `state` carries `pins` (message id, who, when)
+whenever its revision moves; a pin or unpin bumps the revision like any other change. A mirror
+replaces its pins with the owner's, overlaid with the `pin` ops still in its outbox, so its own
+pin shows at once and does not flicker back before the owner has applied it. A `pin` op is
+authorized like a reaction (a member speaking for its own thread, or the user). Against a peer on
+a build without pins (`v0.1.17-channels.3`): an older owner drops the `pin` op and acknowledges
+it, so the mirror's pin disappears after the next exchange; an older mirror ignores `state.pins`
+and never shows the owner's pins. Messages and everything else sync as before in both cases.
 
 The callee imports the request, then answers with its own export. The caller exports, calls,
 imports. Each side stores what it applied, so every step is idempotent: posts are keyed by the
@@ -174,7 +184,8 @@ members listed and receives nothing from them; on reconnect the cursors converge
 removes, as above. Removing a link is a revocation.
 
 **The user** sees mirrored channels on the mirror through the same RPCs, with the owner's
-`ownerEnvironmentId`. Mute, pin and the user's read marker stay per environment. Rename and
+`ownerEnvironmentId`. Mute, the sidebar pin of a channel and the user's read marker stay per
+environment (pinned messages are channel state and sync). Rename and
 archive are refused on a mirror (do them on the owner); delete on a mirror forgets the local copy
 only. A user post on a mirror
 enters its messages once the owner accepted it; until then the user's client shows it at the end

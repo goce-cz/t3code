@@ -300,6 +300,88 @@ it.layer(layer)("ChannelService", (it) => {
     }),
   );
 
+  it.effect("pins messages for everyone in the channel and drops a withdrawn one", () =>
+    Effect.gen(function* () {
+      const channels = yield* Channels.ChannelService;
+      const created = yield* channels.create(agent("thread-full-a"), {
+        ownerEnvironmentId: environmentId,
+        name: "pins",
+        description: "",
+      });
+      const channel = { ownerEnvironmentId: environmentId, channelId: created.channelId };
+      yield* channels.inviteMember(agent("thread-full-a"), {
+        channel,
+        member: member("thread-full-b"),
+      });
+      const pinsNow = Effect.gen(function* () {
+        const first = yield* channels.subscribeChannel(channel).pipe(Stream.runHead);
+        assert(first._tag === "Some" && first.value.type === "snapshot");
+        return (first.value.pins ?? []).map((pin) => [
+          pin.message.seq,
+          "threadId" in pin.pinnedBy ? pin.pinnedBy.threadId : "user",
+        ]);
+      });
+
+      const question = yield* channels.post(agent("thread-full-a"), {
+        channel,
+        text: "<@user> Ship on Friday?",
+        pin: true,
+      });
+      const blocker = yield* channels.post(agent("thread-full-b"), { channel, text: "CI is red." });
+      yield* channels.post(agent("thread-full-a"), { channel, text: "Tests pass." });
+      assert.deepStrictEqual(yield* pinsNow, [[1, "thread-full-a"]]);
+
+      // Anyone in the channel pins any message, by id or by seq; pinning twice changes nothing.
+      yield* channels.pinMessage(user, { channel, message: blocker.message.id, pinned: true });
+      yield* channels.pinMessage(agent("thread-full-b"), { channel, message: 3, pinned: true });
+      yield* channels.pinMessage(agent("thread-full-a"), { channel, message: 3, pinned: true });
+      assert.deepStrictEqual(yield* pinsNow, [
+        [3, "thread-full-b"],
+        [2, "user"],
+        [1, "thread-full-a"],
+      ]);
+      const outsider = yield* channels
+        .pinMessage(agent("thread-auto"), { channel, message: 1, pinned: true })
+        .pipe(Effect.flip);
+      assert.include(outsider.message, "Only members");
+
+      // Unpinning is anyone's too, and a read lists what is still pinned.
+      yield* channels.pinMessage(user, { channel, message: 3, pinned: false });
+      const read = yield* channels.memberRead(member("thread-full-b"), { channel, before: 0 });
+      assert.deepStrictEqual(
+        read.pins.map((pin) => pin.message.text),
+        ["CI is red.", "<@user> Ship on Friday?"],
+      );
+
+      // Withdrawing a pinned message unpins it, and a withdrawn message cannot be pinned.
+      const subscribed = yield* Deferred.make<void>();
+      const events = yield* channels.subscribeChannel(channel).pipe(
+        Stream.tap(() => Deferred.succeed(subscribed, undefined)),
+        Stream.filter((event) => event.type === "pins.changed"),
+        Stream.take(1),
+        Stream.runCollect,
+        Effect.forkChild,
+      );
+      yield* Deferred.await(subscribed);
+      yield* channels.amend(agent("thread-full-a"), {
+        channel,
+        messageId: question.message.id,
+        text: "",
+      });
+      const [changed] = yield* Fiber.join(events);
+      assert(changed?.type === "pins.changed");
+      assert.deepStrictEqual(
+        changed.pins.map((pin) => pin.message.seq),
+        [2],
+      );
+      const refused = yield* channels
+        .pinMessage(user, { channel, message: question.message.id, pinned: true })
+        .pipe(Effect.flip);
+      assert.include(refused.message, "withdrawn");
+      assert.deepStrictEqual(yield* pinsNow, [[2, "user"]]);
+    }),
+  );
+
   it.effect("keeps the names of members that left until they join again", () =>
     Effect.gen(function* () {
       const channels = yield* Channels.ChannelService;
