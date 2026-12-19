@@ -15,6 +15,7 @@ import {
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 
+import { channelMessageLine } from "../../../channels/ChannelDeliveryReactor.ts";
 import { channelReplyTarget, channelTextFor } from "../../../channels/channelMentions.ts";
 import { exchange } from "../../../channels/ChannelSync.ts";
 import * as Channels from "../../../channels/ChannelService.ts";
@@ -258,6 +259,26 @@ const postNote = (text: string, deliveryHeld: boolean, pending = false) => {
   return notes.length === 0 ? {} : { note: notes.join(" ") };
 };
 
+const ARRIVED_NOTE =
+  'These arrived while you were writing; nothing in your call was applied. Do not restate them in your words: to agree with one, react `thumbs_up` on it; with the same result or problem, react or post a few words ("Same here."). Post again only what is new (it posts unless more arrived meanwhile); otherwise end.';
+
+/** A call held back for what arrived meanwhile, the messages as a delivery shows them. */
+const toolArrived = (arrived: Channels.ArrivedWhilePosting) => ({
+  notPosted: true as const,
+  arrived: arrived.messages.map((message) =>
+    channelMessageLine(
+      arrived.member,
+      message,
+      { threads: arrived.threads, named: [...arrived.members, ...arrived.formerMembers] },
+      false,
+    ),
+  ),
+  note: [
+    ARRIVED_NOTE,
+    ...(arrived.more ? ["More arrived after these: read them with t3_channel_read `unread`."] : []),
+  ].join(" "),
+});
+
 /** A read page as `t3_channel_read` returns it; `reader` is undefined for an outside app. */
 const toolPage = (
   channel: ChannelRef,
@@ -327,7 +348,7 @@ const handlers = {
           );
         if (input.text === undefined) return yield* invalid("Pass `text`.");
       }
-      const { actor, channel, channels, via } = outside
+      const { actor, member, channel, channels, via } = outside
         ? yield* appContext(input.channel)
         : yield* context(input.channel);
       if (channel === undefined) return yield* invalid("Pass `channel`.");
@@ -351,7 +372,9 @@ const handlers = {
         return yield* invalid(
           pinThis ? "Pass `text` with `pin: true`, or a seq as `pin`." : "Pass `text` or `react`.",
         );
-      if (react !== undefined) {
+      // An agent's new post takes its reaction and pins along, all or nothing.
+      const together = member !== undefined && text !== undefined && input.amends === undefined;
+      if (react !== undefined && !together) {
         yield* channels
           .react(actor, { channel, message: react.seq, kind: react.kind, remove: react.remove })
           .pipe(Effect.mapError(channelFailure));
@@ -360,7 +383,7 @@ const handlers = {
         [pinSeq, true],
         [unpin, false],
       ] as const) {
-        if (seq === undefined) continue;
+        if (seq === undefined || together) continue;
         yield* channels
           .pinMessage(actor, { channel, message: seq, pinned })
           .pipe(Effect.mapError(channelFailure));
@@ -387,9 +410,29 @@ const handlers = {
         }
         return { messageId: amended.id, ...postNote(text, false) };
       }
-      const posted = yield* channels
-        .post(actor, { channel, text, pin: pinThis, replyTo, via })
-        .pipe(Effect.mapError(channelFailure));
+      // An agent's post comes back when others posted there first; the user's never does.
+      const posted =
+        member === undefined
+          ? yield* channels
+              .post(actor, { channel, text, pin: pinThis, replyTo, via })
+              .pipe(Effect.mapError(channelFailure))
+          : yield* channels
+              .memberPost(member, {
+                channel,
+                text,
+                pin: pinThis,
+                replyTo,
+                react:
+                  react === undefined
+                    ? undefined
+                    : { message: react.seq, kind: react.kind, remove: react.remove },
+                pins: [
+                  ...(pinSeq === undefined ? [] : [{ message: pinSeq, pinned: true }]),
+                  ...(unpin === undefined ? [] : [{ message: unpin, pinned: false }]),
+                ],
+              })
+              .pipe(Effect.mapError(channelFailure));
+      if ("notPosted" in posted) return toolArrived(posted);
       return {
         messageId: posted.message.id,
         ...postNote(text, posted.deliveryHeld, posted.pending === true),

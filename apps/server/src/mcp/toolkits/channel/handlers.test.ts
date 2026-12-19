@@ -273,7 +273,10 @@ it.layer(layer)("channel toolkit", (it) => {
         pin: true,
       });
       expect(asked.ok?.messageId).toBeDefined();
+      // Each reads first: a post over unread messages would come back unposted.
+      yield* call(asThread(peer), "t3_channel_read", { channel, unread: true });
       yield* call(asThread(peer), "t3_channel_post", { channel, text: "Migration is blocked." });
+      yield* call(asThread(lead), "t3_channel_read", { channel, unread: true });
       yield* call(asThread(lead), "t3_channel_post", { channel, text: "Tests pass." });
 
       // The name, with or without `#`, and the bare uuid reach the channel like its id.
@@ -336,6 +339,8 @@ it.layer(layer)("channel toolkit", (it) => {
         channel,
         text: "Should invoice numbers stay per-year?\nThey reset in January.",
       });
+      // Each reads first: a post over unread messages would come back unposted.
+      yield* call(asThread(peer), "t3_channel_read", { channel, unread: true });
       yield* call(asThread(peer), "t3_channel_post", { channel, text: "CI is green." });
       const answered = yield* call(asThread(peer), "t3_channel_post", {
         channel,
@@ -344,6 +349,7 @@ it.layer(layer)("channel toolkit", (it) => {
       });
       expect(answered.ok?.messageId).toBeDefined();
       // A reply to a reply joins the same thread.
+      yield* call(asThread(lead), "t3_channel_read", { channel, unread: true });
       yield* call(asThread(lead), "t3_channel_post", { channel, text: "Agreed.", replyTo: 3 });
       const amendReply = yield* call(asThread(lead), "t3_channel_post", {
         channel,
@@ -387,6 +393,72 @@ it.layer(layer)("channel toolkit", (it) => {
         replyTo: 1,
       });
       expect(late.error?.message).toContain("withdrawn");
+    }),
+  );
+
+  it.effect("an agent's post comes back with what others posted meanwhile, reactions aside", () =>
+    Effect.gen(function* () {
+      const channels = yield* Channels.ChannelService;
+      const created = yield* call(asThread(lead), "t3_channel_create", {
+        name: "race",
+        description: "",
+      });
+      const channel = created.ok!.channelId as string;
+      const ref = { ownerEnvironmentId: environmentId, channelId: channel as never };
+      yield* call(asThread(lead), "t3_channel_members", {
+        channel,
+        action: "invite",
+        threadId: peer,
+      });
+      // The user's own posts never come back.
+      yield* channels.post({ kind: "user" }, { channel: ref, text: "Which port?" });
+      yield* channels.post({ kind: "user" }, { channel: ref, text: "Anyone?" });
+      yield* call(asThread(lead), "t3_channel_read", { channel, unread: true });
+      yield* call(asThread(peer), "t3_channel_read", { channel, unread: true });
+
+      expect(
+        (yield* call(asThread(lead), "t3_channel_post", { channel, text: "5173." })).ok,
+      ).toEqual({ messageId: expect.any(String) });
+      const back = yield* call(asThread(peer), "t3_channel_post", {
+        channel,
+        text: "It is 5173.",
+        react: { seq: 1, kind: "thumbs_up" },
+      });
+      expect(back.ok).toEqual({
+        notPosted: true,
+        arrived: [`[3] "${lead}" <@${lead}>: 5173.`],
+        note: expect.stringContaining("nothing in your call was applied"),
+      });
+      // Not even the reaction; what arrived counts as read and is not given again.
+      const read = yield* call(asThread(peer), "t3_channel_read", { channel });
+      expect(read.ok?.messages[0].reactions).toBeUndefined();
+      expect(
+        (yield* call(asThread(peer), "t3_channel_read", { channel, unread: true })).ok?.messages,
+      ).toEqual([]);
+      // The same call again: the post and its reaction go through together.
+      const retried = yield* call(asThread(peer), "t3_channel_post", {
+        channel,
+        text: "It is 5173.",
+        react: { seq: 1, kind: "thumbs_up" },
+      });
+      expect(retried.ok?.messageId).toBeDefined();
+      const after = (yield* call(asThread(peer), "t3_channel_read", { channel })).ok?.messages;
+      expect(after?.[0].reactions).toEqual({ thumbs_up: [peer] });
+      expect(after?.[3]).toMatchObject({ seq: 4, text: "It is 5173." });
+
+      // A reaction by another is nothing new: the post goes through.
+      yield* call(asThread(lead), "t3_channel_post", { channel, react: { seq: 1, kind: "check" } });
+      const posted = yield* call(asThread(peer), "t3_channel_post", {
+        channel,
+        text: "Same here.",
+      });
+      expect(posted.ok?.messageId).toBeDefined();
+      // A reaction alone is never held back, unread messages or not.
+      const reacted = yield* call(asThread(lead), "t3_channel_post", {
+        channel,
+        react: { seq: 5, kind: "thumbs_up" },
+      });
+      expect(reacted.ok).toEqual({});
     }),
   );
 

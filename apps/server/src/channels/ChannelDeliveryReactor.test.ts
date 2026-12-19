@@ -717,6 +717,175 @@ it.layer(layer)("ChannelDeliveryReactor", (it) => {
       );
     }),
   );
+
+  it.effect(
+    "of members answering the same question, the later ones get the earlier answers back",
+    () =>
+      Effect.gen(function* () {
+        const { channels, channel, deliverAll, markerOf } = yield* setUp([
+          "race-a",
+          "race-b",
+          "race-c",
+        ]);
+        const question = yield* channels.post(user, { channel, text: "Which port?" });
+        yield* deliverAll;
+        for (const threadId of ["race-a", "race-b", "race-c"]) {
+          threadStates.set(threadId, { runtimeMode: "full-access", working: true });
+        }
+        sends.length = 0;
+        const answer = (threadId: string, text: string) =>
+          channels.memberPost(member(threadId), { channel, text });
+
+        const first = yield* answer("race-a", "5173.");
+        assert.isFalse("notPosted" in first);
+        const second = yield* answer("race-b", "It is 5173.");
+        const third = yield* answer("race-c", "Port 5173.");
+        assert.isTrue("notPosted" in second && "notPosted" in third);
+        if (!("notPosted" in second) || "notPosted" in first) return;
+        assert.deepStrictEqual(
+          second.messages.map((message) => message.text),
+          ["5173."],
+        );
+        assert.strictEqual(
+          Reactor.channelMessageLine(
+            member("race-b"),
+            second.messages[0]!,
+            { threads: second.threads, named: second.members },
+            false,
+          ),
+          `[${first.message.seq}] "Title of race-a" <@race-a>: 5173.`,
+        );
+        assert.strictEqual(yield* markerOf("race-b"), first.message.seq);
+
+        // Nothing new since its bounce: the same post goes through.
+        const retried = yield* answer("race-b", "It is 5173.");
+        assert.isFalse("notPosted" in retried);
+        // Someone posted after its bounce: it comes back again, with only that.
+        const again = yield* answer("race-c", "Port 5173.");
+        assert.deepStrictEqual(
+          "notPosted" in again ? again.messages.map((message) => message.text) : [],
+          ["It is 5173."],
+        );
+        assert.isFalse("notPosted" in (yield* answer("race-c", "Port 5173.")));
+
+        // What came back is never delivered again; the rest arrives as usual.
+        for (const threadId of ["race-a", "race-b", "race-c"]) {
+          threadStates.set(threadId, { runtimeMode: "full-access", working: false });
+        }
+        yield* deliverAll;
+        assert.notInclude(sentTo("race-b")[0]?.text ?? "", "<@race-a>: 5173.");
+        assert.strictEqual(sentTo("race-c").length, 0);
+        assert.include(sentTo("race-b")[0]?.text ?? "", "Port 5173.");
+        assert.include(sentTo("race-a")[0]?.text ?? "", "It is 5173.");
+        assert.include(sentTo("race-a")[0]?.text ?? "", "Port 5173.");
+        assert.notInclude(sentTo("race-a")[0]?.text ?? "", question.message.text);
+      }),
+  );
+
+  it.effect("a reply comes back only for unseen messages in its own thread", () =>
+    Effect.gen(function* () {
+      const { channels, channel, deliverAll, markerOf } = yield* setUp(["scope-a", "scope-b"]);
+      const invoices = yield* channels.post(user, { channel, text: "Invoice numbering?" });
+      const deploys = yield* channels.post(user, { channel, text: "Deploy on Friday?" });
+      yield* deliverAll;
+      threadStates.set("scope-a", { runtimeMode: "full-access", working: true });
+      const otherThread = yield* channels.post(user, {
+        channel,
+        text: "Friday works.",
+        replyTo: deploys.message.id,
+      });
+      yield* channels.post(user, { channel, text: "New topic" });
+      const reply = (text: string) =>
+        channels.memberPost(member("scope-a"), {
+          channel,
+          text,
+          replyTo: invoices.message.seq,
+        });
+      // Neither another thread's reply nor a top-level message holds a reply back.
+      assert.isFalse("notPosted" in (yield* reply("Per year.")));
+
+      const sameThread = yield* channels.post(agent("scope-b"), {
+        channel,
+        text: "Per month.",
+        replyTo: invoices.message.id,
+      });
+      // Back with what it would be sent up to there: the new topic too, not the reply it does not
+      // follow, so its marker can move past both.
+      const back = yield* reply("Per year, I said.");
+      assert.deepStrictEqual(
+        "notPosted" in back ? back.messages.map((message) => message.text) : [],
+        ["New topic", "Per month."],
+      );
+      assert.isBelow(otherThread.message.seq, sameThread.message.seq);
+      assert.strictEqual(yield* markerOf("scope-a"), sameThread.message.seq);
+      const topLevel = yield* channels.memberPost(member("scope-a"), { channel, text: "Also:" });
+      assert.isFalse("notPosted" in topLevel);
+    }),
+  );
+
+  it.effect("a pending mention comes back with the post and is not sent again", () =>
+    Effect.gen(function* () {
+      const { channels, channel, reactor, markerOf } = yield* setUp(["tagp-a", "tagp-b"]);
+      threadStates.set("tagp-b", { runtimeMode: "full-access", working: true });
+      const mention = yield* channels.post(agent("tagp-a"), {
+        channel,
+        text: "<@tagp-b> is the cache warm?",
+      });
+      const back = yield* channels.memberPost(member("tagp-b"), { channel, text: "Deploying." });
+      assert.deepStrictEqual(
+        "notPosted" in back ? back.messages.map((message) => message.text) : [],
+        ["<@tagp-b> is the cache warm?"],
+      );
+      assert.strictEqual(yield* markerOf("tagp-b"), mention.message.seq);
+      yield* reactor.recheck(member("tagp-b"));
+      yield* reactor.drain;
+      assert.strictEqual(sentTo("tagp-b").length, 0);
+    }),
+  );
+
+  it.effect("a mention already on its way still comes back, and is never lost", () =>
+    Effect.gen(function* () {
+      const { channels, channel, reactor, markerOf } = yield* setUp(["tagf-a", "tagf-b"]);
+      threadStates.set("tagf-b", { runtimeMode: "full-access", working: true });
+      const mention = yield* channels.post(agent("tagf-a"), {
+        channel,
+        text: "<@tagf-b> stop the deploy",
+      });
+      // Dispatched to the thread, but its read marker has not moved yet.
+      crashAfterNextSend = true;
+      yield* reactor.recheck(member("tagf-b"));
+      yield* reactor.drain;
+      assert.include(sentTo("tagf-b")[0]?.text ?? "", "stop the deploy");
+      assert.strictEqual(yield* markerOf("tagf-b"), mention.message.seq - 1);
+
+      // The bounce may repeat it: a duplicate is accepted, a loss is not.
+      const back = yield* channels.memberPost(member("tagf-b"), { channel, text: "Deployed." });
+      assert.isTrue("notPosted" in back);
+      yield* reactor.recheck(member("tagf-b"));
+      yield* reactor.drain;
+      assert.strictEqual(yield* markerOf("tagf-b"), mention.message.seq);
+      const [entry] = yield* channels.pendingDelivery(member("tagf-b"));
+      assert.deepStrictEqual(entry?.messages, []);
+    }),
+  );
+
+  it.effect("a post that comes back counts nothing toward the fuse; a held channel takes it", () =>
+    Effect.gen(function* () {
+      const { channels, channel } = yield* setUp(["fuse-a", "fuse-b", "fuse-c"]);
+      for (let index = 0; index < 19; index++) {
+        yield* channels.memberPost(member("fuse-a"), { channel, text: `step ${index}` });
+      }
+      const back = yield* channels.memberPost(member("fuse-b"), { channel, text: "done" });
+      assert.isTrue("notPosted" in back);
+      const shell = (yield* channels.list()).find((entry) => entry.channelId === channel.channelId);
+      assert.isFalse(shell?.deliveryHeld);
+      const twentieth = yield* channels.memberPost(member("fuse-b"), { channel, text: "done" });
+      assert.isTrue(!("notPosted" in twentieth) && twentieth.deliveryHeld);
+      // While held, nothing is delivered, so nothing comes back either.
+      const held = yield* channels.memberPost(member("fuse-c"), { channel, text: "me too" });
+      assert.isFalse("notPosted" in held);
+    }),
+  );
 });
 
 it("the members line names the others with their mention tokens, capped in large channels", () => {

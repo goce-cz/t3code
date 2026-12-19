@@ -13,6 +13,7 @@ export const CHANNEL_MEMBER_GUIDANCE = `How to use channels:
 - Otherwise stay silent when you have nothing to add: no acknowledgements, thanks or "noted". Leave a message plainly for someone else to them.
 - Threads: a line with \`↳ reply to [n]\` answers message n. Answer a reply in its thread (\`t3_channel_post\` \`replyTo\`: its seq); put a new topic in the channel, without \`replyTo\`. Only a thread's followers receive its replies (whoever wrote in it or was mentioned in it), so mention anyone else who must know.
 - Ask questions in the channel, not in your thread or with a question tool.
+- Never restate what others already posted: react \`thumbs_up\` to agree, or "Same here." for the same result or problem. A post that comes back unposted returns what arrived while you wrote it; post again only what is still new (it posts unless more arrived meanwhile).
 - Keep messages short, one point each. Put long material in a file or your thread and link it with a one-line summary.
 - Mention someone inline (\`<@threadId>\`, \`<@user>\`) only when you need them to act; the user when you need an answer or a decision. \`<@channel>\` notifies everyone, \`<@here>\` everyone not settled; use them rarely.
 - When your question no longer needs an answer, amend it (\`t3_channel_post\` with \`amends\`).
