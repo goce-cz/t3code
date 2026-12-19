@@ -24,6 +24,7 @@ import {
   withChannelMentionChip,
   channelReadMarkers,
   channelReaderStanding,
+  channelTimeline,
   channelListAttention,
   channelShowsUnread,
   mergeChannelMessages,
@@ -356,6 +357,105 @@ describe("mergeChannelMessages", () => {
     const merged = mergeChannelMessages(live, { messages: [message(10)], before: null });
     expect(merged.messages.map((held) => held.seq)).toEqual([60, 61]);
     expect(merged.before).toBe(60);
+  });
+});
+
+describe("replies", () => {
+  const reply = (seq: number, root: number, overrides: Partial<ChannelMessage> = {}) =>
+    message(seq, {
+      replyTo: { id: ChannelMessageId.make(`message-${root}`), seq: root },
+      ...overrides,
+    });
+  const shape = (
+    messages: ReadonlyArray<ChannelMessage>,
+    expanded: ReadonlyArray<number> = [],
+    roots: ReadonlyArray<ChannelMessage> = [],
+  ) =>
+    channelTimeline({
+      messages,
+      pending: [],
+      roots: new Map(roots.map((root) => [root.id, root])),
+      expanded: new Set(expanded.map((seq) => ChannelMessageId.make(`message-${seq}`))),
+    }).map((row) =>
+      row.kind === "message"
+        ? row.answers === undefined
+          ? `${row.message.seq}`
+          : `${row.message.seq}↳${row.answers?.seq ?? "?"}`
+        : row.kind === "thread"
+          ? `thread ${row.root.seq}: ${row.replies.map((held) => held.seq).join(",")}${row.expanded ? " open" : ""}`
+          : row.kind === "reply"
+            ? `  ${row.message.seq}`
+            : `trace ${row.root.seq}: ${row.replies.map((held) => held.seq).join(",")}`,
+    );
+
+  it("groups replies under their root, collapsed, with a trace where time moved on", () => {
+    const messages = [message(1), reply(2, 1), message(3), reply(4, 1), reply(5, 1), reply(6, 3)];
+    expect(shape(messages)).toEqual(["1", "thread 1: 2,4,5", "3", "thread 3: 6", "trace 1: 4,5"]);
+    expect(shape(messages, [1])).toEqual([
+      "1",
+      "thread 1: 2,4,5 open",
+      "  2",
+      "  4",
+      "  5",
+      "3",
+      "thread 3: 6",
+      "trace 1: 4,5",
+    ]);
+  });
+
+  it("shows a reply alone, naming its root, until the root is loaded", () => {
+    const root = message(1, { text: "Per-year?" });
+    expect(shape([message(5), reply(6, 1)], [], [root])).toEqual(["5", "6↳1"]);
+    expect(shape([message(5), reply(6, 2)])).toEqual(["5", "6↳?"]);
+  });
+
+  it("keeps roots older than the window current and drops them once a page holds them", () => {
+    const root = message(1);
+    let state = reduceChannelStream(null, {
+      type: "snapshot",
+      messages: [message(50)],
+      before: 50,
+      members: [],
+      userLastReadSeq: 0,
+    })!;
+    state = reduceChannelStream(state, { type: "message.posted", message: reply(51, 1), root })!;
+    expect([...state.roots.keys()]).toEqual([root.id]);
+    state = reduceChannelStream(state, {
+      type: "message.amended",
+      message: { ...root, amendment: { text: "Changed", amendedAt: root.createdAt } },
+    })!;
+    expect(state.roots.get(root.id)?.amendment?.text).toBe("Changed");
+    const merged = mergeChannelMessages(state, {
+      messages: [root, ...Array.from({ length: 48 }, (_, index) => message(index + 2))],
+      before: null,
+    });
+    expect(merged.roots?.size).toBe(0);
+    expect(merged.messages[0]?.amendment?.text).toBe("Changed");
+  });
+
+  it("passes a marker over replies in a thread its agent does not follow", () => {
+    const agent = (thread: string) => ({
+      kind: "agent" as const,
+      environmentId,
+      threadId: ThreadId.make(thread),
+    });
+    const messages = [
+      message(1, { author: agent("a") }),
+      message(2),
+      reply(3, 1),
+      reply(4, 2, { tags: [agent("b")] }),
+    ];
+    const at = (members: ChannelMember[]) =>
+      [...channelReadMarkers(messages, members)].map(([seq, held]) => [
+        seq,
+        held.map((m) => m.threadId),
+      ]);
+    // a wrote root 1, so it reads reply 3; c follows neither thread; b was mentioned in 4.
+    expect(at([member("a", 4), member("b", 4), member("c", 4)])).toEqual([
+      [3, ["a"]],
+      [4, ["b"]],
+      [2, ["c"]],
+    ]);
   });
 });
 

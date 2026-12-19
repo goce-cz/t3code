@@ -4,13 +4,16 @@ import type { SideThreadOpenIntent } from "@t3tools/client-runtime/side-thread";
 import {
   channelMemberKey,
   channelMemberTitle,
+  channelMessagePreview,
   channelReadMarkers,
   channelReaderStanding,
   channelMessageDisplay,
+  channelTimeline,
   messageTagsUser,
   reactionByUser,
   withLegacyTagMentions,
   type ChannelMentionTarget,
+  type ChannelTimelineRow,
   type ChannelViewState,
 } from "@t3tools/client-runtime/state/channels";
 import {
@@ -21,12 +24,21 @@ import {
   ChannelReactionKind,
   type ChannelMessage,
   type ChannelMessageId,
+  type ChannelParticipant,
   type ContextMenuItem,
   type EnvironmentId,
+  type UnknownUnionMember,
 } from "@t3tools/contracts";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
-import { select, T, useGT, useMessages } from "gt-react";
-import { EllipsisIcon, PinIcon } from "lucide-react";
+import { part, plural, select, T, useGT, useMessages } from "gt-react";
+import {
+  AtSignIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
+  CornerDownRightIcon,
+  EllipsisIcon,
+  PinIcon,
+} from "lucide-react";
 import { useEffect, useEffectEvent, useRef, type MouseEvent } from "react";
 
 import { contextMenuSourceOf } from "~/contextMenuSource";
@@ -59,12 +71,49 @@ export interface ChannelMessageReveal {
   readonly nonce: number;
 }
 
+type Names = Pick<ChannelViewState, "members" | "formerMembers">;
+
+/** How a channel message's author and mentions read in the list. */
+function useChannelNames(names: Names) {
+  const gt = useGT();
+  const authorOf = (author: ChannelParticipant | UnknownUnionMember) =>
+    isUnknownUnionMember(author)
+      ? gt`Former member`
+      : author.kind === "user"
+        ? gt({ context: "the user, as the author of a channel message" })`You`
+        : (channelMemberTitle(names, author) ?? gt`Former member`);
+  const mentionOf = (target: ChannelMentionTarget) =>
+    target.kind === "user"
+      ? gt({ context: "a tag of the user in a channel message" })`@you`
+      : target.kind === "channel"
+        ? gt({ context: "a mention that notifies every member of a channel" })`@channel`
+        : target.kind === "here"
+          ? gt({ context: "a mention that notifies every channel member not settled" })`@here`
+          : `@${channelMemberTitle(names, { threadId: target.threadId }) ?? target.threadId}`;
+  const previewOf = (message: ChannelMessage) => {
+    const display = channelMessageDisplay(message);
+    return display.withdrawn
+      ? gt({ context: "a channel message its author took back" })`Message withdrawn`
+      : channelMessagePreview(display.text, mentionOf);
+  };
+  return { authorOf, mentionOf, previewOf };
+}
+
 export function ChannelMessageList(props: {
   readonly environmentId: EnvironmentId;
   readonly channelId: string;
   readonly messages: ReadonlyArray<ChannelMessage>;
   /** The user's posts waiting for the channel's owner, shown after the messages. */
   readonly pendingPosts: ReadonlyArray<ChannelMessage>;
+  /** Roots of replies that are older than `messages`. */
+  readonly roots: ReadonlyMap<ChannelMessageId, ChannelMessage>;
+  /** Roots whose replies are shown. */
+  readonly expanded: ReadonlySet<ChannelMessageId>;
+  readonly onToggleThread: (root: ChannelMessage) => void;
+  /** Brings a reply into view under its root, loading the root first when needed. */
+  readonly onOpenReply: (reply: ChannelMessage) => void;
+  readonly onReply: (message: ChannelMessage) => void;
+  readonly userLastReadSeq: number;
   readonly members: ReadonlyArray<ChannelMember>;
   readonly formerMembers: ReadonlyArray<ChannelFormerMember>;
   readonly timestampFormat: TimestampFormat;
@@ -87,18 +136,29 @@ export function ChannelMessageList(props: {
   const markers = channelReadMarkers(props.messages, props.members);
   const statuses = useChannelMemberStatuses(props.environmentId, props.members);
   const pendingIds = new Set(props.pendingPosts.map((message) => message.id));
-  const rows =
-    props.pendingPosts.length === 0
-      ? props.messages
-      : [
-          ...props.messages,
-          ...props.pendingPosts.filter(
-            (pending) => !props.messages.some((message) => message.id === pending.id),
-          ),
-        ];
+  const rows = channelTimeline({
+    messages: props.messages,
+    pending: props.pendingPosts,
+    roots: props.roots,
+    expanded: props.expanded,
+  });
+  // A reply with a trace shows its readers there, at its place in time.
+  const traced = new Set(
+    rows.flatMap((row) => (row.kind === "trace" ? row.replies.map((reply) => reply.seq) : [])),
+  );
+  const readersOf = (replies: ReadonlyArray<ChannelMessage>) => {
+    const readers = replies.flatMap((reply) => markers.get(reply.seq) ?? []);
+    return readers.length === 0 ? null : readers;
+  };
   const listRef = useRef<LegendListRef | null>(null);
   const revealIndex =
-    props.reveal === null ? -1 : rows.findIndex((row) => row.id === props.reveal?.messageId);
+    props.reveal === null
+      ? -1
+      : rows.findIndex(
+          (row) =>
+            (row.kind === "message" || row.kind === "reply") &&
+            row.message.id === props.reveal?.messageId,
+        );
   const scrollToReveal = useEffectEvent(() => {
     if (revealIndex < 0) return;
     void listRef.current?.scrollToIndex({ index: revealIndex, viewPosition: 0.3, animated: true });
@@ -122,8 +182,106 @@ export function ChannelMessageList(props: {
       </div>
     );
   }
+  const messageRow = (
+    message: ChannelMessage,
+    nested: boolean,
+    readers: ReadonlyArray<ChannelMember> | null,
+    answers: ChannelMessage | null | undefined,
+    root: ChannelMessage | undefined,
+  ) => {
+    const pending = pendingIds.has(message.id);
+    const author = isUnknownUnionMember(message.author) ? null : message.author;
+    // A reply answers in its root's thread, and a withdrawn root takes none.
+    const thread = root ?? (message.replyTo === undefined ? message : (answers ?? message));
+    const canReply = props.canReact && !pending && !channelMessageDisplay(thread).withdrawn;
+    return (
+      <ChannelMessageRow
+        environmentId={props.environmentId}
+        channelId={props.channelId}
+        message={message}
+        nested={nested}
+        answers={answers}
+        onOpenAnswers={() => props.onOpenReply(message)}
+        authorTitle={author?.kind === "agent" ? channelMemberTitle(names, author) : null}
+        authorStatus={
+          author?.kind === "agent" ? (statuses.get(channelMemberKey(author)) ?? null) : null
+        }
+        names={names}
+        readers={pending ? null : readers}
+        pending={pending}
+        canReact={props.canReact && !pending}
+        onReact={props.onReact}
+        onReply={canReply ? () => props.onReply(message) : undefined}
+        pinned={props.pinnedIds.has(message.id)}
+        onPin={props.onPin}
+        highlighted={props.reveal?.messageId === message.id}
+        latestSeq={latestSeq}
+        deliveryHeld={props.deliveryHeld}
+        timestampFormat={props.timestampFormat}
+        onOpenMember={props.onOpenMember}
+      />
+    );
+  };
+  const renderRow = (row: ChannelTimelineRow) => {
+    switch (row.kind) {
+      case "message":
+        return messageRow(
+          row.message,
+          false,
+          markers.get(row.message.seq) ?? null,
+          row.answers,
+          undefined,
+        );
+      case "reply":
+        return messageRow(
+          row.message,
+          true,
+          traced.has(row.message.seq) ? null : (markers.get(row.message.seq) ?? null),
+          undefined,
+          row.root,
+        );
+      case "thread":
+        return (
+          <ChannelThreadSummary
+            environmentId={props.environmentId}
+            root={row.root}
+            replies={row.replies}
+            expanded={row.expanded}
+            names={names}
+            userLastReadSeq={props.userLastReadSeq}
+            readers={
+              row.expanded ? null : readersOf(row.replies.filter((reply) => !traced.has(reply.seq)))
+            }
+            latestSeq={latestSeq}
+            deliveryHeld={props.deliveryHeld}
+            timestampFormat={props.timestampFormat}
+            onToggle={() => props.onToggleThread(row.root)}
+            onOpenMember={props.onOpenMember}
+          />
+        );
+      case "trace":
+        return (
+          <ChannelThreadTrace
+            environmentId={props.environmentId}
+            root={row.root}
+            replies={row.replies}
+            names={names}
+            userLastReadSeq={props.userLastReadSeq}
+            readers={readersOf(row.replies)}
+            latestSeq={latestSeq}
+            deliveryHeld={props.deliveryHeld}
+            timestampFormat={props.timestampFormat}
+            onOpen={() => {
+              const [first] = row.replies;
+              if (first) props.onOpenReply(first);
+            }}
+            onOpenMember={props.onOpenMember}
+          />
+        );
+    }
+  };
   return (
-    <LegendList<ChannelMessage>
+    <LegendList<ChannelTimelineRow>
       ref={attachList}
       data={rows}
       // Rows re-render on this, not on the closure: markers move without the messages changing.
@@ -137,8 +295,9 @@ export function ChannelMessageList(props: {
         canReact: props.canReact,
         pinnedIds: props.pinnedIds,
         revealed: props.reveal?.messageId,
+        userLastReadSeq: props.userLastReadSeq,
       }}
-      keyExtractor={(message) => message.id}
+      keyExtractor={(row) => row.key}
       estimatedItemSize={72}
       initialScrollAtEnd
       maintainScrollAtEnd
@@ -162,36 +321,219 @@ export function ChannelMessageList(props: {
         )
       }
       ListFooterComponent={<div className="h-4" />}
-      renderItem={({ item }) => (
-        <ChannelMessageRow
+      renderItem={({ item }) => renderRow(item)}
+    />
+  );
+}
+
+/** Up to four avatars of a thread's repliers, then how many more. */
+function ChannelThreadAvatars(props: { readonly replies: ReadonlyArray<ChannelMessage> }) {
+  const authors = new Map<string, ChannelParticipant>();
+  for (const reply of props.replies) {
+    if (isUnknownUnionMember(reply.author)) continue;
+    const key = reply.author.kind === "user" ? "user" : channelMemberKey(reply.author);
+    authors.set(key, reply.author);
+  }
+  const shown = [...authors].slice(0, 4);
+  const more = authors.size - shown.length;
+  return (
+    <span className="flex shrink-0 items-center -space-x-1.5">
+      {shown.map(([key, author]) => (
+        <span key={key} className="rounded-full ring-2 ring-background">
+          {author.kind === "agent" ? (
+            <ThreadAvatar threadId={author.threadId} size="row" status={null} />
+          ) : (
+            <ChannelUserAvatar size="row" />
+          )}
+        </span>
+      ))}
+      {more > 0 ? (
+        <span className="ps-2.5 text-xs text-muted-foreground tabular-nums">+{more}</span>
+      ) : null}
+    </span>
+  );
+}
+
+function ChannelReaders(props: {
+  readonly environmentId: EnvironmentId;
+  readonly readers: ReadonlyArray<ChannelMember> | null;
+  readonly latestSeq: number;
+  readonly deliveryHeld: boolean;
+  readonly onOpenMember: (member: ChannelMemberRef, intent: SideThreadOpenIntent) => void;
+}) {
+  if (props.readers === null) return null;
+  return (
+    <div className="flex shrink-0 -space-x-1 self-end">
+      {props.readers.map((reader) => (
+        <ChannelReadMarker
+          key={channelMemberKey(reader)}
           environmentId={props.environmentId}
-          channelId={props.channelId}
-          message={item}
-          authorTitle={
-            !isUnknownUnionMember(item.author) && item.author.kind === "agent"
-              ? channelMemberTitle(names, item.author)
-              : null
-          }
-          authorStatus={
-            !isUnknownUnionMember(item.author) && item.author.kind === "agent"
-              ? (statuses.get(channelMemberKey(item.author)) ?? null)
-              : null
-          }
-          names={names}
-          readers={pendingIds.has(item.id) ? null : (markers.get(item.seq) ?? null)}
-          pending={pendingIds.has(item.id)}
-          canReact={props.canReact && !pendingIds.has(item.id)}
-          onReact={props.onReact}
-          pinned={props.pinnedIds.has(item.id)}
-          onPin={props.onPin}
-          highlighted={props.reveal?.messageId === item.id}
-          latestSeq={latestSeq}
+          reader={reader}
+          latestSeq={props.latestSeq}
           deliveryHeld={props.deliveryHeld}
-          timestampFormat={props.timestampFormat}
           onOpenMember={props.onOpenMember}
         />
-      )}
-    />
+      ))}
+    </div>
+  );
+}
+
+/** Whether replies the user has not read are among `replies`, and whether one mentions the user. */
+function unreadReplies(replies: ReadonlyArray<ChannelMessage>, userLastReadSeq: number) {
+  const unread = replies.filter(
+    (reply) =>
+      reply.seq > userLastReadSeq &&
+      (isUnknownUnionMember(reply.author) || reply.author.kind !== "user"),
+  );
+  return { unread: unread.length > 0, mentions: unread.some(messageTagsUser) };
+}
+
+/**
+ * Under a root with replies: who replied, how many and when last. It opens and closes the
+ * replies; closed, it carries what the hidden replies would show: unread, a mention of the user,
+ * and the read markers that sit on them.
+ */
+function ChannelThreadSummary(props: {
+  readonly environmentId: EnvironmentId;
+  readonly root: ChannelMessage;
+  readonly replies: ReadonlyArray<ChannelMessage>;
+  readonly expanded: boolean;
+  readonly names: Names;
+  readonly userLastReadSeq: number;
+  readonly readers: ReadonlyArray<ChannelMember> | null;
+  readonly latestSeq: number;
+  readonly deliveryHeld: boolean;
+  readonly timestampFormat: TimestampFormat;
+  readonly onToggle: () => void;
+  readonly onOpenMember: (member: ChannelMemberRef, intent: SideThreadOpenIntent) => void;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const count = props.replies.length;
+  const last = props.replies.at(-1);
+  const { unread, mentions } = unreadReplies(props.replies, props.userLastReadSeq);
+  const Chevron = props.expanded ? ChevronDownIcon : ChevronRightIcon;
+  return (
+    <div className="chat-content-lane px-4">
+      <div className="ms-11 flex items-center gap-2 pe-2 pb-1">
+        <button
+          type="button"
+          aria-expanded={props.expanded}
+          className={cn(
+            "flex min-w-0 cursor-pointer items-center gap-2 rounded-md px-1.5 py-1 text-xs hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring",
+            unread ? "font-semibold text-foreground" : "text-muted-foreground",
+          )}
+          onClick={props.onToggle}
+        >
+          <ChannelThreadAvatars replies={props.replies} />
+          <span className="shrink-0 text-info">
+            {gt`${plural({ count }, { one: part`${{ count }} reply`, other: part`${{ count }} replies` })}`}
+          </span>
+          {mentions ? (
+            <AtSignIcon
+              aria-label={gt`A reply mentions you`}
+              className="size-3.5 shrink-0 text-warning"
+            />
+          ) : null}
+          {last ? (
+            <time
+              dateTime={last.createdAt}
+              className="min-w-0 truncate font-normal text-muted-foreground tabular-nums"
+            >
+              {gt`Last reply ${{
+                time: formatDayAwareTimestamp(
+                  last.createdAt,
+                  props.timestampFormat,
+                  undefined,
+                  undefined,
+                  m,
+                ),
+              }}`}
+            </time>
+          ) : null}
+          <Chevron aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+        </button>
+        <span className="flex-1" />
+        <ChannelReaders
+          environmentId={props.environmentId}
+          readers={props.readers}
+          latestSeq={props.latestSeq}
+          deliveryHeld={props.deliveryHeld}
+          onOpenMember={props.onOpenMember}
+        />
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Where replies to an older root were posted: a line naming who replied and to what. It opens the
+ * thread at the reply.
+ */
+function ChannelThreadTrace(props: {
+  readonly environmentId: EnvironmentId;
+  readonly root: ChannelMessage;
+  readonly replies: ReadonlyArray<ChannelMessage>;
+  readonly names: Names;
+  readonly userLastReadSeq: number;
+  readonly readers: ReadonlyArray<ChannelMember> | null;
+  readonly latestSeq: number;
+  readonly deliveryHeld: boolean;
+  readonly timestampFormat: TimestampFormat;
+  readonly onOpen: () => void;
+  readonly onOpenMember: (member: ChannelMemberRef, intent: SideThreadOpenIntent) => void;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const { authorOf, previewOf } = useChannelNames(props.names);
+  const first = props.replies[0];
+  const last = props.replies.at(-1);
+  if (first === undefined || last === undefined) return null;
+  const root = previewOf(props.root);
+  const count = props.replies.length;
+  const { unread, mentions } = unreadReplies(props.replies, props.userLastReadSeq);
+  return (
+    <div className="chat-content-lane px-4">
+      <div className="flex items-center gap-2 px-2 py-0.5">
+        <button
+          type="button"
+          className={cn(
+            "flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md px-1.5 py-1 text-start text-xs hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring",
+            unread ? "text-foreground" : "text-muted-foreground",
+            mentions && "bg-warning/5",
+          )}
+          onClick={props.onOpen}
+        >
+          <CornerDownRightIcon aria-hidden className="size-3.5 shrink-0" />
+          <ChannelThreadAvatars replies={props.replies} />
+          <span dir="auto" className="min-w-0 truncate">
+            {count === 1
+              ? gt`${{ name: authorOf(first.author) }} replied to ${{ root }}`
+              : gt`${{ count }} replies to ${{ root }}`}
+          </span>
+          <time
+            dateTime={last.createdAt}
+            aria-label={formatChatTimestampTooltip(last.createdAt, props.timestampFormat, m)}
+            className="shrink-0 text-muted-foreground tabular-nums"
+          >
+            {formatDayAwareTimestamp(
+              last.createdAt,
+              props.timestampFormat,
+              undefined,
+              undefined,
+              m,
+            )}
+          </time>
+        </button>
+        <ChannelReaders
+          environmentId={props.environmentId}
+          readers={props.readers}
+          latestSeq={props.latestSeq}
+          deliveryHeld={props.deliveryHeld}
+          onOpenMember={props.onOpenMember}
+        />
+      </div>
+    </div>
   );
 }
 
@@ -199,9 +541,16 @@ function ChannelMessageRow(props: {
   readonly environmentId: EnvironmentId;
   readonly channelId: string;
   readonly message: ChannelMessage;
+  /** Shown under its root, indented along the thread's guide line. */
+  readonly nested: boolean;
+  /** A reply shown alone, apart from its root: the root when known, else null. */
+  readonly answers: ChannelMessage | null | undefined;
+  readonly onOpenAnswers: () => void;
+  /** Absent where the message takes no reply. */
+  readonly onReply: (() => void) | undefined;
   readonly authorTitle: string | null;
   readonly authorStatus: ThreadAvatarStatus | null;
-  readonly names: Pick<ChannelViewState, "members" | "formerMembers">;
+  readonly names: Names;
   readonly readers: ReadonlyArray<ChannelMember> | null;
   readonly pending: boolean;
   readonly canReact: boolean;
@@ -223,10 +572,8 @@ function ChannelMessageRow(props: {
     author?.kind === "agent"
       ? { environmentId: author.environmentId, threadId: author.threadId }
       : null;
-  const authorName =
-    author?.kind === "user"
-      ? gt({ context: "the user, as the author of a channel message" })`You`
-      : (props.authorTitle ?? gt`Former member`);
+  const { authorOf, mentionOf, previewOf } = useChannelNames(props.names);
+  const authorName = authorOf(message.author);
   const tagsUser = messageTagsUser(message);
   const mentionContext = {
     environmentId: props.environmentId,
@@ -234,16 +581,8 @@ function ChannelMessageRow(props: {
     tags: message.tags,
     onOpenMember: props.onOpenMember,
   };
-  const nameOf = (target: ChannelMentionTarget) =>
-    target.kind === "user"
-      ? gt({ context: "a tag of the user in a channel message" })`@you`
-      : target.kind === "channel"
-        ? gt({ context: "a mention that notifies every member of a channel" })`@channel`
-        : target.kind === "here"
-          ? gt({ context: "a mention that notifies every channel member not settled" })`@here`
-          : `@${channelMemberTitle(props.names, { threadId: target.threadId }) ?? target.threadId}`;
   const display = channelMessageDisplay(message);
-  const body = channelMentionMarkdown(withLegacyTagMentions(display.text, message), nameOf);
+  const body = channelMentionMarkdown(withLegacyTagMentions(display.text, message), mentionOf);
   const editedAt =
     display.editedAt === null
       ? null
@@ -263,7 +602,16 @@ function ChannelMessageRow(props: {
     if (!api) return;
     const rect = event.currentTarget.getBoundingClientRect();
     const reactions = message.reactions ?? [];
-    const items: ContextMenuItem<ChannelReactionKind | "pin">[] = [
+    const items: ContextMenuItem<ChannelReactionKind | "pin" | "reply">[] = [
+      ...(props.onReply
+        ? [
+            {
+              id: "reply" as const,
+              label: gt({ context: "verb, answers a channel message in its thread" })`Reply`,
+              icon: "message-square",
+            },
+          ]
+        : []),
       ...ChannelReactionKind.literals.map((kind) => ({
         id: kind,
         label: gt`${select(
@@ -293,6 +641,7 @@ function ChannelMessageRow(props: {
       .then((clicked) => {
         if (clicked === null) return;
         if (clicked === "pin") togglePin();
+        else if (clicked === "reply") props.onReply?.();
         else react(clicked, items.find((item) => item.id === clicked)?.checked === true);
       });
   };
@@ -306,6 +655,7 @@ function ChannelMessageRow(props: {
       <div
         className={cn(
           "group/message relative flex gap-3 rounded-lg px-2 py-2",
+          props.nested && "ms-5 rounded-s-none border-s-2 border-border/70 ps-3",
           tagsUser && "bg-warning/5",
           props.highlighted && "bg-info/12",
           props.canReact && "max-sm:pe-9 pointer-coarse:pe-9",
@@ -325,6 +675,20 @@ function ChannelMessageRow(props: {
           <ChannelUserAvatar />
         )}
         <div className="min-w-0 flex-1">
+          {props.answers === undefined ? null : (
+            <button
+              type="button"
+              className="flex max-w-full cursor-pointer items-center gap-1 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+              onClick={props.onOpenAnswers}
+            >
+              <CornerDownRightIcon aria-hidden className="size-3 shrink-0" />
+              <span dir="auto" className="min-w-0 truncate">
+                {props.answers === null
+                  ? gt`Replied to an earlier message`
+                  : gt`Replied to ${{ root: previewOf(props.answers) }}`}
+              </span>
+            </button>
+          )}
           <div className="flex items-baseline gap-2">
             {agent ? (
               <button
@@ -429,6 +793,7 @@ function ChannelMessageRow(props: {
               onToggle={react}
               pinned={props.pinned}
               onTogglePin={canPin ? togglePin : undefined}
+              onReply={props.onReply}
             />
             <button
               type="button"
@@ -441,20 +806,13 @@ function ChannelMessageRow(props: {
             </button>
           </>
         ) : null}
-        {props.readers ? (
-          <div className="flex shrink-0 -space-x-1 self-end">
-            {props.readers.map((reader) => (
-              <ChannelReadMarker
-                key={channelMemberKey(reader)}
-                environmentId={props.environmentId}
-                reader={reader}
-                latestSeq={props.latestSeq}
-                deliveryHeld={props.deliveryHeld}
-                onOpenMember={props.onOpenMember}
-              />
-            ))}
-          </div>
-        ) : null}
+        <ChannelReaders
+          environmentId={props.environmentId}
+          readers={props.readers}
+          latestSeq={props.latestSeq}
+          deliveryHeld={props.deliveryHeld}
+          onOpenMember={props.onOpenMember}
+        />
       </div>
     </div>
   );

@@ -12,7 +12,7 @@ import type {
   ChannelId,
   ChannelMemberRef,
   ChannelMessage,
-  ChannelPin,
+  ChannelMessageId,
   ChannelReactionKind,
   ContextMenuItem,
   EnvironmentId,
@@ -27,7 +27,11 @@ import { contextMenuSourceOf } from "../../contextMenuSource";
 import { isElectron } from "../../env";
 import { useClientSettings } from "../../hooks/useSettings";
 import { readLocalApi } from "../../localApi";
-import { channelEnvironment, useListedChannel } from "../../state/channels";
+import {
+  channelEnvironment,
+  channelExpandedThreadsAtom,
+  useListedChannel,
+} from "../../state/channels";
 import { environmentSummaries } from "../../state/presentation";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { ExpandedImageDialogHost } from "../chat/ExpandedImageDialog";
@@ -104,6 +108,17 @@ export function ChannelConversation({
   const react = useAtomCommand(channelEnvironment.react);
   const pinMessage = useAtomCommand(channelEnvironment.pinMessage);
   const [reveal, setReveal] = useState<ChannelMessageReveal | null>(null);
+  const expandedAtom = channelExpandedThreadsAtom(environmentId, channelId);
+  const expanded = useAtomValue(expandedAtom);
+  // Keyed by channel: the same conversation can be handed another channel.
+  const [reply, setReply] = useState<{
+    readonly channelKey: string;
+    readonly message: ChannelMessage;
+  } | null>(null);
+  const channelKey = `${environmentId}:${channelId}`;
+  const replyingTo = reply?.channelKey === channelKey ? reply.message : null;
+  const setReplyingTo = (message: ChannelMessage | null) =>
+    setReply(message === null ? null : { channelKey, message });
   const revealNonce = useRef(0);
   const [dialog, setDialog] = useState<ChannelDialog | null>(null);
   const [atEnd, setAtEnd] = useState(true);
@@ -325,10 +340,25 @@ export function ChannelConversation({
   const onPin = (message: ChannelMessage, pinned: boolean) =>
     void pinMessage({ environmentId, input: { channel: ref, messageId: message.id, pinned } });
 
-  /** Brings a pinned message into the list, paging back through history as far as it takes. */
-  const openPin = async (pin: ChannelPin) => {
+  const setExpanded = (rootId: ChannelMessageId, open: boolean) => {
+    const current = registry.get(expandedAtom);
+    if (current.has(rootId) === open) return;
+    const next = new Set(current);
+    if (open) next.add(rootId);
+    else next.delete(rootId);
+    registry.set(expandedAtom, next);
+  };
+
+  /**
+   * Brings a message into the list, paging back through history as far as it takes; a reply is
+   * shown under its root, with the thread open.
+   */
+  const revealMessage = async (message: ChannelMessage) => {
     const viewAtom = channelEnvironment.view(environmentId, channelId);
-    const held = () => registry.get(viewAtom).messages.some((m) => m.id === pin.message.id);
+    const rootId = message.replyTo?.id;
+    const holds = (id: ChannelMessageId) =>
+      registry.get(viewAtom).messages.some((m) => m.id === id);
+    const held = () => holds(message.id) && (rootId === undefined || holds(rootId));
     while (!held() && registry.get(viewAtom).before !== null) {
       const result = await channelEnvironment.loadOlder(
         registry,
@@ -342,9 +372,10 @@ export function ChannelConversation({
         return;
       }
     }
-    if (!held()) return;
+    if (!holds(message.id)) return;
+    if (rootId !== undefined && holds(rootId)) setExpanded(rootId, true);
     const nonce = ++revealNonce.current;
-    setReveal({ messageId: pin.message.id, nonce });
+    setReveal({ messageId: message.id, nonce });
     setTimeout(() => setReveal((current) => (current?.nonce === nonce ? null : current)), 2_000);
   };
 
@@ -412,7 +443,7 @@ export function ChannelConversation({
             names={{ members, formerMembers: state.formerMembers }}
             timestampFormat={timestampFormat}
             canEdit={canOperate}
-            onOpen={(pin) => void openPin(pin)}
+            onOpen={(pin) => void revealMessage(pin.message)}
             onUnpin={(pin) => onPin(pin.message, false)}
             onReact={onReact}
           />
@@ -421,6 +452,15 @@ export function ChannelConversation({
             channelId={channelId}
             messages={view.messages}
             pendingPosts={view.pendingPosts}
+            roots={view.roots}
+            expanded={expanded}
+            onToggleThread={(root) => setExpanded(root.id, !expanded.has(root.id))}
+            onOpenReply={(reply) => void revealMessage(reply)}
+            onReply={(message) => {
+              setReplyingTo(message);
+              setExpanded(message.replyTo?.id ?? message.id, true);
+            }}
+            userLastReadSeq={userLastReadSeq}
             members={members}
             formerMembers={state.formerMembers}
             timestampFormat={timestampFormat}
@@ -443,6 +483,13 @@ export function ChannelConversation({
         channelId={channelId}
         channelName={channel.name}
         members={members}
+        replyingTo={replyingTo}
+        names={{ members, formerMembers: state?.formerMembers ?? [] }}
+        onCancelReply={() => setReplyingTo(null)}
+        onReplied={(rootId) => {
+          setReplyingTo(null);
+          setExpanded(rootId, true);
+        }}
         blocked={canOperate ? null : gt`This connection cannot post in channels.`}
         banner={
           deliveryHeld ? (

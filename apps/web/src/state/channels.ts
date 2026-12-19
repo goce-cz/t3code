@@ -1,6 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { createChannelEnvironmentAtoms } from "@t3tools/client-runtime/state/channels";
-import type { ChannelId, ChannelShell, EnvironmentId } from "@t3tools/contracts";
+import type { ChannelId, ChannelMessageId, ChannelShell, EnvironmentId } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import { Atom } from "effect/reactivity";
 
@@ -90,4 +90,15 @@ export function channelRouteParams(channel: {
   readonly channelId: ChannelId;
 }) {
   return { environmentId: channel.environmentId, channelId: channel.channelId };
+}
+
+const EMPTY_EXPANDED: ReadonlySet<ChannelMessageId> = new Set();
+
+const expandedThreadsFamily = Atom.family((key: string) =>
+  Atom.make(EMPTY_EXPANDED).pipe(Atom.keepAlive, Atom.withLabel(`web-channel-expanded:${key}`)),
+);
+
+/** The roots whose replies are shown in a channel's list, for as long as the app runs. */
+export function channelExpandedThreadsAtom(environmentId: EnvironmentId, channelId: ChannelId) {
+  return expandedThreadsFamily(JSON.stringify([environmentId, channelId]));
 }

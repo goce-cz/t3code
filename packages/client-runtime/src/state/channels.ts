@@ -1,5 +1,6 @@
 import {
   channelMentionPattern,
+  channelThreadWatched,
   isUnknownUnionMember,
   ThreadId,
   WS_METHODS,
@@ -145,6 +146,24 @@ export interface ChannelViewState {
   readonly pendingPosts: ReadonlyArray<ChannelMessage>;
   /** Pinned messages, newest pin first, kept current with their amendments and reactions. */
   readonly pins: ReadonlyArray<ChannelPin>;
+  /** Roots of replies whose root is older than `messages`, kept current like pins. */
+  readonly roots: ReadonlyMap<ChannelMessageId, ChannelMessage>;
+}
+
+function updateRoot(
+  roots: ReadonlyMap<ChannelMessageId, ChannelMessage>,
+  messageId: ChannelMessageId,
+  update: (message: ChannelMessage) => ChannelMessage,
+) {
+  const root = roots.get(messageId);
+  if (root === undefined) return roots;
+  const next = new Map(roots);
+  next.set(messageId, update(root));
+  return next;
+}
+
+function rootsOf(messages: ReadonlyArray<ChannelMessage> | undefined) {
+  return new Map((messages ?? []).map((message) => [message.id, message]));
 }
 
 /** `pins` with the pin of `messageId`, if any, changed by `update`. */
@@ -196,43 +215,55 @@ export function reduceChannelStream(
       reactions: state?.reactions ?? new Map(),
       pendingPosts: event.pendingPosts ?? [],
       pins: event.pins ?? [],
+      roots: rootsOf(event.roots),
     };
   }
   if (state === null) return state;
   switch (event.type) {
-    case "message.posted":
+    case "message.posted": {
+      const root = event.root;
+      const held =
+        root === undefined ||
+        state.roots.has(root.id) ||
+        state.messages.some((message) => message.id === root.id);
       return {
         ...state,
         messages: insertMessage(state.messages, event.message),
         pendingPosts: state.pendingPosts.filter((pending) => pending.id !== event.message.id),
+        roots: held ? state.roots : new Map(state.roots).set(root.id, root),
       };
+    }
     case "message.amended": {
       const pins = updatePinned(state.pins, event.message.id, () => event.message);
+      const roots = updateRoot(state.roots, event.message.id, () => event.message);
       const index = state.messages.findIndex((message) => message.id === event.message.id);
       if (index >= 0) {
         const messages = [...state.messages];
         messages[index] = event.message;
-        return { ...state, messages, pins };
+        return { ...state, messages, pins, roots };
       }
       const amendments = new Map(state.amendments);
       amendments.set(event.message.id, event.message);
       const reactions = new Map(state.reactions);
       reactions.delete(event.message.id);
-      return { ...state, amendments, reactions, pins };
+      return { ...state, amendments, reactions, pins, roots };
     }
     case "reactions.changed": {
       const pins = updatePinned(state.pins, event.messageId, (message) =>
+        withReactions(message, event.reactions),
+      );
+      const roots = updateRoot(state.roots, event.messageId, (message) =>
         withReactions(message, event.reactions),
       );
       const index = state.messages.findIndex((message) => message.id === event.messageId);
       if (index >= 0) {
         const messages = [...state.messages];
         messages[index] = withReactions(state.messages[index]!, event.reactions);
-        return { ...state, messages, pins };
+        return { ...state, messages, pins, roots };
       }
       const reactions = new Map(state.reactions);
       reactions.set(event.messageId, event.reactions);
-      return { ...state, reactions, pins };
+      return { ...state, reactions, pins, roots };
     }
     case "pins.changed":
       return { ...state, pins: event.pins };
@@ -287,6 +318,8 @@ export function reduceChannelStream(
 export interface ChannelOlderPages {
   readonly messages: ReadonlyArray<ChannelMessage>;
   readonly before: number | null;
+  /** Roots of their replies that the pages do not hold. */
+  readonly roots?: ReadonlyMap<ChannelMessageId, ChannelMessage>;
 }
 
 /**
@@ -305,16 +338,138 @@ export function mergeChannelMessages(
     first === undefined ||
     olderLast.seq < first.seq - 1
   ) {
-    return { messages: live.messages, before: live.before };
+    return { messages: live.messages, before: live.before, roots: live.roots };
   }
-  const earlier = older.messages
-    .filter((message) => message.seq < first.seq)
-    .map((message) => {
-      const current = live.amendments.get(message.id) ?? message;
-      const reactions = live.reactions.get(message.id);
-      return reactions === undefined ? current : withReactions(current, reactions);
+  const current = (message: ChannelMessage) => {
+    const amended = live.amendments.get(message.id) ?? message;
+    const reactions = live.reactions.get(message.id);
+    return reactions === undefined ? amended : withReactions(amended, reactions);
+  };
+  const earlier = older.messages.filter((message) => message.seq < first.seq).map(current);
+  const held = new Set(earlier.map((message) => message.id));
+  const roots = new Map(live.roots);
+  for (const [id, root] of older.roots ?? []) {
+    if (!roots.has(id)) roots.set(id, current(root));
+  }
+  for (const id of held) roots.delete(id);
+  return { messages: [...earlier, ...live.messages], before: older.before, roots };
+}
+
+/** Each held thread by its root's id: the root when held, then its replies, oldest first. */
+function channelThreads(
+  messages: ReadonlyArray<ChannelMessage>,
+): ReadonlyMap<ChannelMessageId, ReadonlyArray<ChannelMessage>> {
+  const threads = new Map<ChannelMessageId, Array<ChannelMessage>>();
+  for (const message of messages) {
+    if (message.replyTo !== undefined) threads.set(message.replyTo.id, []);
+  }
+  for (const message of messages) {
+    threads.get(message.replyTo?.id ?? message.id)?.push(message);
+  }
+  return threads;
+}
+
+/**
+ * A row of a channel's list. Replies sit under their root, collapsed behind its `thread` summary
+ * unless expanded; where a reply was posted after other messages, a `trace` marks it in time.
+ * A reply whose root is not loaded is a `message` row that names the root it answers.
+ */
+export type ChannelTimelineRow =
+  | {
+      readonly kind: "message";
+      readonly key: string;
+      readonly message: ChannelMessage;
+      /** For a reply shown alone: its root when known, else null. */
+      readonly answers?: ChannelMessage | null;
+    }
+  | {
+      readonly kind: "thread";
+      readonly key: string;
+      readonly root: ChannelMessage;
+      readonly replies: ReadonlyArray<ChannelMessage>;
+      readonly expanded: boolean;
+    }
+  | {
+      readonly kind: "reply";
+      readonly key: string;
+      readonly message: ChannelMessage;
+      readonly root: ChannelMessage;
+      readonly last: boolean;
+    }
+  | {
+      readonly kind: "trace";
+      readonly key: string;
+      readonly root: ChannelMessage;
+      /** Consecutive replies to the same root, oldest first. */
+      readonly replies: ReadonlyArray<ChannelMessage>;
+    };
+
+/**
+ * The rows of a channel's list, `messages` oldest first and `pending` after them. A reply gets a
+ * trace at its own time only when another message came between its root and it, so a short
+ * exchange right under its root does not repeat itself.
+ */
+export function channelTimeline(input: {
+  readonly messages: ReadonlyArray<ChannelMessage>;
+  readonly pending: ReadonlyArray<ChannelMessage>;
+  readonly roots: ReadonlyMap<ChannelMessageId, ChannelMessage>;
+  readonly expanded: ReadonlySet<ChannelMessageId>;
+}): ReadonlyArray<ChannelTimelineRow> {
+  const held = new Map(input.messages.map((message) => [message.id, message]));
+  const threads = channelThreads(input.messages);
+  const rows: Array<ChannelTimelineRow> = [];
+  let lastTopSeq = -1;
+  const alone = (message: ChannelMessage) => {
+    const answers =
+      message.replyTo === undefined
+        ? undefined
+        : (held.get(message.replyTo.id) ?? input.roots.get(message.replyTo.id) ?? null);
+    rows.push({
+      kind: "message",
+      key: message.id,
+      message,
+      ...(answers === undefined ? {} : { answers }),
     });
-  return { messages: [...earlier, ...live.messages], before: older.before };
+  };
+  for (const message of input.messages) {
+    const rootId = message.replyTo?.id;
+    const root = rootId === undefined ? undefined : held.get(rootId);
+    if (rootId !== undefined && root === undefined) {
+      alone(message);
+      lastTopSeq = message.seq;
+      continue;
+    }
+    if (root !== undefined) {
+      if (lastTopSeq <= root.seq) continue;
+      const previous = rows.at(-1);
+      if (previous?.kind === "trace" && previous.root.id === root.id) {
+        rows[rows.length - 1] = { ...previous, replies: [...previous.replies, message] };
+      } else {
+        rows.push({ kind: "trace", key: `trace:${message.id}`, root, replies: [message] });
+      }
+      continue;
+    }
+    alone(message);
+    lastTopSeq = message.seq;
+    const replies = (threads.get(message.id) ?? []).filter((held) => held !== message);
+    if (replies.length === 0) continue;
+    const expanded = input.expanded.has(message.id);
+    rows.push({ kind: "thread", key: `thread:${message.id}`, root: message, replies, expanded });
+    if (!expanded) continue;
+    replies.forEach((reply, index) =>
+      rows.push({
+        kind: "reply",
+        key: reply.id,
+        message: reply,
+        root: message,
+        last: index === replies.length - 1,
+      }),
+    );
+  }
+  for (const message of input.pending) {
+    if (!held.has(message.id)) alone(message);
+  }
+  return rows;
 }
 
 /**
@@ -360,20 +515,32 @@ export function reactionByUser(reaction: Pick<ChannelReaction, "by">) {
 
 /**
  * Each agent's read marker sits on the last shown message it has read, keyed by that message's
- * seq. A marker above the first shown message has no row to sit on and is left out.
+ * seq. A marker above the first shown message has no row to sit on and is left out. Replies in a
+ * thread the agent does not follow are never sent to it, so its marker passes over them.
  */
 export function channelReadMarkers(
-  messages: ReadonlyArray<Pick<ChannelMessage, "seq">>,
+  messages: ReadonlyArray<ChannelMessage>,
   members: ReadonlyArray<ChannelMember>,
 ): ReadonlyMap<number, ReadonlyArray<ChannelMember>> {
   const markers = new Map<number, Array<ChannelMember>>();
   const first = messages[0];
   if (first === undefined) return markers;
+  const threads = channelThreads(messages);
   for (const member of members) {
     if (member.lastReadSeq < first.seq) continue;
+    const isMember = (participant: ChannelMessage["author"]) =>
+      !isUnknownUnionMember(participant) &&
+      participant.kind === "agent" &&
+      participant.environmentId === member.environmentId &&
+      participant.threadId === member.threadId;
     let seq: number | null = null;
     for (const message of messages) {
       if (message.seq > member.lastReadSeq) break;
+      if (message.replyTo !== undefined) {
+        const thread = threads.get(message.replyTo.id) ?? [];
+        const upTo = thread.filter((held) => held.seq <= message.seq);
+        if (!channelThreadWatched(upTo, isMember)) continue;
+      }
       seq = message.seq;
     }
     if (seq === null) continue;
@@ -835,6 +1002,7 @@ export function createChannelEnvironmentAtoms<R, E>(
           state: null,
           messages: [] as ReadonlyArray<ChannelMessage>,
           pendingPosts: [] as ReadonlyArray<ChannelMessage>,
+          roots: new Map() as ReadonlyMap<ChannelMessageId, ChannelMessage>,
           before: null,
           loadingOlder: false,
           failed: result._tag === "Failure",
@@ -845,6 +1013,7 @@ export function createChannelEnvironmentAtoms<R, E>(
         state,
         messages: merged.messages,
         pendingPosts: state.pendingPosts,
+        roots: merged.roots ?? state.roots,
         before: merged.before,
         loadingOlder: pages.loading,
         failed: false,
@@ -898,11 +1067,14 @@ export function createChannelEnvironmentAtoms<R, E>(
         return result;
       }
       const seen = new Set(held.map((message) => message.seq));
+      const roots = new Map(current.roots);
+      for (const root of result.value.roots ?? []) roots.set(root.id, root);
       registry.set(pagesAtom, {
         loading: false,
         older: {
           messages: [...result.value.messages.filter((message) => !seen.has(message.seq)), ...held],
           before: result.value.before,
+          roots,
         },
       });
       return result;

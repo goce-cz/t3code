@@ -13,6 +13,7 @@ import {
   CheckIcon,
   PinIcon,
   PinOffIcon,
+  ReplyIcon,
   ThumbsDownIcon,
   ThumbsUpIcon,
   type LucideIcon,
@@ -121,7 +122,7 @@ export function ChannelReactionPills(props: {
 }
 
 /**
- * The three reactions and pin or unpin, offered while the pointer is over a message or focus is
+ * Reply, the three reactions and pin or unpin, offered while the pointer is over a message or focus is
  * inside it. Touch screens and narrow windows get the message's actions button instead.
  */
 export function ChannelReactionPicker(props: {
@@ -131,8 +132,11 @@ export function ChannelReactionPicker(props: {
   readonly pinned?: boolean | undefined;
   /** Absent where the message cannot be pinned. */
   readonly onTogglePin?: (() => void) | undefined;
+  /** Absent where the message takes no replies. */
+  readonly onReply?: (() => void) | undefined;
 }) {
   const gt = useGT();
+  const replyLabel = gt({ context: "verb, answers a channel message in its thread" })`Reply`;
   const pinLabel = props.pinned ? gt`Unpin from channel` : gt`Pin to channel`;
   const PinToggleIcon = props.pinned ? PinOffIcon : PinIcon;
   return (
@@ -141,6 +145,23 @@ export function ChannelReactionPicker(props: {
       aria-label={gt`React to this message`}
       className="absolute end-2 top-1 z-10 flex gap-0.5 rounded-md border bg-popover p-0.5 opacity-0 shadow-xs transition-opacity group-hover/message:opacity-100 focus-within:opacity-100 max-sm:hidden pointer-coarse:hidden"
     >
+      {props.onReply === undefined ? null : (
+        <SharedTooltipTrigger
+          label={replyLabel}
+          side="top"
+          render={
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-micro"
+              aria-label={replyLabel}
+              onClick={props.onReply}
+            />
+          }
+        >
+          <ReplyIcon aria-hidden />
+        </SharedTooltipTrigger>
+      )}
       {ChannelReactionKind.literals.map((kind) => {
         const Icon = REACTION_ICONS[kind];
         const mine = props.reactions.some(

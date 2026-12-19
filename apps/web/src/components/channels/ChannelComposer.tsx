@@ -5,19 +5,31 @@ import {
   channelInviteCandidates,
   channelInvitePrompt,
   channelMemberKey,
+  channelMemberTitle,
   channelMentionChip,
   channelMentionQuery,
+  channelMessageDisplay,
+  channelMessagePreview,
   EMPTY_CHANNEL_DRAFT_MENTIONS,
   inviteChannelReference,
   withChannelMentionChip,
+  type ChannelViewState,
 } from "@t3tools/client-runtime/state/channels";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import type { ChannelId, ChannelMember, EnvironmentId, ThreadId } from "@t3tools/contracts";
+import {
+  isUnknownUnionMember,
+  type ChannelId,
+  type ChannelMember,
+  type ChannelMessage,
+  type ChannelMessageId,
+  type EnvironmentId,
+  type ThreadId,
+} from "@t3tools/contracts";
 import { serializeComposerFileLink } from "@t3tools/shared/composerTrigger";
 import { projectScriptCwd } from "@t3tools/shared/projectScripts";
 import { useGT, useMessages } from "gt-react";
-import { ArrowUpIcon, AtSignIcon, PauseCircleIcon, UserPlusIcon } from "lucide-react";
-import { useRef, useState, type DragEvent, type ReactNode } from "react";
+import { ArrowUpIcon, AtSignIcon, PauseCircleIcon, ReplyIcon, UserPlusIcon } from "lucide-react";
+import { useEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
 
 import { collapseExpandedComposerCursor } from "~/composer-logic";
 import { DraftId } from "~/composerDraftStore";
@@ -104,6 +116,11 @@ export function ChannelComposer(props: {
   readonly channelId: ChannelId;
   readonly channelName: string;
   readonly members: ReadonlyArray<ChannelMember>;
+  /** The message a reply is being written to; sending posts in its thread. */
+  readonly replyingTo: ChannelMessage | null;
+  readonly names: Pick<ChannelViewState, "members" | "formerMembers">;
+  readonly onCancelReply: () => void;
+  readonly onReplied: (rootId: ChannelMessageId) => void;
   readonly blocked: string | null;
   readonly banner: ReactNode;
 }) {
@@ -137,6 +154,13 @@ export function ChannelComposer(props: {
   const { resolvedTheme } = useTheme();
   const locked = props.blocked !== null || posting;
   const canAttach = attachments.canAttach && !locked;
+  const replyingTo = props.replyingTo;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- moves focus into the editor when reply mode starts from a message's action
+  useEffect(() => {
+    if (replyingTo === null) return;
+    window.requestAnimationFrame(() => editorRef.current?.focus());
+  }, [replyingTo]);
 
   const replaceText = (next: string, nextExpandedCursor: number, focus: boolean) => {
     const nextCursor = collapseExpandedComposerCursor(next, nextExpandedCursor);
@@ -339,16 +363,19 @@ export function ChannelComposer(props: {
       });
       return;
     }
+    const rootId = replyingTo === null ? undefined : (replyingTo.replyTo?.id ?? replyingTo.id);
     const result = await post({
       environmentId,
       input: {
         channel: { ownerEnvironmentId: environmentId, channelId },
         text: channelDraftMessage(value, draft),
         ...(files.attachments.length > 0 ? { attachments: files.attachments } : {}),
+        ...(rootId === undefined ? {} : { replyTo: rootId }),
       },
     });
     setPosting(false);
     if (result._tag === "Success") {
+      if (rootId !== undefined) props.onReplied(rootId);
       attachments.clear(files.ids);
       setText("");
       setCursor(0);
@@ -409,14 +436,60 @@ export function ChannelComposer(props: {
       if (!event.repeat) submitAfterDictation();
       return true;
     }
+    if (key === "Escape" && replyingTo !== null) {
+      props.onCancelReply();
+      return true;
+    }
     return false;
   };
 
+  const replyAuthor =
+    replyingTo === null
+      ? null
+      : isUnknownUnionMember(replyingTo.author)
+        ? gt`Former member`
+        : replyingTo.author.kind === "user"
+          ? gt({ context: "the user, as the author of the channel message being answered" })`you`
+          : (channelMemberTitle(props.names, replyingTo.author) ?? gt`Former member`);
+  const replyPreview =
+    replyingTo === null
+      ? null
+      : channelMessagePreview(channelMessageDisplay(replyingTo).text, (target) =>
+          target.kind === "user"
+            ? gt({ context: "a tag of the user in a channel message" })`@you`
+            : target.kind === "channel" || target.kind === "here"
+              ? `@${target.kind}`
+              : `@${channelMemberTitle(props.names, { threadId: target.threadId }) ?? target.threadId}`,
+        );
+
   const banner =
-    props.banner || prompt !== null ? (
+    props.banner || prompt !== null || replyingTo !== null ? (
       <ComposerBanner.Dock>
         <ComposerBanner.Column>
           {props.banner}
+          {replyingTo !== null ? (
+            <ComposerBanner.Attachment>
+              <ComposerBanner.Root variant="info" density="comfortable">
+                <ComposerBanner.Row>
+                  <ComposerBanner.Icon>
+                    <ReplyIcon />
+                  </ComposerBanner.Icon>
+                  <ComposerBanner.Content>
+                    <span dir="auto" className="min-w-0 truncate">
+                      {gt`Replying to ${{ name: replyAuthor }}: ${{ text: replyPreview }}`}
+                    </span>
+                  </ComposerBanner.Content>
+                  <ComposerBanner.Actions>
+                    <ComposerBanner.Dismiss
+                      type="button"
+                      aria-label={gt`Cancel reply`}
+                      onClick={props.onCancelReply}
+                    />
+                  </ComposerBanner.Actions>
+                </ComposerBanner.Row>
+              </ComposerBanner.Root>
+            </ComposerBanner.Attachment>
+          ) : null}
           {prompt !== null ? (
             <ChannelInviteBanner
               text={
