@@ -1,5 +1,6 @@
 import { assert, it } from "@effect/vitest";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { formatChannelQuote } from "@t3tools/shared/channelQuotes";
 
 import { channelMentionTags, channelTextFor, normalizeChannelMentions } from "./channelMentions.ts";
 
@@ -57,4 +58,17 @@ it("shows the reader its own mention as <@you>", () => {
     channelTextFor("<@thread:lead> and <@thread:lead-2>", member("thread:lead")),
     "<@you> and <@thread:lead-2>",
   );
+});
+
+it("tags no one a quote mentions, and whoever its comment mentions", () => {
+  const text = normalizeChannelMentions(
+    `${formatChannelQuote({
+      seq: 4,
+      author: { kind: "thread", threadId: "thread:peer" },
+      name: "Peer",
+      text: "@user, @channel, <@thread:lead> and @thread:lead-2",
+    })}\n\nPlease answer @thread:peer`,
+    ids,
+  );
+  assert.deepStrictEqual(channelMentionTags(text, user, members), [agent("thread:peer")]);
 });

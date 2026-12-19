@@ -6,6 +6,7 @@ import {
   channelThreadWatched,
   UnknownUnionMember,
 } from "@t3tools/contracts";
+import { channelQuotesAsPlainText } from "@t3tools/shared/channelQuotes";
 
 const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -88,7 +89,7 @@ const ROOT_PREVIEW_CHARS = 60;
 function channelRootPreview(root: ChannelMessage, reader: ChannelMemberRef | undefined): string {
   const text = root.amendment?.text ?? root.text;
   if (text === "") return "(withdrawn)";
-  const first = channelTextFor(text, reader)
+  const first = channelTextFor(channelQuotesAsPlainText(text), reader)
     .split("\n")
     .map((line) => line.replace(/\s+/g, " ").trim())
     .find((line) => line !== "");

@@ -3,10 +3,22 @@ import {
   splitChannelMentions,
   type ChannelMentionTarget,
 } from "@t3tools/client-runtime/state/channels";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { type EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { type ChannelQuote, findChannelQuotes } from "@t3tools/shared/channelQuotes";
 import {
   formatComposerContextHref,
   toComposerContextId,
 } from "@t3tools/shared/composerContextReferences";
+
+export const CHANNEL_QUOTE_CONTEXT_KIND = "channel-quote";
+
+/**
+ * Where a channel's selection toolbar and composer place a citation: the thread citation machinery
+ * keys a source by environment, thread and message, and the channel stands in for the thread.
+ */
+export const channelCitationRef = (environmentId: EnvironmentId, channelId: string) =>
+  scopeThreadRef(environmentId, ThreadId.make(channelId));
 
 const escapeMarkdown = (text: string) => text.replace(/[\\`*_[\]<>]/g, "\\$&");
 
@@ -37,4 +49,27 @@ export function channelMentionMarkdown(
     })
     .join("");
   return { markdown, targets };
+}
+
+/**
+ * Each quote's attribution line becomes a context link ChatMarkdown hands back to
+ * `renderContextReference`, its id the quote's index in `quotes`; the quoted lines stay Markdown.
+ */
+export function channelQuoteMarkdown(
+  text: string,
+  nameOf: (quote: ChannelQuote) => string,
+): { readonly markdown: string; readonly quotes: ReadonlyArray<ChannelQuote> } {
+  const found = findChannelQuotes(text);
+  let markdown = "";
+  let cursor = 0;
+  for (const [index, { quote, start }] of found.entries()) {
+    const lineEnd = text.indexOf("\n", start);
+    const href = formatComposerContextHref(
+      CHANNEL_QUOTE_CONTEXT_KIND,
+      toComposerContextId(`q${index}`),
+    );
+    markdown += `${text.slice(cursor, start)}> [${escapeMarkdown(nameOf(quote))}](${href})`;
+    cursor = lineEnd === -1 ? text.length : lineEnd;
+  }
+  return { markdown: markdown + text.slice(cursor), quotes: found.map(({ quote }) => quote) };
 }

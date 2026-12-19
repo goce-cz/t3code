@@ -20,6 +20,7 @@ import {
   type EnvironmentId,
 } from "@t3tools/contracts";
 import * as Stream from "effect/Stream";
+import { channelQuotesAsPlainText } from "@t3tools/shared/channelQuotes";
 import {
   formatComposerContextReference,
   replaceComposerContextReferences,
@@ -742,7 +743,7 @@ export function channelMessagePreview(
   text: string,
   nameOf: (target: ChannelMentionTarget) => string,
 ): string {
-  const plain = splitChannelMentions(text)
+  const plain = splitChannelMentions(channelQuotesAsPlainText(text))
     .map((segment) => (segment.kind === "text" ? segment.text : nameOf(segment.target)))
     .join("");
   const line = plain.split("\n").find((candidate) => candidate.trim() !== "") ?? "";

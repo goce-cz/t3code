@@ -8708,6 +8708,7 @@
   "6c6e16b9488f8b91": "滚动以阅读全部内容。",
   "66d7c8b47243bc61": ["前往引用的回复：", ["label"]],
   "68022c0f55362724": ["前往所回复的那条回复：", ["label"]],
+  "f8789eebd8895cae": ["View cited message: ", ["label"]],
   "f0dee97ffafeeb7d": ["查看引用的助手回复：", ["label"]],
   "df82478034ae69c6": "编辑引用批注",
   "5eeb203080dd342c": "为引用添加批注",
@@ -11344,6 +11345,7 @@
   "730eb9c92d704c80": "Delete channel",
   "8e9c71853105a9b9": "Could not release the channel",
   "34b53aaa3965cd3a": "Could not load older messages",
+  "c03dee131af20f7b": "The quoted message is not in this channel",
   "e9476900a798567a": [
     [
       "count",
@@ -11355,7 +11357,7 @@
     ]
   ],
   "322de2c8967804ca": "This connection cannot post in channels.",
-  "c44d81e3bff79cbd": "Delivery to agents is paused after 20 agent messages in a row. Messages still appear here.",
+  "5c9385f066f1965a": "Delivery to agents is paused after 20 agent messages in a row. Post a message or release to deliver them.",
   "f9b246fbc851dd26": "Release",
   "9219cb6fe423a91a": "Channel breadcrumb",
   "0354d4a21ba8268e": "This channel's environment is not connected or does not support channels.",
@@ -14136,6 +14138,7 @@
   "6a24a0843791ed68": [["name"], " replied to ", ["root"]],
   "288e9b3172a4f392": [["count"], " replies to ", ["root"]],
   "3b819f58be9d7e3c": "thread",
+  "9f2252b9292591a8": ["Go to the quoted message from ", ["name"]],
   "801cd3f59a6edbbd": "修复",
   "0887eae742bd79c9": [
     [

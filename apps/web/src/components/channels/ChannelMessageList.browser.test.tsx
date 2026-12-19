@@ -5,7 +5,8 @@ import {
   type ChannelMessageId as MessageId,
 } from "@t3tools/contracts";
 import { useState } from "react";
-import { expect, it } from "vite-plus/test";
+import { formatChannelQuote } from "@t3tools/shared/channelQuotes";
+import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
@@ -35,7 +36,11 @@ const messages = [
 ];
 
 /** The list as the conversation drives it: threads open on demand and on following a trace. */
-function Harness() {
+function Harness(props: {
+  readonly messages?: ReadonlyArray<ChannelMessage>;
+  readonly onCite?: Parameters<typeof ChannelMessageList>[0]["onCite"];
+  readonly onOpenQuote?: (seq: number) => void;
+}) {
   const [expanded, setExpanded] = useState<ReadonlySet<MessageId>>(new Set());
   const [reveal, setReveal] = useState<ChannelMessageReveal | null>(null);
   const toggle = (id: MessageId, open: boolean) =>
@@ -50,7 +55,7 @@ function Harness() {
       <ChannelMessageList
         environmentId={environmentId}
         channelId="channel:a"
-        messages={messages}
+        messages={props.messages ?? messages}
         pendingPosts={[]}
         roots={new Map()}
         expanded={expanded}
@@ -75,6 +80,8 @@ function Harness() {
         onLoadOlder={() => {}}
         onAtEndChange={() => {}}
         onOpenMember={() => {}}
+        onCite={props.onCite}
+        onOpenQuote={props.onOpenQuote ?? (() => {})}
       />
     </div>
   );
@@ -105,4 +112,29 @@ it("collapses a thread under its root, opens it from the summary and from the tr
   await userEvent.click(trace);
   await expect.element(summary).toHaveAttribute("aria-expanded", "true");
   await expect.element(screen.getByText("Agreed, per-year it is.")).toBeVisible();
+});
+
+it("cites a selection from a message and shows a sent quote that leads to its source", async () => {
+  const onCite = vi.fn(() => true);
+  const onOpenQuote = vi.fn();
+  const quoting = message(
+    5,
+    `${formatChannelQuote({ seq: 3, author: { kind: "user" }, name: "the user", text: "The smoke tests pass." })}\n\nGood news.`,
+  );
+  await using screen = await render(
+    <SharedTooltipProvider>
+      <Harness messages={[...messages, quoting]} onCite={onCite} onOpenQuote={onOpenQuote} />
+    </SharedTooltipProvider>,
+  );
+
+  await userEvent.click(screen.getByRole("button", { name: "Go to the quoted message from You" }));
+  expect(onOpenQuote).toHaveBeenCalledWith(3);
+
+  await userEvent.tripleClick(screen.getByText("The smoke tests pass on staging."));
+  await userEvent.click(page.getByRole("button", { name: "Cite selection in composer" }));
+  expect(onCite).toHaveBeenCalledWith(
+    expect.objectContaining({ text: "The smoke tests pass on staging.", messageId: "message-3" }),
+    expect.anything(),
+    expect.objectContaining({ seq: 3 }),
+  );
 });
