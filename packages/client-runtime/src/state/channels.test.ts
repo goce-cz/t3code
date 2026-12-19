@@ -32,6 +32,7 @@ import {
   planChannelMarkRead,
   reduceChannelList,
   reduceChannelStream,
+  searchSidebarChannels,
   sidebarChannels,
   splitChannelMentions,
   withLegacyTagMentions,
@@ -116,6 +117,19 @@ describe("sidebar unread state", () => {
       shell({ channelId: ChannelId.make("c:4"), name: "gone", archived: true }),
     ]);
     expect(rows.map((row) => row.name)).toEqual(["zeta", "alpha", "beta"]);
+  });
+
+  it("searches channel names first, with or without a leading #", () => {
+    const rows = [
+      shell({ channelId: ChannelId.make("c:1"), name: "release", description: "" }),
+      shell({ channelId: ChannelId.make("c:2"), name: "ops", description: "release train" }),
+      shell({ channelId: ChannelId.make("c:3"), name: "design", description: "" }),
+    ];
+    expect(searchSidebarChannels(rows, "#relea").map((row) => row.name)).toEqual([
+      "release",
+      "ops",
+    ]);
+    expect(searchSidebarChannels(rows, "#")).toEqual([]);
   });
 
   it("never marks a muted channel unread", () => {

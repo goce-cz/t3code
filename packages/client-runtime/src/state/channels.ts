@@ -21,6 +21,7 @@ import {
 } from "@t3tools/contracts";
 import * as Stream from "effect/Stream";
 import { channelQuotesAsPlainText } from "@t3tools/shared/channelQuotes";
+import { foldSearchQuery, rankSearchItems, scoreSearchTerms } from "@t3tools/shared/paletteSearch";
 import {
   formatComposerContextReference,
   replaceComposerContextReferences,
@@ -94,6 +95,30 @@ export function sidebarChannels<S extends ChannelShell>(
         a.name.localeCompare(b.name) ||
         channelKey(a).localeCompare(channelKey(b)),
     );
+}
+
+/**
+ * The sidebar's channels that match a search, best first: by name, then by description or the
+ * owning environment's label. A leading `#` is part of how channels are written, not the name.
+ */
+export function searchSidebarChannels<S extends ChannelShell>(
+  channels: ReadonlyArray<S>,
+  query: string,
+  environmentLabelOf?: (channel: S) => string | null | undefined,
+): ReadonlyArray<S> {
+  const normalizedQuery = foldSearchQuery(query.trim().replace(/^#+/, ""));
+  if (normalizedQuery.length === 0) return [];
+  return rankSearchItems(channels, (channel, options) =>
+    scoreSearchTerms(
+      normalizedQuery,
+      [
+        channel.name,
+        ...(channel.description ? [channel.description] : []),
+        ...(environmentLabelOf?.(channel) ?? []),
+      ],
+      options,
+    ),
+  ).map(({ item }) => item);
 }
 
 /** Bold in the sidebar. A muted channel is never marked unread; its tags still show a badge. */

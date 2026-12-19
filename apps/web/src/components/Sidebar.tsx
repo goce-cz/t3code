@@ -3856,6 +3856,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               </div>
             </>
           ) : null}
+          {isSearchingThreads ? <SidebarChannelsSection searchQuery={threadSearchQuery} /> : null}
           {isSearchingThreads ? (
             threadSearchResults.length > 0 ? (
               <DndContext
