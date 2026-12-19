@@ -749,6 +749,14 @@ function ChannelMessageRow(props: {
                 {authorName}
               </span>
             )}
+            {message.via === undefined ? null : (
+              <span dir="auto" className="shrink-0 text-xs text-muted-foreground">
+                {gt({
+                  context:
+                    "after the author of a channel message an assistant posted for the user from another app, e.g. 'You · via Claude Code'",
+                })`· via ${{ app: message.via }}`}
+              </span>
+            )}
             {props.pending ? (
               <span className="shrink-0 text-xs text-muted-foreground italic">
                 <T context="a channel message waiting for the channel's owner to accept it">

@@ -828,6 +828,59 @@ const topologies = [
       }),
   );
 
+  /** What a build before outside apps posted in channels sends and reads: no `via` anywhere. */
+  const withoutVia = (envelope: ChannelSyncEnvelope): ChannelSyncEnvelope => ({
+    ...envelope,
+    owned: envelope.owned.map((owned) => ({
+      ...owned,
+      messages: owned.messages.map(({ via: _via, ...message }) => message),
+    })),
+    mirrored: envelope.mirrored.map((mirrored) => ({
+      ...mirrored,
+      ops: mirrored.ops.map((op) => {
+        if (isUnknownUnionMember(op) || op.kind !== "post") return op;
+        const { via: _via, ...plain } = op;
+        return plain;
+      }),
+    })),
+  });
+
+  it.effect.each(topologies)(
+    "an outside app's mark travels with its posts both ways, and an older peer drops only the mark when $name",
+    (topology) =>
+      Effect.gen(function* () {
+        // Stripped, the mirror's mark is lost on the owner and the owner's is never sent; the
+        // owner still holds the mark of what was posted there.
+        for (const [across, onOwner, onMirror] of [
+          [undefined, ["Claude Code", "Codex"], ["Claude Code", "Codex"]],
+          [withoutVia, ["Claude Code", undefined], [undefined, undefined]],
+        ] as const) {
+          const { owner, mirror, link } = yield* setUp(topology, "full-access", across);
+          const { channel } = yield* repliesChannel(owner, mirror, link);
+          yield* owner.channels.post(user, {
+            channel,
+            text: "From the terminal.",
+            via: "Claude Code",
+          });
+          yield* mirror.channels.post(user, { channel, text: "From another one.", via: "Codex" });
+          yield* link.settle;
+          for (const [environment, marked] of [
+            [owner, onOwner],
+            [mirror, onMirror],
+          ] as const) {
+            const page = yield* environment.channels.history(channel, Number.MAX_SAFE_INTEGER);
+            assert.deepStrictEqual(
+              page.messages.map((message) => [message.text, message.via]),
+              [
+                ["From the terminal.", marked[0]],
+                ["From another one.", marked[1]],
+              ],
+            );
+          }
+        }
+      }),
+  );
+
   /** A channel on the owner with `lead` there and `worker` on the mirror, both delivered to. */
   const filesChannel = (
     owner: Environment,

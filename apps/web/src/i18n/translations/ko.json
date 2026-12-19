@@ -11515,6 +11515,7 @@
   "b7fc3c8b11777d62": [["name"], " 열기"],
   "00164bb17dc25121": "Replied to an earlier message",
   "db386cddc8d34c58": ["Replied to ", ["root"]],
+  "2877b4ff2075e2c2": ["· via ", ["app"]],
   "3c39265886220b66": "Pinned to the channel",
   "f10aa55a563e2dc2": "Message actions",
   "17b9a7fd8311c3d4": [["name"], " has read everything"],
@@ -12339,6 +12340,10 @@
   "784f0d734085b8aa": "Permission level",
   "2f139b7193577ff3": "Owner environment",
   "91157a082e2087ad": "Create channel",
+  "cdcc0fe8ea59a651": ["Could not invite ", ["name"], ": ", ["reason"]],
+  "69a62bab4ef613fb": ["Could not remove ", ["name"], ": ", ["reason"]],
+  "b5e28bd89dfe3cf2": ["Do not invite ", ["name"]],
+  "7079474816e2533f": ["Keep ", ["name"]],
   "f52ac22dea15f746": "Rename channel",
   "5409427d66947407": "설명 편집",
   "e742197e9396467e": "The change could not be saved.",
@@ -14399,6 +14404,7 @@
   "c989e630719cda73": ["Last reply ", ["time"]],
   "6a24a0843791ed68": [["name"], " replied to ", ["root"]],
   "288e9b3172a4f392": [["count"], " replies to ", ["root"]],
+  "3b819f58be9d7e3c": "thread",
   "801cd3f59a6edbbd": "수정",
   "0887eae742bd79c9": [
     [
@@ -18085,9 +18091,22 @@
   "1a1bbef01a4c2aaf": "대상",
   "5c4e7c23312b0d86": "대상 스레드",
   "8b479a8cc85ec5d8": "스레드 검색",
+  "35afb46ce1527b1e": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Save ", ["count"], " change"],
+        "other": ["Save ", ["count"], " changes"]
+      }
+    ]
+  ],
   "204b3bdea37df660": "Only agents that run with this permission level can be members.",
+  "f510356291976f4f": "Undo",
   "77778bad196b035f": "Members",
   "eeed83a8707a6423": "No agents yet.",
+  "f4fde1dcc4584bd7": "Will be removed",
+  "eb9ba557a93311b3": "Will be invited",
   "772c748b032efeb0": "Left the channel",
   "c06d0f2da91e8855": "Invite again",
   "83f6962a80b77729": "Invite a thread",

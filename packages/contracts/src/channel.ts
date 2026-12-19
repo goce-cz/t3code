@@ -123,6 +123,8 @@ const ChannelReactions = ForwardCompatibleArray(ChannelReaction);
 export const ChannelReplyTo = Schema.Struct({ id: ChannelMessageId, seq: ChannelMessageSeq });
 export type ChannelReplyTo = typeof ChannelReplyTo.Type;
 
+const ChannelVia = Schema.String.check(Schema.isMaxLength(100));
+
 const ChannelMessageAmendment = Schema.Struct({
   /** Empty withdraws the message. */
   text: Schema.String,
@@ -150,6 +152,11 @@ export const ChannelMessage = Schema.Struct({
   attachmentsElsewhere: Schema.optionalKey(EnvironmentId),
   /** Set on a reply: the root of its thread. A build without replies shows it as a plain message. */
   replyTo: Schema.optionalKey(ChannelReplyTo),
+  /**
+   * A user message an outside app (an MCP client) posted for the user: the app's name. A build
+   * without it shows the message as the user's own.
+   */
+  via: Schema.optionalKey(ChannelVia),
 });
 export type ChannelMessage = typeof ChannelMessage.Type;
 
@@ -415,6 +422,8 @@ const ChannelSyncMessage = Schema.Struct({
   attachmentsOn: Schema.optionalKey(EnvironmentId),
   /** A build without replies ignores it and keeps the message as a plain one. */
   replyTo: Schema.optionalKey(ChannelReplyTo),
+  /** An older build ignores it and shows the message as the user's own. */
+  via: Schema.optionalKey(ChannelVia),
 });
 
 const ChannelSyncMember = Schema.Struct({
@@ -493,6 +502,8 @@ const channelSyncOpMembers = [
     attachments: Schema.optionalKey(ChannelAttachments),
     /** The thread's root; an owner without replies (or that cannot place it) posts it plain. */
     replyTo: Schema.optionalKey(ChannelMessageId),
+    /** The outside app that posted it for the user; an older owner drops the mark. */
+    via: Schema.optionalKey(ChannelVia),
   }),
   op("amend", {
     messageId: ChannelMessageId,

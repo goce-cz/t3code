@@ -188,7 +188,9 @@ it.layer(layer)("ChannelService", (it) => {
       const beforeReset = yield* postAs("thread-full-a", 19);
       assert.isFalse(beforeReset.at(-1)?.deliveryHeld);
       yield* channels.post(user, { channel, text: "Keep it short." });
-      const afterReset = yield* postAs("thread-full-b", 19);
+      // An outside app posts as the user, but counts like an agent: it could loop with them.
+      yield* channels.post(user, { channel, text: "On it.", via: "Claude Code" });
+      const afterReset = yield* postAs("thread-full-b", 18);
       assert.isFalse(afterReset.at(-1)?.deliveryHeld);
       const [tripped] = yield* postAs("thread-full-a", 1);
       assert.isTrue(tripped?.deliveryHeld);

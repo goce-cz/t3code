@@ -244,6 +244,8 @@ const SCHEMA_STEPS: ReadonlyArray<ReadonlyArray<string>> = [
     `CREATE INDEX channel_messages_by_thread ON channel_messages (channel_id, reply_to)
       WHERE reply_to IS NOT NULL`,
   ],
+  // The outside app a user message came through, when one posted it for the user.
+  [`ALTER TABLE channel_messages ADD COLUMN via TEXT`],
 ];
 
 type Actor = ChannelParticipant;
@@ -319,6 +321,11 @@ export class ChannelService extends Context.Service<
          * when it is itself a reply. A withdrawn root takes no replies.
          */
         readonly replyTo?: ChannelMessageId | number | undefined;
+        /**
+         * With the user as actor: the outside app posting for them. It counts toward the fuse like
+         * an agent's message and leaves the user's read marker where it was.
+         */
+        readonly via?: string | undefined;
       },
     ) => Effect.Effect<ChannelPostResult, ChannelError>;
     /**
@@ -331,6 +338,8 @@ export class ChannelService extends Context.Service<
         readonly channel: ChannelRef;
         readonly messageId: ChannelMessageId;
         readonly text: string;
+        /** An outside app amends only the user's messages it posted itself. */
+        readonly via?: string | undefined;
       },
     ) => Effect.Effect<ChannelMessage, ChannelError>;
     /**
@@ -452,18 +461,19 @@ export class ChannelService extends Context.Service<
       member: ChannelMemberRef,
       keepLevel?: RuntimeMode,
     ) => Effect.Effect<ReadonlyArray<ChannelId>, ChannelError>;
+    /** Every channel here, owned or mirrored, as the user's list shows it. */
+    readonly list: () => Effect.Effect<ReadonlyArray<ChannelShell>, ChannelError>;
     /** The channels an agent is in, with what it has not read yet. */
     readonly memberChannels: (
       member: ChannelMemberRef,
     ) => Effect.Effect<ReadonlyArray<MemberChannel>, ChannelError>;
     /**
-     * What a member reads: the oldest messages after its read marker (`unread`), those before
-     * `before`, or the newest page; or one thread (`thread`, the seq of its root or of a reply):
-     * the root and its newest replies, before `before` if given. Only members read; the read
-     * marker stays where it was.
+     * What a member reads: messages after its marker (`unread`), before `before`, or the newest;
+     * or one thread (`thread`: a seq in it), the root and its newest replies. No marker moves. No
+     * member: the user reading through an outside app, in any channel, with `lastReadSeq` 0.
      */
     readonly memberRead: (
-      member: ChannelMemberRef,
+      member: ChannelMemberRef | undefined,
       input: {
         readonly channel: ChannelRef;
         readonly unread?: boolean | undefined;
@@ -621,6 +631,7 @@ interface MessageRow {
   readonly attachmentsOn: string | null;
   readonly replyTo: string | null;
   readonly replyToSeq: number | null;
+  readonly via: string | null;
 }
 
 interface MemberRow {
@@ -1156,6 +1167,7 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (
       ...(row.replyTo === null
         ? {}
         : { replyTo: { id: ChannelMessageId.make(row.replyTo), seq: row.replyToSeq ?? 0 } }),
+      ...(row.via === null ? {} : { via: row.via }),
     } satisfies ChannelMessage;
   });
 
@@ -1163,7 +1175,7 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (
     author_environment_id AS "authorEnvironmentId", author_thread_id AS "authorThreadId", text,
     tags_json AS "tagsJson", created_at AS "createdAt", amended_text AS "amendedText",
     amended_at AS "amendedAt", attachments_json AS "attachmentsJson",
-    attachments_on AS "attachmentsOn", reply_to AS "replyTo", reply_to_seq AS "replyToSeq"`;
+    attachments_on AS "attachmentsOn", reply_to AS "replyTo", reply_to_seq AS "replyToSeq", via`;
 
   const readReactionRows = Effect.fnUntraced(function* (
     sql: SqlClient.SqlClient,
@@ -1465,6 +1477,7 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (
       readonly on?: EnvironmentId | undefined;
     },
     thread?: { readonly root: ChannelMessage; readonly replyTo: ChannelReplyTo } | undefined,
+    via?: string | undefined,
   ) {
     const row = yield* readChannelRow(sql, channelId);
     const { text, tags, tagsJson } = yield* mentionsOf(sql, channelId, actor, written);
@@ -1474,23 +1487,26 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (
     yield* sql`
       INSERT INTO channel_messages (channel_id, seq, message_id, author_kind,
         author_environment_id, author_thread_id, text, tags_json, tags_user, created_at, revision,
-        attachments_json, attachments_on, reply_to, reply_to_seq)
+        attachments_json, attachments_on, reply_to, reply_to_seq, via)
       VALUES (${channelId}, ${seq}, ${messageId}, ${actor.kind},
         ${actor.kind === "agent" ? actor.environmentId : null},
         ${actor.kind === "agent" ? actor.threadId : null}, ${text}, ${tagsJson},
         ${tags.some((tag) => tag.kind === "user") ? 1 : 0}, ${createdAt}, ${revision},
         ${attached ? yield* encodeAttachments(files.attachments) : null},
         ${attached ? (files.on ?? null) : null}, ${thread?.replyTo.id ?? null},
-        ${thread?.replyTo.seq ?? null})
+        ${thread?.replyTo.seq ?? null}, ${via ?? null})
     `;
+    // Only what the user typed resets the fuse and moves the user's marker. An outside app posts
+    // as the user too, and with channel agents it could otherwise loop under the user's name.
+    const typedByUser = actor.kind === "user" && via === undefined;
     const wasHeld = row.deliveryHeld === 1;
-    const consecutive = actor.kind === "user" ? 0 : row.consecutiveAgentMessages + 1;
+    const consecutive = typedByUser ? 0 : row.consecutiveAgentMessages + 1;
     const deliveryHeld = wasHeld || consecutive >= FUSE_AGENT_MESSAGES;
     yield* sql`
       UPDATE channels
       SET last_seq = ${seq}, latest_message_at = ${createdAt},
         consecutive_agent_messages = ${consecutive}, delivery_held = ${deliveryHeld ? 1 : 0},
-        user_last_read_seq = CASE WHEN ${actor.kind} = 'user' THEN ${seq}
+        user_last_read_seq = CASE WHEN ${typedByUser ? 1 : 0} = 1 THEN ${seq}
           ELSE user_last_read_seq END
       WHERE channel_id = ${channelId}
     `;
@@ -1514,6 +1530,7 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (
       ...(attached ? { attachments: files.attachments } : {}),
       ...(attached && files.on !== undefined ? { attachmentsElsewhere: files.on } : {}),
       ...(thread === undefined ? {} : { replyTo: thread.replyTo }),
+      ...(via === undefined ? {} : { via }),
     };
     const events: Array<ChannelEvent> = [
       {
@@ -1522,7 +1539,7 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (
         ...(thread === undefined ? {} : { root: thread.root }),
       },
     ];
-    if (actor.kind === "user" || movedAgentMarker) {
+    if (typedByUser || movedAgentMarker) {
       events.push({ type: "readMarker.moved", reader: actor, lastReadSeq: seq });
     }
     if (deliveryHeld !== wasHeld) events.push({ type: "hold.changed", deliveryHeld });
@@ -1560,15 +1577,19 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (
     return { root, replyTo: { id: root.id, seq: root.seq } satisfies ChannelReplyTo };
   });
 
+  /** An outside app (`via`) amends only what it posted itself; the user amends any of theirs. */
   const assertAuthor = (
-    original: { readonly author: ChannelParticipant },
+    original: { readonly author: ChannelParticipant; readonly via?: string | undefined },
     actor: Actor,
     channelId: ChannelId,
+    via?: string | undefined,
   ) => {
     const author = original.author;
     const isAuthor =
       author.kind === actor.kind &&
-      (actor.kind === "user" || (author.kind === "agent" && sameMember(author, actor)));
+      (actor.kind === "user"
+        ? via === undefined || original.via === via
+        : author.kind === "agent" && sameMember(author, actor));
     return isAuthor
       ? Effect.void
       : Effect.fail(fail("Only the author of a message can amend it.", { channelId }));
@@ -1581,9 +1602,10 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (
     messageId: ChannelMessageId,
     written: string,
     amendedAt: string,
+    via?: string | undefined,
   ) {
     const original = yield* readMessage(sql, channelId, messageId);
-    yield* assertAuthor(original, actor, channelId);
+    yield* assertAuthor(original, actor, channelId, via);
     const { text, tags, tagsJson } = yield* mentionsOf(sql, channelId, actor, written);
     const revision = yield* touch(sql, channelId);
     yield* sql`
@@ -2045,6 +2067,7 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (
               createdAt,
               { attachments },
               thread,
+              input.via,
             );
             const pinned =
               input.pin === true
@@ -2071,6 +2094,7 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (
             createdAt,
             ...(attachments.length > 0 ? { attachments } : {}),
             ...(thread === undefined ? {} : { replyTo: thread.replyTo.id }),
+            ...(input.via === undefined ? {} : { via: input.via }),
           });
           // The owner pins it right after accepting it; it is not shown here before that.
           if (input.pin === true) {
@@ -2092,6 +2116,7 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (
               createdAt,
               ...(attachments.length > 0 ? { attachments } : {}),
               ...(thread === undefined ? {} : { replyTo: thread.replyTo }),
+              ...(input.via === undefined ? {} : { via: input.via }),
             },
             deliveryHeld: row.deliveryHeld === 1,
             pending: true,
@@ -2134,11 +2159,12 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (
               input.messageId,
               input.text,
               amendedAt,
+              input.via,
             );
             return { result: amended.message, changes: amended.changes };
           }
           const original = yield* readMessage(sql, channelId, input.messageId);
-          yield* assertAuthor(original, actor, channelId);
+          yield* assertAuthor(original, actor, channelId, input.via);
           const { text, tags } = yield* mentionsOf(sql, channelId, actor, input.text);
           yield* enqueue(sql, channelId, {
             opSeq: 0,
@@ -2558,6 +2584,11 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (
     };
   });
 
+  const list: ChannelService["Service"]["list"] = Effect.fn("ChannelService.list")(function* () {
+    const sql = yield* database;
+    return yield* readShells(sql).pipe(storageError("Could not read the channels."));
+  });
+
   const memberChannels: ChannelService["Service"]["memberChannels"] = Effect.fn(
     "ChannelService.memberChannels",
   )(function* (member) {
@@ -2605,11 +2636,14 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (
     const read = yield* Effect.gen(function* () {
       yield* resolveChannel(sql, input.channel);
       const row = yield* readChannelRow(sql, channelId);
-      const [state] = yield* sql<{ readonly lastReadSeq: number }>`
-        SELECT last_read_seq AS "lastReadSeq" FROM channel_members
-        WHERE channel_id = ${channelId} AND environment_id = ${member.environmentId}
-          AND thread_id = ${member.threadId}
-      `;
+      const [state] =
+        member === undefined
+          ? [{ lastReadSeq: 0 }]
+          : yield* sql<{ readonly lastReadSeq: number }>`
+              SELECT last_read_seq AS "lastReadSeq" FROM channel_members
+              WHERE channel_id = ${channelId} AND environment_id = ${member.environmentId}
+                AND thread_id = ${member.threadId}
+            `;
       if (state === undefined) {
         return yield* fail("Only members of the channel can read it.", { channelId });
       }
@@ -3177,6 +3211,7 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (
         ...(op.replyTo === undefined || root === undefined
           ? {}
           : { replyTo: { id: op.replyTo, seq: root.seq } }),
+        ...(op.via === undefined ? {} : { via: op.via }),
       });
     }
     return posts;
@@ -4064,14 +4099,15 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (
       yield* sql`
         INSERT INTO channel_messages (channel_id, seq, message_id, author_kind,
           author_environment_id, author_thread_id, text, tags_json, tags_user, created_at,
-          amended_text, amended_at, attachments_json, attachments_on, reply_to, reply_to_seq)
+          amended_text, amended_at, attachments_json, attachments_on, reply_to, reply_to_seq, via)
         VALUES (${channelId}, ${message.seq}, ${message.id}, ${author.kind},
           ${author.kind === "agent" ? author.environmentId : null},
           ${author.kind === "agent" ? author.threadId : null}, ${message.text}, ${tagsJson},
           ${tags.some((tag) => tag.kind === "user") ? 1 : 0}, ${message.createdAt},
           ${message.amendment?.text ?? null}, ${message.amendment?.amendedAt ?? null},
           ${synced.attachments === undefined ? null : yield* encodeAttachments(synced.attachments)},
-          ${elsewhere ?? null}, ${message.replyTo?.id ?? null}, ${message.replyTo?.seq ?? null})
+          ${elsewhere ?? null}, ${message.replyTo?.id ?? null}, ${message.replyTo?.seq ?? null},
+          ${message.via ?? null})
         ON CONFLICT (channel_id, seq) DO UPDATE SET tags_json = excluded.tags_json,
           tags_user = excluded.tags_user, amended_text = excluded.amended_text,
           amended_at = excluded.amended_at,
@@ -4240,6 +4276,7 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (
           op.createdAt,
           { attachments: op.attachments ?? [], on: peer.environmentId },
           thread,
+          op.via,
         );
         yield* expectFilesInTx(sql, channelId, op.messageId, op.attachments ?? []);
         changes.push(...posted.changes);
@@ -4520,6 +4557,7 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (
     recordDelivery,
     refreshMemberTitle,
     removeThreadMemberships,
+    list,
     memberChannels,
     memberRead,
     subscribeChannels,

@@ -428,32 +428,108 @@ it.layer(layer)("channel toolkit", (it) => {
     }),
   );
 
-  it.effect("hides channel tools from callers outside a thread", () =>
+  it.effect("an outside app reads and posts as the user, marked, and moves no read marker", () =>
     Effect.gen(function* () {
       const server = yield* McpServer.McpServer;
-      const outside: McpInvocationContext.McpInvocationScope = {
+      const channels = yield* Channels.ChannelService;
+      const app = (
+        client: Partial<McpInvocationContext.McpClientCaller> = {},
+      ): McpInvocationContext.McpInvocationScope => ({
         environmentId,
         requestNamespace: "client:outside",
         thread: undefined,
-        client: { sessionId: "outside", label: "Claude Code", access: "full-access" },
+        client: { sessionId: "outside", label: "Claude Code", access: "full-access", ...client },
         issuedAt: 0,
         capabilities: new Set(["orchestration"]),
-      };
-      for (const name of [
-        "t3_channel_create",
-        "t3_channel_post",
-        "t3_channel_read",
-        "t3_channel_members",
-      ]) {
-        const error = yield* server
-          .callTool({ name, arguments: {} })
-          .pipe(
-            Effect.flip,
-            Effect.provideService(McpInvocationContext.McpInvocationContext, outside),
-            Effect.provideService(McpSchema.McpServerClient, client),
-          );
-        expect(error.message).toContain(`Tool '${name}' not found`);
-      }
+      });
+      const hidden = (scope: McpInvocationContext.McpInvocationScope, name: string) =>
+        server.callTool({ name, arguments: {} }).pipe(
+          Effect.flip,
+          Effect.map((error) => error.message.includes(`Tool '${name}' not found`)),
+          Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+          Effect.provideService(McpSchema.McpServerClient, client),
+        );
+      // Only reading and posting act for the user; the rest stay thread-only, and a linked
+      // environment shares channels through sync.
+      expect(yield* hidden(app(), "t3_channel_create")).toBe(true);
+      expect(yield* hidden(app(), "t3_channel_members")).toBe(true);
+      expect(yield* hidden(app({ linked: true }), "t3_channel_read")).toBe(true);
+
+      const created = yield* call(asThread(lead), "t3_channel_create", {
+        name: "outside",
+        description: "Work with the terminal",
+      });
+      const channel = created.ok!.channelId as string;
+      yield* call(asThread(lead), "t3_channel_post", { channel, text: "Tests are green." });
+      const userMarker = Effect.map(
+        channels.list(),
+        (shells) => shells.find((shell) => shell.channelId === channel)?.unreadCount,
+      );
+      expect(yield* userMarker).toBe(1);
+
+      const listed = (yield* call(app(), "t3_channel_read", {})).ok?.channels;
+      expect(listed).toContainEqual({
+        channelId: channel,
+        name: "outside",
+        description: "Work with the terminal",
+      });
+      const read = yield* call(app(), "t3_channel_read", { channel: "#outside" });
+      expect(read.ok).toMatchObject({
+        members: [{ threadId: lead, title: lead }],
+        messages: [{ seq: 1, from: lead, text: "Tests are green." }],
+      });
+      expect(read.ok?.members[0].you).toBeUndefined();
+      const unread = yield* call(app(), "t3_channel_read", { channel, unread: true });
+      expect(unread.error?.message).toContain("an outside app has none");
+
+      // The mark comes from the client's registered name, a generic one when it has none.
+      const posted = yield* call(app(), "t3_channel_post", {
+        channel,
+        text: "Ship it @lead",
+        replyTo: 1,
+      });
+      yield* call(app({ label: "MCP client" }), "t3_channel_post", { channel, text: "Seen." });
+      expect(yield* userMarker).toBe(1);
+      const after = (yield* call(asThread(lead), "t3_channel_read", { channel })).ok?.messages;
+      expect(after?.slice(1)).toMatchObject([
+        { seq: 2, from: "user", via: "Claude Code", replyTo: '[1] "Tests are green."' },
+        { seq: 3, from: "user", via: "an outside app" },
+      ]);
+
+      // It amends what it posted itself, never what the user typed.
+      const typed = yield* channels.post(
+        { kind: "user" },
+        { channel: { ownerEnvironmentId: environmentId, channelId: channel as never }, text: "Hi" },
+      );
+      const foreign = yield* call(app(), "t3_channel_post", {
+        channel,
+        text: "Bye",
+        amends: typed.message.id,
+      });
+      expect(foreign.error?.message).toContain("Only the author");
+      const amended = yield* call(app(), "t3_channel_post", {
+        channel,
+        text: "Ship it on Monday",
+        amends: posted.ok!.messageId,
+      });
+      expect(amended.ok?.messageId).toBe(posted.ok!.messageId);
+
+      // What it cannot do here, and who cannot post at all.
+      const react = yield* call(app(), "t3_channel_post", {
+        channel,
+        react: { seq: 1, kind: "check" },
+      });
+      expect(react.error?.message).toContain("only posts and amends its own messages");
+      const readOnly = yield* call(app({ access: "read-only" }), "t3_channel_post", {
+        channel,
+        text: "x",
+      });
+      expect(readOnly.error?.message).toContain("read-only");
+      const narrower = yield* call(app({ access: "auto" }), "t3_channel_post", {
+        channel,
+        text: "x",
+      });
+      expect(narrower.error?.message).toContain("above this app's auto access");
     }),
   );
 });

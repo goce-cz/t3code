@@ -74,16 +74,16 @@ export function channelMentionTags(
   return [...tags.values()];
 }
 
-/** Channel text as `reader` sees it: its own mention reads `<@you>`. */
-export function channelTextFor(text: string, reader: ChannelMemberRef): string {
-  return text.replaceAll(`<@${reader.threadId}>`, "<@you>");
+/** Channel text as `reader` sees it: its own mention reads `<@you>`. No reader: an outside app. */
+export function channelTextFor(text: string, reader: ChannelMemberRef | undefined): string {
+  return reader === undefined ? text : text.replaceAll(`<@${reader.threadId}>`, "<@you>");
 }
 
 /** How much of a root's first line a reply line quotes. */
 const ROOT_PREVIEW_CHARS = 60;
 
 /** A root as a reply line quotes it: its first line, mentions as the reader reads them. */
-function channelRootPreview(root: ChannelMessage, reader: ChannelMemberRef): string {
+function channelRootPreview(root: ChannelMessage, reader: ChannelMemberRef | undefined): string {
   const text = root.amendment?.text ?? root.text;
   if (text === "") return "(withdrawn)";
   const first = channelTextFor(text, reader)
@@ -100,7 +100,7 @@ function channelRootPreview(root: ChannelMessage, reader: ChannelMemberRef): str
 export function channelReplyTarget(
   message: ChannelMessage,
   root: ChannelMessage | undefined,
-  reader: ChannelMemberRef,
+  reader: ChannelMemberRef | undefined,
 ): string | undefined {
   if (message.replyTo === undefined) return undefined;
   const quoted = root === undefined ? "" : ` ${channelRootPreview(root, reader)}`;

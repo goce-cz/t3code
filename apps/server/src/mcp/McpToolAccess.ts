@@ -180,6 +180,18 @@ export const actsAsCaller = <P, A, E, R>(
   );
 
 /**
+ * Acts as the calling thread, or for an outside client as the user who approved it, within that
+ * client's modes. The handler refuses what only a thread may do.
+ */
+export const actsAsCallerOrClient = <P, A, E, R>(
+  handle: (params: P, caller: Caller) => Effect.Effect<A, E, R>,
+) =>
+  declare(
+    (params: P) => writingCaller.pipe(Effect.flatMap((caller) => handle(params, caller))),
+    () => writingCaller,
+  );
+
+/**
  * Changes something that belongs to no thread, such as a pending upload or a
  * scheduled task. Work a linked environment started may not: none of it
  * carries the link's origin, so none of it is that link's.
