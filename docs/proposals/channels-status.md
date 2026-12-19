@@ -128,7 +128,7 @@ it joins and leaves once more. Not seen live: live rename, the not-yet-delivered
 
 ## Releases of the fork
 
-Built locally, published as GitHub releases on `goce-cz/t3code`. Latest: `v0.1.17-channels.3`, built from `54f2eccda1` (attachment files across machines, avatar status badges, sidebar avatars, web push); `v0.1.17-channels.2` was built from `322cbdcf06` (attachments, file references, foldable Threads section); `v0.1.17-channels.1` was built from `24244e1db5`. If `gh release create` fails on an asset upload, create the release with `--draft`, add the files with `gh release upload`, then publish with `gh release edit --draft=false`.
+Built locally, published as GitHub releases on `goce-cz/t3code`. Latest: `v0.1.17-channels.4`, built from `545874ba75` (replies with watching, pins, edited marker, direct pairing links); before it `v0.1.17-channels.3`, built from `54f2eccda1` (attachment files across machines, avatar status badges, sidebar avatars, web push); `v0.1.17-channels.2` was built from `322cbdcf06` (attachments, file references, foldable Threads section); `v0.1.17-channels.1` was built from `24244e1db5`. If `gh release create` fails on an asset upload, create the release with `--draft`, add the files with `gh release upload`, then publish with `gh release edit --draft=false`.
 
 - Desktop: `T3-Code-<V>-arm64.dmg`. Ad-hoc signed, not notarized, no update feed, same bundle id as the official app (`com.t3tools.t3code`), so it replaces it and uses the same `~/.t3/userdata`.
 - SSH hosts: the desktop app makes the host download `t3-<V>-linux-arm64.tar.gz` and `SHA256SUMS` from the fork's release `v<V>` (`CLI_RELEASE_REPOSITORY` in `packages/shared/src/cliRelease.ts`). Checked by an anonymous download and checksum match; not yet tried on a real host.
@@ -165,3 +165,17 @@ The version must be the same in the DMG and the archive: the host downloads the 
   purpose-built gateway (new security-critical code in the data path; last resort).
 - Fork builds have T3 Connect off: no `.env` at build time. `cp .env.example .env` would point a
   build at the upstream production relay; not done.
+
+## Seen live on 2026-12-19 (dev instance, real Claude agents)
+
+- Replies: an untagged reply to an agent's message reached only that thread's follower and was
+  answered with `replyTo`; summary row, indented replies, reply mode bar and the timeline trace
+  render. Pins: pin from the hover bar, pinned bar, jump and highlight, unpin. Invite bar and the
+  "Not in this channel" section of the mention menu.
+- Known: a long-lived agent thread that loaded the channel tools before `replyTo` and `pin`
+  existed answered a threaded question outside the thread, saying its post tool has no reply
+  option. Likely the tool schema it loaded earlier in its conversation; a fresh thread used
+  `replyTo` correctly. Not confirmed. Candidate fix: one guidance line saying a parameter named in
+  the guide is valid even when an earlier loaded schema lacks it.
+- Not tried live: a mention inside a thread for a non-follower (thread so far), replies and pins
+  across machines, the touch menu, an amended message's "(edited)" rendering.
