@@ -44,7 +44,7 @@ export type ChannelMenuId =
   | "delete";
 
 /** A channel's menu, in the header and on its sidebar row, ordered like a thread's. */
-export function buildChannelMenuItems(
+function buildChannelMenuItems(
   state: {
     readonly channel: Pick<
       ChannelShell,
@@ -135,7 +135,7 @@ export function buildChannelMenuItems(
 }
 
 /** A link that opens the channel in the hosted app, shaped like a thread's copied link. */
-export function hostedChannelLink(channel: Pick<ListedChannel, "environmentId" | "channelId">) {
+function hostedChannelLink(channel: Pick<ListedChannel, "environmentId" | "channelId">) {
   const path = `/channels/${encodeURIComponent(channel.environmentId)}/${encodeURIComponent(channel.channelId)}`;
   return new URL(path, configuredHostedAppUrl()).toString();
 }
