@@ -31,6 +31,8 @@ const SPEECH_BLOCK_SELECTOR = "p, li, h1, h2, h3, h4, h5, h6, tr, pre";
 /** Elements that keep their own clicks: links, controls, code blocks, and math. */
 const INTERACTIVE_SELECTOR =
   "a, button, input, textarea, select, summary, label, pre, [role=button], [role=link], [contenteditable=true], .katex";
+/** The list a reply scrolls in: a thread's timeline or a channel's messages. */
+const SCROLLER_SELECTOR = ".messages-timeline-scroll, [data-read-aloud-scroll]";
 const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
 /**
  * Rendered formulas, tinted whole through their element's background: a text highlight through
@@ -204,7 +206,7 @@ function paint() {
       tint(formula, "word");
       readingRange = document.createRange();
       readingRange.selectNode(formula);
-      watchScroller(formula.closest<HTMLElement>(".messages-timeline-scroll"));
+      watchScroller(formula.closest<HTMLElement>(SCROLLER_SELECTOR));
       follow(readingRange);
     }
     return measureAway();
@@ -235,7 +237,7 @@ function paint() {
     tint(formula, "word");
     formulaRange.selectNode(formula);
   }
-  watchScroller(block.closest<HTMLElement>(".messages-timeline-scroll"));
+  watchScroller(block.closest<HTMLElement>(SCROLLER_SELECTOR));
   readingRange = wordRange ?? formulaRange ?? blockRange;
   follow(readingRange);
   measureAway();

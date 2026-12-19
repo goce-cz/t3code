@@ -16,6 +16,7 @@ import {
   ReplyIcon,
   ThumbsDownIcon,
   ThumbsUpIcon,
+  Volume2Icon,
   type LucideIcon,
 } from "lucide-react";
 
@@ -122,19 +123,27 @@ export function ChannelReactionPills(props: {
 }
 
 /**
- * Reply, the three reactions and pin or unpin, offered while the pointer is over a message or focus is
- * inside it. Touch screens and narrow windows get the message's actions button instead.
+ * Reply, the three reactions, pin or unpin and read aloud, offered while the pointer is over a
+ * message or focus is inside it. Touch screens and narrow windows get the message's actions button
+ * instead.
  */
 export function ChannelReactionPicker(props: {
   readonly reactions: ReadonlyArray<ChannelReaction>;
-  readonly onToggle: ChannelReactionToggle;
+  /** Absent where the user cannot react. */
+  readonly onToggle?: ChannelReactionToggle | undefined;
   /** Whether the message is pinned. */
   readonly pinned?: boolean | undefined;
   /** Absent where the message cannot be pinned. */
   readonly onTogglePin?: (() => void) | undefined;
   /** Absent where the message takes no replies. */
   readonly onReply?: (() => void) | undefined;
+  /** Absent where the message is not read aloud. */
+  readonly readAloud?:
+    | { readonly label: string; readonly reading: boolean; readonly toggle: () => Promise<void> }
+    | null
+    | undefined;
 }) {
+  const { onToggle, readAloud } = props;
   const gt = useGT();
   const replyLabel = gt({ context: "verb, answers a channel message in its thread" })`Reply`;
   const pinLabel = props.pinned ? gt`Unpin from channel` : gt`Pin to channel`;
@@ -163,6 +172,7 @@ export function ChannelReactionPicker(props: {
         </SharedTooltipTrigger>
       )}
       {ChannelReactionKind.literals.map((kind) => {
+        if (onToggle === undefined) return null;
         const Icon = REACTION_ICONS[kind];
         const mine = props.reactions.some(
           (reaction) => reaction.kind === kind && reactionByUser(reaction),
@@ -188,7 +198,7 @@ export function ChannelReactionPicker(props: {
                 size="icon-micro"
                 aria-label={label}
                 aria-pressed={mine}
-                onClick={() => props.onToggle(kind, mine)}
+                onClick={() => onToggle(kind, mine)}
               />
             }
           >
@@ -214,6 +224,24 @@ export function ChannelReactionPicker(props: {
           <PinToggleIcon aria-hidden />
         </SharedTooltipTrigger>
       )}
+      {readAloud ? (
+        <SharedTooltipTrigger
+          label={readAloud.label}
+          side="top"
+          render={
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-micro"
+              aria-label={readAloud.label}
+              aria-pressed={readAloud.reading}
+              onClick={() => void readAloud.toggle()}
+            />
+          }
+        >
+          <Volume2Icon aria-hidden />
+        </SharedTooltipTrigger>
+      ) : null}
     </div>
   );
 }
