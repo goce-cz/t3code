@@ -11,6 +11,7 @@ import {
   ChannelMessageId,
   type ChannelMessagesPage,
   ChannelParticipant,
+  type ChannelPin,
   type ChannelPostResult,
   type ChannelReaction,
   ChannelReactionKind,
@@ -225,6 +226,16 @@ const SCHEMA_STEPS: ReadonlyArray<ReadonlyArray<string>> = [
     `CREATE INDEX channel_messages_by_files_holder ON channel_messages (attachments_on)
       WHERE attachments_on IS NOT NULL`,
   ],
+  // Messages pinned to their channel, shared by everyone in it.
+  [
+    `CREATE TABLE channel_pins (
+      channel_id TEXT NOT NULL,
+      message_id TEXT NOT NULL,
+      pinned_by_json TEXT NOT NULL,
+      pinned_at TEXT NOT NULL,
+      PRIMARY KEY (channel_id, message_id)
+    )`,
+  ],
 ];
 
 type Actor = ChannelParticipant;
@@ -293,6 +304,8 @@ export class ChannelService extends Context.Service<
         readonly channel: ChannelRef;
         readonly text: string;
         readonly attachments?: ReadonlyArray<ChatAttachment> | undefined;
+        /** Pins the new message; on a mirror the owner pins it when it accepts the post. */
+        readonly pin?: boolean | undefined;
       },
     ) => Effect.Effect<ChannelPostResult, ChannelError>;
     /**
@@ -320,6 +333,19 @@ export class ChannelService extends Context.Service<
         readonly message: ChannelMessageId | number;
         readonly kind: ChannelReactionKind;
         readonly remove?: boolean | undefined;
+      },
+    ) => Effect.Effect<void, ChannelError>;
+    /**
+     * Pins a message to the channel or unpins it; members and the user, any message. It wakes no
+     * one and does not count toward the fuse. Withdrawing a message drops its pin.
+     */
+    readonly pinMessage: (
+      actor: Actor,
+      input: {
+        readonly channel: ChannelRef;
+        /** The message by id, or by its seq as deliveries show it. */
+        readonly message: ChannelMessageId | number;
+        readonly pinned: boolean;
       },
     ) => Effect.Effect<void, ChannelError>;
     readonly update: (
@@ -511,6 +537,8 @@ export interface MemberReadPage extends ChannelMessagesPage {
   readonly description: string;
   readonly members: ReadonlyArray<ChannelMember>;
   readonly formerMembers: ReadonlyArray<ChannelFormerMember>;
+  /** The channel's pinned messages, newest pin first. */
+  readonly pins: ReadonlyArray<ChannelPin>;
   /** The member's read marker before this read. */
   readonly lastReadSeq: number;
   /** Messages newer than this page exist. */
@@ -659,6 +687,10 @@ const encodeAttachments = Schema.encodeEffect(AttachmentsJson);
 const OpJson = Schema.fromJsonString(ChannelSyncOp);
 const decodeOp = Schema.decodeUnknownEffect(OpJson);
 const encodeOp = Schema.encodeEffect(OpJson);
+
+/** What a client's pins list shows changes with any of these. */
+const pinsKey = (pins: ReadonlyArray<ChannelPin>) =>
+  pins.map((pin) => `${pin.message.id}\u0000${pin.pinnedAt}`).join("\u0001");
 
 const carriesFiles = (files: ChannelSyncFiles) =>
   files.wants.length > 0 || files.chunks.length > 0 || files.missing.length > 0;
@@ -1202,6 +1234,72 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (
     return { ...message, reactions: toReactions(reactions, delivery(message.author)) };
   });
 
+  /** The pinned messages this environment holds, newest pin first; a withdrawn one never shows. */
+  const readPins = Effect.fnUntraced(function* (sql: SqlClient.SqlClient, channelId: ChannelId) {
+    const rows = yield* sql<
+      MessageRow & { readonly pinnedByJson: string; readonly pinnedAt: string }
+    >`
+      SELECT ${sql.literal(messageColumns)}, pinned_by_json AS "pinnedByJson",
+        pinned_at AS "pinnedAt"
+      FROM (
+        SELECT m.*, p.pinned_by_json, p.pinned_at, p.rowid AS pin_order FROM channel_pins p
+        JOIN channel_messages m ON m.channel_id = p.channel_id AND m.message_id = p.message_id
+        WHERE p.channel_id = ${channelId}
+          AND NOT (m.amended_at IS NOT NULL AND m.amended_text = '')
+      )
+      ORDER BY pinned_at DESC, pin_order DESC
+    `.pipe(NodeSqliteClient.readOnly);
+    const messages = yield* withReactions(sql, channelId, yield* Effect.forEach(rows, toMessage));
+    return yield* Effect.forEach(rows, (row, index) =>
+      decodeParticipant(row.pinnedByJson).pipe(
+        Effect.map((pinnedBy): ChannelPin => ({
+          message: messages[index]!,
+          pinnedBy,
+          pinnedAt: row.pinnedAt,
+        })),
+      ),
+    );
+  });
+
+  const pinsChanged = (sql: SqlClient.SqlClient, channelId: ChannelId) =>
+    readPins(sql, channelId).pipe(
+      Effect.map((pins): ChannelChange => ({
+        _tag: "event",
+        channelId,
+        event: { type: "pins.changed", pins },
+      })),
+    );
+
+  /**
+   * Pins or unpins a message here: on the owner for good, on a mirror until the owner's pins come
+   * back. Changes no fuse and wakes no one; a pin's only change is the pins list.
+   */
+  const pinInTx = Effect.fnUntraced(function* (
+    sql: SqlClient.SqlClient,
+    channelId: ChannelId,
+    actor: Actor,
+    input: { readonly messageId: ChannelMessageId; readonly pinned: boolean; readonly at: string },
+  ) {
+    const message = yield* readMessage(sql, channelId, input.messageId);
+    if (input.pinned && message.amendment?.text === "") {
+      return yield* fail("A withdrawn message cannot be pinned.", { channelId });
+    }
+    const changed = input.pinned
+      ? yield* sql`
+          INSERT INTO channel_pins (channel_id, message_id, pinned_by_json, pinned_at)
+          VALUES (${channelId}, ${input.messageId}, ${yield* encodeParticipant(actor)}, ${input.at})
+          ON CONFLICT DO NOTHING
+          RETURNING 1
+        `
+      : yield* sql`
+          DELETE FROM channel_pins WHERE channel_id = ${channelId} AND message_id = ${input.messageId}
+          RETURNING 1
+        `;
+    if (changed.length === 0) return [];
+    yield* touch(sql, channelId);
+    return [yield* pinsChanged(sql, channelId)];
+  });
+
   const readMembers = Effect.fnUntraced(function* (sql: SqlClient.SqlClient, channelId: ChannelId) {
     const rows = yield* sql<MemberRow>`
       SELECT environment_id AS "environmentId", thread_id AS "threadId", title,
@@ -1409,12 +1507,18 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (
       WHERE channel_id = ${channelId} AND message_id = ${messageId}
     `;
     const message: ChannelMessage = { ...original, tags, amendment: { text, amendedAt } };
-    return {
-      message,
-      changes: [
-        { _tag: "event", channelId, event: { type: "message.amended", message } },
-      ] satisfies ReadonlyArray<ChannelChange>,
-    };
+    const changes: Array<ChannelChange> = [
+      { _tag: "event", channelId, event: { type: "message.amended", message } },
+    ];
+    // A withdrawn message no longer needs resolving, so it leaves the pins.
+    if (text === "") {
+      const unpinned = yield* sql`
+        DELETE FROM channel_pins WHERE channel_id = ${channelId} AND message_id = ${messageId}
+        RETURNING 1
+      `;
+      if (unpinned.length > 0) changes.push(yield* pinsChanged(sql, channelId));
+    }
+    return { message, changes };
   });
 
   const messageIdAt = Effect.fnUntraced(function* (
@@ -1488,6 +1592,9 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (
       WHERE channel_id = ${channelId} AND message_id = ${input.messageId}
     `;
     if (input.remove) return changes;
+    // A rule that unpins a pinned message once it gets a check reaction would go here: on the
+    // owner only, since mirrors take the owner's pins. Not done; whether a check resolves a pin
+    // is undecided.
     const row = yield* readChannelRow(sql, channelId);
     const wasHeld = row.deliveryHeld === 1;
     const consecutive = actor.kind === "user" ? 0 : row.consecutiveAgentMessages + 1;
@@ -1630,6 +1737,7 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (
     yield* sql`DELETE FROM channel_former_members WHERE channel_id = ${channelId}`;
     yield* sql`DELETE FROM channel_messages WHERE channel_id = ${channelId}`;
     yield* sql`DELETE FROM channel_reactions WHERE channel_id = ${channelId}`;
+    yield* sql`DELETE FROM channel_pins WHERE channel_id = ${channelId}`;
     yield* sql`DELETE FROM channel_outbox WHERE channel_id = ${channelId}`;
     yield* sql`DELETE FROM channel_file_transfers WHERE channel_id = ${channelId}`;
     return [
@@ -1705,12 +1813,14 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (
           const members = yield* readMembers(sql, channelId);
           const formerMembers = yield* readFormerMembers(sql, channelId);
           const pendingPosts = yield* readPendingPosts(sql, channelId);
+          const pins = yield* readPins(sql, channelId);
           return {
             row,
             page,
             members,
             formerMembers,
             pendingPosts,
+            pins,
             userLastReadSeq: userState?.lastReadSeq ?? 0,
           };
         }).pipe(storageError("Could not read the channel.", channelId));
@@ -1722,6 +1832,7 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (
           ...(snapshot.formerMembers.length === 0 ? {} : { formerMembers: snapshot.formerMembers }),
           userLastReadSeq: snapshot.userLastReadSeq,
           ...(snapshot.pendingPosts.length === 0 ? {} : { pendingPosts: snapshot.pendingPosts }),
+          ...(snapshot.pins.length === 0 ? {} : { pins: snapshot.pins }),
         };
         const loadedThrough = snapshot.row.lastSeq;
         return Stream.concat(
@@ -1846,11 +1957,19 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (
                 attachments,
               },
             );
+            const pinned =
+              input.pin === true
+                ? yield* pinInTx(sql, channelId, actor, {
+                    messageId,
+                    pinned: true,
+                    at: createdAt,
+                  })
+                : [];
             const result: ChannelPostResult = {
               message: posted.message,
               deliveryHeld: posted.deliveryHeld,
             };
-            return { result, changes: posted.changes };
+            return { result, changes: [...posted.changes, ...pinned] };
           }
           const row = yield* readChannelRow(sql, channelId);
           const { text, tags } = yield* mentionsOf(sql, channelId, actor, input.text);
@@ -1863,6 +1982,16 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (
             createdAt,
             ...(attachments.length > 0 ? { attachments } : {}),
           });
+          // The owner pins it right after accepting it; it is not shown here before that.
+          if (input.pin === true) {
+            yield* enqueue(sql, channelId, {
+              opSeq: 0,
+              kind: "pin",
+              messageId,
+              by: actor,
+              at: createdAt,
+            });
+          }
           const result: ChannelPostResult = {
             message: {
               id: messageId,
@@ -1972,6 +2101,38 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (
       );
     },
   );
+
+  const pinMessage: ChannelService["Service"]["pinMessage"] = Effect.fn(
+    "ChannelService.pinMessage",
+  )(function* (actor, input) {
+    const { channelId } = input.channel;
+    const at = yield* now;
+    return yield* commit("Could not change the pin.", channelId, (sql) =>
+      Effect.gen(function* () {
+        const { owned } = yield* resolveChannel(sql, input.channel);
+        yield* requireActorMember(sql, channelId, actor);
+        const messageId =
+          typeof input.message === "number"
+            ? yield* messageIdAt(sql, channelId, input.message)
+            : input.message;
+        const changes = yield* pinInTx(sql, channelId, actor, {
+          messageId,
+          pinned: input.pinned,
+          at,
+        });
+        if (owned || changes.length === 0) return { result: undefined, changes };
+        yield* enqueue(sql, channelId, {
+          opSeq: 0,
+          kind: "pin",
+          messageId,
+          by: actor,
+          ...(input.pinned ? {} : { remove: true }),
+          at,
+        });
+        return { result: undefined, changes: [...changes, { _tag: "sync" } as const] };
+      }),
+    );
+  });
 
   const update: ChannelService["Service"]["update"] = Effect.fn("ChannelService.update")(
     function* (actor, input) {
@@ -2347,6 +2508,7 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (
         more: newest !== undefined && newest < row.lastSeq,
         members: yield* readMembers(sql, channelId),
         formerMembers: yield* readFormerMembers(sql, channelId),
+        pins: yield* readPins(sql, channelId),
       };
     }).pipe(storageError("Could not read the channel's messages.", channelId));
     return { ...read, members: yield* Effect.forEach(read.members, withCurrentTitle) };
@@ -2969,6 +3131,26 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (
           }),
         ),
         formerMembers: yield* readFormerMembers(sql, channelId),
+        pins: yield* Effect.forEach(
+          yield* sql<{
+            readonly messageId: string;
+            readonly pinnedByJson: string;
+            readonly pinnedAt: string;
+          }>`
+            SELECT message_id AS "messageId", pinned_by_json AS "pinnedByJson",
+              pinned_at AS "pinnedAt"
+            FROM channel_pins WHERE channel_id = ${channelId}
+            ORDER BY pinned_at, rowid
+          `,
+          (pin) =>
+            decodeParticipant(pin.pinnedByJson).pipe(
+              Effect.map((by) => ({
+                messageId: ChannelMessageId.make(pin.messageId),
+                by,
+                at: pin.pinnedAt,
+              })),
+            ),
+        ),
       },
       messages: yield* syncMessages(sql, channelId, [...amended, ...sent]),
       ...(more ? {} : { revision: row.revision }),
@@ -3433,6 +3615,48 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (
     return moved;
   });
 
+  /**
+   * As mirror: makes the channel's pins the owner's, with `pending` (this mirror's unacknowledged
+   * pins and unpins) laid on top. An owner too old for pins sends none and keeps none.
+   */
+  const syncPinsInTx = Effect.fnUntraced(function* (
+    sql: SqlClient.SqlClient,
+    channelId: ChannelId,
+    owners: NonNullable<NonNullable<ChannelSyncOwned["state"]>["pins"]>,
+    pending: ReadonlyArray<Extract<ChannelSyncOp, { readonly kind: "pin" }>>,
+  ) {
+    const wanted = new Map<string, { readonly by: ChannelParticipant; readonly at: string }>();
+    for (const pin of owners) wanted.set(pin.messageId, { by: pin.by, at: pin.at });
+    for (const op of pending) {
+      if (op.remove === true) wanted.delete(op.messageId);
+      else if (!wanted.has(op.messageId)) wanted.set(op.messageId, { by: op.by, at: op.at });
+    }
+    const held = yield* sql<{ readonly messageId: string; readonly pinnedAt: string }>`
+      SELECT message_id AS "messageId", pinned_at AS "pinnedAt" FROM channel_pins
+      WHERE channel_id = ${channelId}
+    `;
+    for (const row of held) {
+      const want = wanted.get(row.messageId);
+      if (want?.at === row.pinnedAt) {
+        wanted.delete(row.messageId);
+        continue;
+      }
+      if (want === undefined) {
+        yield* sql`
+          DELETE FROM channel_pins WHERE channel_id = ${channelId} AND message_id = ${row.messageId}
+        `;
+      }
+    }
+    for (const [messageId, { by, at }] of wanted) {
+      yield* sql`
+        INSERT INTO channel_pins (channel_id, message_id, pinned_by_json, pinned_at)
+        VALUES (${channelId}, ${messageId}, ${yield* encodeParticipant(by)}, ${at})
+        ON CONFLICT DO UPDATE SET pinned_by_json = excluded.pinned_by_json,
+          pinned_at = excluded.pinned_at
+      `;
+    }
+  });
+
   /** Files of a message that just arrived without them: this side will ask for them. */
   const expectFilesInTx = Effect.fnUntraced(function* (
     sql: SqlClient.SqlClient,
@@ -3485,6 +3709,7 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (
         changes.push(...(yield* dropInTx(sql, channelId, peer.environmentId)));
       return;
     }
+    const pinsBefore = pinsKey(yield* readPins(sql, channelId));
     const acknowledged = yield* sql<{ readonly opJson: string }>`
       DELETE FROM channel_outbox WHERE channel_id = ${channelId} AND op_seq <= ${delta.opsThrough}
       RETURNING op_json AS "opJson"
@@ -3521,11 +3746,13 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (
     const joining = new Set<string>();
     const leaving = new Set<string>();
     const reacting: Array<Extract<ChannelSyncOp, { readonly kind: "react" }>> = [];
+    const pinning: Array<Extract<ChannelSyncOp, { readonly kind: "pin" }>> = [];
     for (const row of pendingOps) {
       const op = yield* decodeOp(row.opJson);
       if (op.kind === "join") joining.add(memberKey(op.member));
       if (op.kind === "remove") leaving.add(memberKey(op.member));
       if (op.kind === "react") reacting.push(op);
+      if (op.kind === "pin") pinning.push(op);
     }
     const before = new Map(
       (yield* sql<MemberRow>`
@@ -3746,6 +3973,10 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (
         },
       });
     }
+    yield* syncPinsInTx(sql, channelId, state.pins ?? [], pinning);
+    if (pinsKey(yield* readPins(sql, channelId)) !== pinsBefore) {
+      changes.push(yield* pinsChanged(sql, channelId));
+    }
     yield* sql`
       UPDATE channels SET
         last_seq = (SELECT COALESCE(MAX(seq), 0) FROM channel_messages
@@ -3900,6 +4131,18 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (
             remove: op.remove === true,
             at: op.at,
             owned: true,
+          })),
+        );
+        return;
+      }
+      case "pin": {
+        yield* speaksFor(op.by);
+        yield* requireActorMember(sql, channelId, op.by);
+        changes.push(
+          ...(yield* pinInTx(sql, channelId, op.by, {
+            messageId: op.messageId,
+            pinned: op.remove !== true,
+            at: op.at,
           })),
         );
         return;
@@ -4092,6 +4335,7 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (
     post,
     amend,
     react,
+    pinMessage,
     update,
     setArchived,
     inviteMember,

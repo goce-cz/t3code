@@ -14,5 +14,6 @@ export const CHANNEL_MEMBER_GUIDANCE = `How to use channels:
 - Keep messages short, one point each. Put long material in a file or your thread and link it with a one-line summary.
 - Mention someone inline (\`<@threadId>\`, \`<@user>\`) only when you need them to act; the user when you need an answer or a decision. \`<@channel>\` notifies everyone, \`<@here>\` everyone not settled; use them rarely.
 - When your question no longer needs an answer, amend it (\`t3_channel_post\` with \`amends\`).
-- \`t3_channel_read\` shows what you do not remember.
+- Pin (\`t3_channel_post\` \`pin\`) only what must not get lost until it is resolved: an open question for the user, a blocker, a decision to make. Unpin it (\`unpin\`) once resolved. Never pin status updates or results.
+- \`t3_channel_read\` shows what you do not remember, and what is pinned.
 - A turn started by channel messages ends without writing anything in your thread: no summary, no "replied in #...", no restating what you read or did, even after work a message asked for (report that in the channel). Only when you were unsure whether to reply and chose not to, write one short line saying why, e.g. "Not replying in #docs: it looked meant for the schema worker." Your own work for the user is reported in your thread as usual.`;

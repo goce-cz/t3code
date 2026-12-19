@@ -504,6 +504,7 @@ import {
 import {
   ChannelAmendInput,
   ChannelReactInput,
+  ChannelPinMessageInput,
   ChannelCreateInput,
   ChannelError,
   ChannelHistoryInput,
@@ -755,6 +756,7 @@ export const WS_METHODS = {
   channelsPost: "channels.post",
   channelsAmend: "channels.amend",
   channelsReact: "channels.react",
+  channelsPinMessage: "channels.pinMessage",
   channelsUpdate: "channels.update",
   channelsSetMuted: "channels.setMuted",
   channelsSetPinned: "channels.setPinned",
@@ -2826,6 +2828,11 @@ const WsChannelsReactRpc = Rpc.make(WS_METHODS.channelsReact, {
   error: ChannelRpcError,
 });
 
+const WsChannelsPinMessageRpc = Rpc.make(WS_METHODS.channelsPinMessage, {
+  payload: ChannelPinMessageInput,
+  error: ChannelRpcError,
+});
+
 const WsChannelsUpdateRpc = Rpc.make(WS_METHODS.channelsUpdate, {
   payload: ChannelUpdateInput,
   success: ChannelShell,
@@ -3052,6 +3059,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsChannelsRemoveMemberRpc,
   WsChannelsReleaseHoldRpc,
   WsChannelsReactRpc,
+  WsChannelsPinMessageRpc,
   WsWebPushGetPublicKeyRpc,
   WsWebPushSubscribeRpc,
   WsWebPushUnsubscribeRpc,

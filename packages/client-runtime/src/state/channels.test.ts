@@ -18,6 +18,7 @@ import {
   channelMentionChip,
   channelMemberTitle,
   channelMessageDisplay,
+  channelMessagePreview,
   EMPTY_CHANNEL_DRAFT_MENTIONS,
   inviteChannelReference,
   withChannelMentionChip,
@@ -263,6 +264,45 @@ describe("reduceChannelStream", () => {
     expect([state?.formerMembers, channelMemberTitle(state!, a)]).toEqual([[], "Back"]);
   });
 
+  it("keeps the pins and their messages current, in the window or not", () => {
+    const pinOf = (held: ChannelMessage) => ({
+      message: held,
+      pinnedBy: { kind: "user" as const },
+      pinnedAt: "2026-12-02T00:00:00.000Z",
+    });
+    let state: ChannelViewState | null = reduceChannelStream(null, {
+      type: "snapshot",
+      messages: [message(5)],
+      before: 5,
+      members: [],
+      userLastReadSeq: 0,
+      pins: [pinOf(message(2))],
+    });
+    expect(state?.pins.map((pin) => pin.message.seq)).toEqual([2]);
+    state = reduceChannelStream(state, {
+      type: "pins.changed",
+      pins: [pinOf(message(5)), pinOf(message(2))],
+    });
+    const amendment = { text: "fixed", amendedAt: "2026-12-03T00:00:00.000Z" };
+    state = reduceChannelStream(state, {
+      type: "message.amended",
+      message: message(2, { amendment }),
+    });
+    const check = [{ kind: "check" as const, by: [{ kind: "user" as const }] }];
+    state = reduceChannelStream(state, {
+      type: "reactions.changed",
+      messageId: message(5).id,
+      seq: 5,
+      reactions: check,
+    });
+    expect(state?.pins.map((pin) => [pin.message.amendment?.text, pin.message.reactions])).toEqual([
+      [undefined, check],
+      ["fixed", undefined],
+    ]);
+    state = reduceChannelStream(state, { type: "pins.changed", pins: [] });
+    expect(state?.pins).toEqual([]);
+  });
+
   it("takes a reaction's delivery to its author as it changes", () => {
     const reviewer = { kind: "agent" as const, environmentId, threadId: ThreadId.make("r") };
     let state: ChannelViewState | null = snapshot([message(1)]);
@@ -296,6 +336,17 @@ describe("channelMessageDisplay", () => {
       editedAt: at,
       withdrawn: true,
     });
+  });
+});
+
+describe("channelMessagePreview", () => {
+  it("gives the first line as plain text with mentions named", () => {
+    const nameOf = (target: { readonly kind: string }) =>
+      target.kind === "user" ? "@you" : "@someone";
+    expect(channelMessagePreview("\n## <@user> Ship **Friday**?\nDetails follow.", nameOf)).toBe(
+      "@you Ship Friday?",
+    );
+    expect(channelMessagePreview("- `migrate` first", nameOf)).toBe("migrate first");
   });
 });
 

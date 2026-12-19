@@ -10,6 +10,7 @@ import {
   type ChannelMessage,
   type ChannelMessageId,
   type ChannelMessagesPage,
+  type ChannelPin,
   type ChannelReaction,
   type ChannelRef,
   type ChannelShell,
@@ -142,6 +143,21 @@ export interface ChannelViewState {
   readonly reactions: ReadonlyMap<ChannelMessageId, ReadonlyArray<ChannelReaction>>;
   /** The user's posts a mirror queued for the channel's owner, oldest first. */
   readonly pendingPosts: ReadonlyArray<ChannelMessage>;
+  /** Pinned messages, newest pin first, kept current with their amendments and reactions. */
+  readonly pins: ReadonlyArray<ChannelPin>;
+}
+
+/** `pins` with the pin of `messageId`, if any, changed by `update`. */
+function updatePinned(
+  pins: ReadonlyArray<ChannelPin>,
+  messageId: ChannelMessageId,
+  update: (message: ChannelMessage) => ChannelMessage,
+) {
+  return pins.some((pin) => pin.message.id === messageId)
+    ? pins.map((pin) =>
+        pin.message.id === messageId ? { ...pin, message: update(pin.message) } : pin,
+      )
+    : pins;
 }
 
 function withReactions(
@@ -179,6 +195,7 @@ export function reduceChannelStream(
       amendments: state?.amendments ?? new Map(),
       reactions: state?.reactions ?? new Map(),
       pendingPosts: event.pendingPosts ?? [],
+      pins: event.pins ?? [],
     };
   }
   if (state === null) return state;
@@ -190,29 +207,35 @@ export function reduceChannelStream(
         pendingPosts: state.pendingPosts.filter((pending) => pending.id !== event.message.id),
       };
     case "message.amended": {
+      const pins = updatePinned(state.pins, event.message.id, () => event.message);
       const index = state.messages.findIndex((message) => message.id === event.message.id);
       if (index >= 0) {
         const messages = [...state.messages];
         messages[index] = event.message;
-        return { ...state, messages };
+        return { ...state, messages, pins };
       }
       const amendments = new Map(state.amendments);
       amendments.set(event.message.id, event.message);
       const reactions = new Map(state.reactions);
       reactions.delete(event.message.id);
-      return { ...state, amendments, reactions };
+      return { ...state, amendments, reactions, pins };
     }
     case "reactions.changed": {
+      const pins = updatePinned(state.pins, event.messageId, (message) =>
+        withReactions(message, event.reactions),
+      );
       const index = state.messages.findIndex((message) => message.id === event.messageId);
       if (index >= 0) {
         const messages = [...state.messages];
         messages[index] = withReactions(state.messages[index]!, event.reactions);
-        return { ...state, messages };
+        return { ...state, messages, pins };
       }
       const reactions = new Map(state.reactions);
       reactions.set(event.messageId, event.reactions);
-      return { ...state, reactions };
+      return { ...state, reactions, pins };
     }
+    case "pins.changed":
+      return { ...state, pins: event.pins };
     case "pendingPosts.changed": {
       const posted = new Set(state.messages.map((message) => message.id));
       return {
@@ -542,6 +565,24 @@ export function withLegacyTagMentions(
     isUnknownUnionMember(tag) ? [] : [tag.kind === "user" ? "<@user>" : `<@${tag.threadId}>`],
   );
   return tokens.length === 0 ? text : `${tokens.join(" ")} ${text}`;
+}
+
+/**
+ * A message's first line as plain text, for a one-line preview such as the pinned bar: mentions
+ * read as `nameOf` names them and the commonest Markdown marks are dropped.
+ */
+export function channelMessagePreview(
+  text: string,
+  nameOf: (target: ChannelMentionTarget) => string,
+): string {
+  const plain = splitChannelMentions(text)
+    .map((segment) => (segment.kind === "text" ? segment.text : nameOf(segment.target)))
+    .join("");
+  const line = plain.split("\n").find((candidate) => candidate.trim() !== "") ?? "";
+  return line
+    .replace(/^\s*(?:#{1,6}\s+|[-*+]\s+|>\s*|\d+[.)]\s+)/, "")
+    .replace(/(\*\*|__|`)/g, "")
+    .trim();
 }
 
 /** The context kind of a mention, as a chip in the composer and a link in rendered messages. */
@@ -888,6 +929,12 @@ export function createChannelEnvironmentAtoms<R, E>(
     react: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:channels:react",
       tag: WS_METHODS.channelsReact,
+      scheduler,
+      concurrency: perChannel,
+    }),
+    pinMessage: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:channels:pin-message",
+      tag: WS_METHODS.channelsPinMessage,
       scheduler,
       concurrency: perChannel,
     }),

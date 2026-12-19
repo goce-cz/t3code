@@ -477,6 +477,48 @@ it.layer(layer)("ChannelDeliveryReactor", (it) => {
     }),
   );
 
+  it.effect("a pin wakes no one and does not count toward the fuse", () =>
+    Effect.gen(function* () {
+      const { channels, channel, deliverAll } = yield* setUp(["pin-a", "pin-b"]);
+      // Pinned when posted, it arrives as the plain message it is.
+      const asked = yield* channels.post(agent("pin-a"), {
+        channel,
+        text: "<@user> Which region?",
+        pin: true,
+      });
+      yield* deliverAll;
+      assert.strictEqual(sentTo("pin-b").length, 1);
+      assert.include(sentTo("pin-b")[0]?.text ?? "", "Which region?");
+      sends.length = 0;
+
+      yield* channels.pinMessage(agent("pin-b"), {
+        channel,
+        message: asked.message.seq,
+        pinned: false,
+      });
+      yield* channels.pinMessage(user, { channel, message: asked.message.id, pinned: true });
+      yield* deliverAll;
+      assert.deepStrictEqual(sends, []);
+
+      const postAs = (threadId: string, count: number) =>
+        Effect.forEach(Array.from({ length: count }), () =>
+          channels.post(agent(threadId), { channel, text: "reply" }),
+        );
+      const replies = yield* postAs("pin-a", 18);
+      for (const reply of replies) {
+        yield* channels.pinMessage(agent("pin-b"), {
+          channel,
+          message: reply.message.id,
+          pinned: true,
+        });
+      }
+      const [shell] = yield* channels.memberChannels(member("pin-a"));
+      assert.isFalse(shell?.shell.deliveryHeld);
+      const [last] = yield* postAs("pin-a", 1);
+      assert.isTrue(last?.deliveryHeld);
+    }),
+  );
+
   it.effect("a retry after a crash replays the committed delivery instead of sending again", () =>
     Effect.gen(function* () {
       const { channels, channel, reactor, markerOf } = yield* setUp(["retry-a", "retry-b"]);

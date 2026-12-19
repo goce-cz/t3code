@@ -9,7 +9,14 @@ import {
   type ChannelReaction,
 } from "@t3tools/contracts";
 import { select, useGT } from "gt-react";
-import { CheckIcon, ThumbsDownIcon, ThumbsUpIcon, type LucideIcon } from "lucide-react";
+import {
+  CheckIcon,
+  PinIcon,
+  PinOffIcon,
+  ThumbsDownIcon,
+  ThumbsUpIcon,
+  type LucideIcon,
+} from "lucide-react";
 
 import { cn } from "~/lib/utils";
 import { Button } from "../ui/button";
@@ -113,17 +120,26 @@ export function ChannelReactionPills(props: {
   );
 }
 
-/** The three reactions, offered while the pointer is over a message or focus is inside it. */
+/**
+ * The three reactions and pin or unpin, offered while the pointer is over a message or focus is
+ * inside it. Touch screens and narrow windows get the message's actions button instead.
+ */
 export function ChannelReactionPicker(props: {
   readonly reactions: ReadonlyArray<ChannelReaction>;
   readonly onToggle: ChannelReactionToggle;
+  /** Whether the message is pinned. */
+  readonly pinned?: boolean | undefined;
+  /** Absent where the message cannot be pinned. */
+  readonly onTogglePin?: (() => void) | undefined;
 }) {
   const gt = useGT();
+  const pinLabel = props.pinned ? gt`Unpin from channel` : gt`Pin to channel`;
+  const PinToggleIcon = props.pinned ? PinOffIcon : PinIcon;
   return (
     <div
       role="toolbar"
       aria-label={gt`React to this message`}
-      className="absolute end-2 top-1 z-10 flex gap-0.5 rounded-md border bg-popover p-0.5 opacity-0 shadow-xs transition-opacity group-hover/message:opacity-100 focus-within:opacity-100"
+      className="absolute end-2 top-1 z-10 flex gap-0.5 rounded-md border bg-popover p-0.5 opacity-0 shadow-xs transition-opacity group-hover/message:opacity-100 focus-within:opacity-100 max-sm:hidden pointer-coarse:hidden"
     >
       {ChannelReactionKind.literals.map((kind) => {
         const Icon = REACTION_ICONS[kind];
@@ -159,6 +175,24 @@ export function ChannelReactionPicker(props: {
           </SharedTooltipTrigger>
         );
       })}
+      {props.onTogglePin === undefined ? null : (
+        <SharedTooltipTrigger
+          label={pinLabel}
+          side="top"
+          render={
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-micro"
+              aria-label={pinLabel}
+              aria-pressed={props.pinned === true}
+              onClick={props.onTogglePin}
+            />
+          }
+        >
+          <PinToggleIcon aria-hidden />
+        </SharedTooltipTrigger>
+      )}
     </div>
   );
 }

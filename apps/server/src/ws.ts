@@ -4010,6 +4010,15 @@ const layerWsRpc = (
                 ),
               ),
             ),
+          [WS_METHODS.channelsPinMessage]: (input) =>
+            Effect.annotateCurrentSpan({ "channel.id": input.channel.channelId }).pipe(
+              Effect.andThen(
+                channels.pinMessage(
+                  { kind: "user" },
+                  { channel: input.channel, message: input.messageId, pinned: input.pinned },
+                ),
+              ),
+            ),
           [WS_METHODS.channelsUpdate]: (input) =>
             Effect.annotateCurrentSpan({ "channel.id": input.channel.channelId }).pipe(
               Effect.andThen(channels.update({ kind: "user" }, input)),

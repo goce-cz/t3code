@@ -1,10 +1,17 @@
-import { EnvironmentId, ThreadId, type ChannelMember } from "@t3tools/contracts";
+import {
+  ChannelMessageId,
+  EnvironmentId,
+  ThreadId,
+  type ChannelMember,
+  type ChannelPin,
+} from "@t3tools/contracts";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { render } from "../../../test/render";
 import { SharedTooltipProvider } from "../ui/shared-tooltip";
+import { ChannelPinnedBar } from "./ChannelPinnedBar";
 import { ChannelReactionPicker, ChannelReactionPills } from "./ChannelReactions";
 
 const environmentId = EnvironmentId.make("environment-local");
@@ -29,6 +36,7 @@ const reactions = [
 ];
 
 it("shows a pill per kind with who reacted, and toggles the user's own", async () => {
+  await page.viewport(1024, 700);
   const onToggle = vi.fn();
   await using screen = await render(
     <SharedTooltipProvider>
@@ -65,4 +73,74 @@ it("shows a pill per kind with who reacted, and toggles the user's own", async (
     ["check", true],
     ["thumbs_down", false],
   ]);
+});
+
+it("pins from the picker, and lists the pins in a bar that opens and unpins them", async () => {
+  await page.viewport(375, 700);
+  const onTogglePin = vi.fn();
+  const onOpen = vi.fn();
+  const onUnpin = vi.fn();
+  const pin = (seq: number, text: string, author: ChannelPin["message"]["author"]): ChannelPin => ({
+    message: {
+      id: ChannelMessageId.make(`message-${seq}`),
+      seq,
+      author,
+      text,
+      tags: [],
+      createdAt: "2026-12-18T10:00:00.000Z",
+      ...(seq === 2 ? { reactions } : {}),
+    },
+    pinnedBy: { kind: "user" },
+    pinnedAt: "2026-12-18T11:00:00.000Z",
+  });
+  const pins = [
+    pin(2, "<@user> Drop the `nickname` column?\nIt cannot be undone.", {
+      kind: "agent",
+      environmentId,
+      threadId: reviewer.threadId,
+    }),
+    pin(1, "Blocked on CI.", { kind: "user" }),
+  ];
+  await using screen = await render(
+    <SharedTooltipProvider>
+      <ChannelPinnedBar
+        pins={pins}
+        names={{ members: [reviewer], formerMembers: [] }}
+        timestampFormat="24-hour"
+        canEdit
+        onOpen={onOpen}
+        onUnpin={onUnpin}
+        onReact={vi.fn()}
+      />
+      <div className="group/message relative min-h-20 p-4 sm:p-20">
+        <ChannelReactionPicker
+          reactions={[]}
+          onToggle={vi.fn()}
+          pinned={false}
+          onTogglePin={onTogglePin}
+        />
+      </div>
+    </SharedTooltipProvider>,
+  );
+
+  // Collapsed: the count and the newest pin's first line, mentions named.
+  const summary = screen.getByRole("button", { name: /2 pinned/ });
+  expect(summary.element().textContent).toBe("2 pinned@you Drop the nickname column?");
+  await expect.element(summary).toHaveAttribute("aria-expanded", "false");
+  await userEvent.click(summary);
+  await expect.element(screen.getByText("Reviewer", { exact: true })).toBeVisible();
+  await expect.element(screen.getByText("Blocked on CI.")).toBeVisible();
+  await userEvent.click(screen.getByText("Blocked on CI."));
+  const unpins = screen.getByRole("button", { name: "Unpin from channel" });
+  await userEvent.click(unpins.first());
+  expect(onOpen.mock.calls.map(([opened]) => opened.message.seq)).toEqual([1]);
+  expect(onUnpin.mock.calls.map(([unpinned]) => unpinned.message.seq)).toEqual([2]);
+
+  // At phone width the hover picker gives way to the message's actions button.
+  await expect
+    .element(screen.getByRole("toolbar", { name: "React to this message" }))
+    .not.toBeInTheDocument();
+  await page.viewport(1024, 700);
+  await userEvent.click(screen.getByRole("button", { name: "Pin to channel" }));
+  expect(onTogglePin).toHaveBeenCalledTimes(1);
 });

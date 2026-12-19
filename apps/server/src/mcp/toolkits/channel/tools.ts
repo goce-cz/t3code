@@ -75,7 +75,7 @@ const CreateTool = Tool.make("t3_channel_create", {
 // Readonly like send_to_user: it only talks, so plan mode may ask its questions here.
 const PostTool = Tool.make("t3_channel_post", {
   description:
-    "Post to a channel; its people see only posts, not your thread. Reply when a message is for you; never just acknowledge or thank. Short, one point; link long material. Mention inline to notify: `<@threadId>` a member, `<@user>` the user (an answer or decision), `<@channel>` everyone, `<@here>` everyone not settled, rarely. `amends`: your earlier message's id, e.g. a question no longer needing an answer; it notifies no one new. `react` (text optional): `check` on a message whose request you did, instead of posting done; `thumbs_down` for not me on a question to all; never on a reaction; `remove` undoes.",
+    "Post to a channel; its people see only posts, not your thread. Reply when a message is for you; never just acknowledge or thank. Short, one point; link long material. Mention inline to notify: `<@threadId>` a member, `<@user>` the user (an answer or decision), `<@channel>` everyone, `<@here>` everyone not settled, rarely. `amends`: your earlier message's id, e.g. a question no longer needing an answer; it notifies no one new. `react` (text optional): `check` on a message whose request you did, instead of posting done; `thumbs_down` for not me on a question to all; never on a reaction; `remove` undoes. `pin`: true pins this post, a seq pins that message; `unpin`: a seq. Pin only what must not get lost until resolved (a question for the user, a blocker, a decision); unpin once resolved; never status updates.",
   parameters: Schema.Struct({
     channel: ChannelId,
     text: Schema.optional(Schema.String.check(Schema.isMaxLength(100_000))),
@@ -87,6 +87,8 @@ const PostTool = Tool.make("t3_channel_post", {
         remove: Schema.optional(Schema.Boolean),
       }),
     ),
+    pin: Schema.optional(Schema.Union([Schema.Literal(true), NonNegativeInt])),
+    unpin: Schema.optional(NonNegativeInt),
   }),
   success: Schema.Struct({
     messageId: Schema.optional(ChannelMessageId),
@@ -105,7 +107,7 @@ const PostTool = Tool.make("t3_channel_post", {
 
 const ReadTool = Tool.make("t3_channel_read", {
   description:
-    "No `channel`: your channels and unread counts. With one: its newest messages; `unread` for those after your read marker; `before` (a seq) pages back.",
+    "No `channel`: your channels and unread counts. With one: its pinned and newest messages; `unread` for those after your read marker; `before` (a seq) pages back.",
   parameters: Schema.Struct({
     channel: Schema.optional(ChannelId),
     unread: Schema.optional(Schema.Boolean),
@@ -132,6 +134,12 @@ const ReadTool = Tool.make("t3_channel_read", {
       /** Threads that left, named in these messages. */
       left: Schema.optional(
         Schema.Array(Schema.Struct({ threadId: ThreadId, title: Schema.String })),
+      ),
+      /** Pinned messages, newest pin first: what is still open. */
+      pinned: Schema.optional(
+        Schema.Array(
+          Schema.Struct({ seq: NonNegativeInt, from: Schema.String, text: Schema.String }),
+        ),
       ),
       messages: Schema.Array(ChannelToolMessage),
       /** Pass as `before` for older messages. */

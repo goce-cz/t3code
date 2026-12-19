@@ -8,6 +8,7 @@ import {
   channelReaderStanding,
   channelMessageDisplay,
   messageTagsUser,
+  reactionByUser,
   withLegacyTagMentions,
   type ChannelMentionTarget,
   type ChannelViewState,
@@ -17,15 +18,21 @@ import {
   type ChannelFormerMember,
   type ChannelMember,
   type ChannelMemberRef,
+  ChannelReactionKind,
   type ChannelMessage,
-  type ChannelReactionKind,
+  type ChannelMessageId,
+  type ContextMenuItem,
   type EnvironmentId,
 } from "@t3tools/contracts";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
-import { T, useGT, useMessages } from "gt-react";
+import { select, T, useGT, useMessages } from "gt-react";
+import { EllipsisIcon, PinIcon } from "lucide-react";
+import { useEffect, useEffectEvent, useRef, type MouseEvent } from "react";
 
+import { contextMenuSourceOf } from "~/contextMenuSource";
 import { useSideThreadTrigger } from "~/hooks/useSideThreadTrigger";
 import { cn } from "~/lib/utils";
+import { readLocalApi } from "~/localApi";
 import { useQuietThreadShell } from "~/state/entities";
 import { formatChatTimestampTooltip, formatDayAwareTimestamp } from "../../timestampFormat";
 import ChatMarkdown from "../ChatMarkdown";
@@ -44,6 +51,14 @@ export type ChannelReactHandler = (
   mine: boolean,
 ) => void;
 
+export type ChannelPinHandler = (message: ChannelMessage, pinned: boolean) => void;
+
+/** A message to bring into view and briefly highlight; a new `nonce` asks again. */
+export interface ChannelMessageReveal {
+  readonly messageId: ChannelMessageId;
+  readonly nonce: number;
+}
+
 export function ChannelMessageList(props: {
   readonly environmentId: EnvironmentId;
   readonly channelId: string;
@@ -56,6 +71,10 @@ export function ChannelMessageList(props: {
   readonly deliveryHeld: boolean;
   readonly canReact: boolean;
   readonly onReact: ChannelReactHandler;
+  /** Ids of the pinned messages. */
+  readonly pinnedIds: ReadonlySet<ChannelMessageId>;
+  readonly onPin: ChannelPinHandler;
+  readonly reveal: ChannelMessageReveal | null;
   readonly canLoadOlder: boolean;
   readonly loadingOlder: boolean;
   readonly onLoadOlder: () => void;
@@ -77,7 +96,20 @@ export function ChannelMessageList(props: {
             (pending) => !props.messages.some((message) => message.id === pending.id),
           ),
         ];
+  const listRef = useRef<LegendListRef | null>(null);
+  const revealIndex =
+    props.reveal === null ? -1 : rows.findIndex((row) => row.id === props.reveal?.messageId);
+  const scrollToReveal = useEffectEvent(() => {
+    if (revealIndex < 0) return;
+    void listRef.current?.scrollToIndex({ index: revealIndex, viewPosition: 0.3, animated: true });
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- scrolls the virtual list to a pinned message once its row is loaded
+  useEffect(() => {
+    scrollToReveal();
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- runs for each request and again when older history brings the row in
+  }, [props.reveal?.nonce, revealIndex]);
   const attachList = (list: LegendListRef | null) => {
+    listRef.current = list;
     if (!list) return;
     const state = list.getState();
     onAtEndChange(state.isAtEnd);
@@ -103,6 +135,8 @@ export function ChannelMessageList(props: {
         deliveryHeld: props.deliveryHeld,
         pendingIds,
         canReact: props.canReact,
+        pinnedIds: props.pinnedIds,
+        revealed: props.reveal?.messageId,
       }}
       keyExtractor={(message) => message.id}
       estimatedItemSize={72}
@@ -148,6 +182,9 @@ export function ChannelMessageList(props: {
           pending={pendingIds.has(item.id)}
           canReact={props.canReact && !pendingIds.has(item.id)}
           onReact={props.onReact}
+          pinned={props.pinnedIds.has(item.id)}
+          onPin={props.onPin}
+          highlighted={props.reveal?.messageId === item.id}
           latestSeq={latestSeq}
           deliveryHeld={props.deliveryHeld}
           timestampFormat={props.timestampFormat}
@@ -169,6 +206,9 @@ function ChannelMessageRow(props: {
   readonly pending: boolean;
   readonly canReact: boolean;
   readonly onReact: ChannelReactHandler;
+  readonly pinned: boolean;
+  readonly onPin: ChannelPinHandler;
+  readonly highlighted: boolean;
   readonly latestSeq: number;
   readonly deliveryHeld: boolean;
   readonly timestampFormat: TimestampFormat;
@@ -214,6 +254,48 @@ function ChannelMessageRow(props: {
       : display.withdrawn
         ? gt`Withdrawn ${{ time: editedAt }}`
         : gt`Edited ${{ time: editedAt }}`;
+  const canPin = props.canReact && !display.withdrawn;
+  const togglePin = () => props.onPin(message, !props.pinned);
+  const react = (kind: ChannelReactionKind, mine: boolean) => props.onReact(message, kind, mine);
+  // Hover reveals the picker; touch screens and narrow windows get this menu instead.
+  const openActions = (event: MouseEvent<HTMLButtonElement>) => {
+    const api = readLocalApi();
+    if (!api) return;
+    const rect = event.currentTarget.getBoundingClientRect();
+    const reactions = message.reactions ?? [];
+    const items: ContextMenuItem<ChannelReactionKind | "pin">[] = [
+      ...ChannelReactionKind.literals.map((kind) => ({
+        id: kind,
+        label: gt`${select(
+          { kind },
+          {
+            thumbs_up: "Thumbs up",
+            check: "Check mark",
+            thumbs_down: "Thumbs down",
+            other: "React",
+          },
+        )}`,
+        checked: reactions.some((reaction) => reaction.kind === kind && reactionByUser(reaction)),
+      })),
+      ...(canPin
+        ? [
+            {
+              id: "pin" as const,
+              label: props.pinned ? gt`Unpin from channel` : gt`Pin to channel`,
+              icon: props.pinned ? "pin-off" : "pin",
+              separatorBefore: true,
+            },
+          ]
+        : []),
+    ];
+    void api.contextMenu
+      .show(items, { x: rect.left, y: rect.bottom + 4 }, contextMenuSourceOf(event))
+      .then((clicked) => {
+        if (clicked === null) return;
+        if (clicked === "pin") togglePin();
+        else react(clicked, items.find((item) => item.id === clicked)?.checked === true);
+      });
+  };
   const openAgent = agent
     ? trigger((intent) => props.onOpenMember(agent, intent), {
         panel: agent.environmentId === props.environmentId,
@@ -225,6 +307,8 @@ function ChannelMessageRow(props: {
         className={cn(
           "group/message relative flex gap-3 rounded-lg px-2 py-2",
           tagsUser && "bg-warning/5",
+          props.highlighted && "bg-info/12",
+          props.canReact && "max-sm:pe-9 pointer-coarse:pe-9",
           props.pending && "opacity-60",
         )}
       >
@@ -276,6 +360,20 @@ function ChannelMessageRow(props: {
                 m,
               )}
             </time>
+            {props.pinned ? (
+              <SharedTooltipTrigger
+                label={gt`Pinned to the channel`}
+                side="top"
+                render={
+                  <span
+                    aria-label={gt`Pinned to the channel`}
+                    className="shrink-0 self-center text-muted-foreground"
+                  />
+                }
+              >
+                <PinIcon aria-hidden className="size-3" />
+              </SharedTooltipTrigger>
+            ) : null}
             {editedLabel === null || display.withdrawn ? null : (
               <SharedTooltipTrigger
                 label={editedLabel}
@@ -321,14 +419,27 @@ function ChannelMessageRow(props: {
             reactions={message.reactions ?? []}
             names={props.names}
             canReact={props.canReact}
-            onToggle={(kind, mine) => props.onReact(message, kind, mine)}
+            onToggle={react}
           />
         </div>
         {props.canReact ? (
-          <ChannelReactionPicker
-            reactions={message.reactions ?? []}
-            onToggle={(kind, mine) => props.onReact(message, kind, mine)}
-          />
+          <>
+            <ChannelReactionPicker
+              reactions={message.reactions ?? []}
+              onToggle={react}
+              pinned={props.pinned}
+              onTogglePin={canPin ? togglePin : undefined}
+            />
+            <button
+              type="button"
+              aria-label={gt`Message actions`}
+              aria-haspopup="menu"
+              className="absolute end-1 top-1 hidden size-7 cursor-pointer items-center justify-center rounded-md text-muted-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring max-sm:flex pointer-coarse:flex"
+              onClick={openActions}
+            >
+              <EllipsisIcon aria-hidden className="size-4" />
+            </button>
+          </>
         ) : null}
         {props.readers ? (
           <div className="flex shrink-0 -space-x-1 self-end">

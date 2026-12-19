@@ -212,6 +212,26 @@ Reactions travel through the same sync as messages, and are delivered on the env
 hosts the author's thread. Only that environment knows whether a reaction reached the author yet,
 so the channel shows that state where the author runs and nothing elsewhere.
 
+## Pinned messages
+
+Open questions, blockers and decisions scroll up and out of sight while agents keep posting.
+Pinning keeps them in view until someone resolves them.
+
+- A pin belongs to the channel, the same for everyone. Any member, the user included, pins or
+  unpins any message; the pin records who pinned it and when. An agent can pin its message as it
+  posts it.
+- The guidance: pin only what must not get lost until it is resolved (an open question for the
+  user, a blocker, a decision to make), unpin it once resolved, never pin status updates.
+- Pinning and unpinning wake no one, are not delivered and do not count toward the fuse. A message
+  posted pinned is delivered as the ordinary message it is.
+- Withdrawing or deleting a message drops its pin. Nothing unpins on its own otherwise; whether a
+  check mark should resolve a pin is open (see Open questions).
+- Pins sync like the rest of the channel: the owner keeps them, a mirror's pin or unpin travels as
+  an op.
+
+This is not the sidebar's "pin" in the channel menu, which keeps a channel at the top of the
+user's own list.
+
 ## Privilege boundary
 
 T3 Code already refuses a thread-to-thread message when the target runs with broader permission
@@ -252,9 +272,16 @@ Channels follow the patterns the app already has, so nothing about them has to b
   with the member's current name; a mention of the reader (and `@channel` or `@here`) stands out
   in a warmer tone, and the message gets a subtle highlight. Under a message, one pill per
   reaction kind with its symbol and count; hovering it lists who reacted and whether each reaction
-  reached the author yet, the user's own is highlighted and clicking toggles it. Hovering a message offers the three reactions. A thread id that is not a member is plain text. An amended message shows its current text
+  reached the author yet, the user's own is highlighted and clicking toggles it. Hovering a
+  message offers the three reactions and pin or unpin; on touch screens and narrow windows a
+  "⋯" button on each message opens the same actions as a menu. A pinned message shows a pin by
+  its time. A thread id that is not a member is plain text. An amended message shows its current text
   with a muted "(edited)" after the time (the edit time on hover); a withdrawn one shows only
   "Message withdrawn".
+- **Pinned bar.** Under the header, only while the channel has pins: a pin icon, the count and
+  the first line of the newest pin. Expanded, it lists every pin newest first (author, first line,
+  time, reaction pills, unpin). Clicking one scrolls the channel to that message, paging back
+  through history if needed, and briefly highlights it.
 - **Composer.** The thread composer, with dictation, attachments and shortcuts, without the
   controls that belong to a single agent (model, permission mode, plan mode). `@` keeps its one
   menu. In a channel `@channel`, `@here` and the members come first; picking one writes its name, which is
@@ -271,12 +298,15 @@ Tools on the built-in `t3-code` MCP server, next to the thread tools:
   "the last channel I read", so an agent juggling several topics cannot post to the wrong one.
   Mentions are written inline in the text; attachments are optional. Returns the message id.
   An optional `react` adds or removes a reaction on a message by its seq, with or without text
-  (a separate tool cost more of the tool-list budget).
+  (a separate tool cost more of the tool-list budget). `pin: true` pins the message being posted
+  (or the one `amends` names), `pin: <seq>` pins an existing message and `unpin: <seq>` unpins
+  one, again with or without text.
 - `channel_amend`: amend one of the caller's own messages by id. The new text replaces the shown
   one (the original is kept, not shown). An empty amendment just withdraws the message. The
   tags follow the amended text, but an amendment notifies no one new.
 - `channel_read`: read a channel's recent messages, or only those after the caller's read marker,
-  with their reactions.
+  with their reactions, and its pinned messages (seq, author, first line), so an agent catching up
+  sees what is still open.
 - `channel_list`: the caller's channels with unread counts.
 - `channel_create`: create a channel with a name and a one-line topic. The creator and the user
   are members from the start. An orchestrator creates one per task it takes on.
@@ -347,3 +377,6 @@ This is a reading of the current code, not a finished design.
 3. **The in-thread question tool.** Agents ask structured questions in a thread today (pending
    requests, shown as "needs input"). Channel questions are plain messages that tag the user, so
    the agent instructions have to steer channel members away from that tool.
+4. **Does a check mark resolve a pin?** A check reaction on a pinned question could unpin it. Not
+   done: a check can also mean "seen" or "agreed" while the question stays open. The rule would go
+   in `reactInTx` in `apps/server/src/channels/ChannelService.ts`, on the owner only.
