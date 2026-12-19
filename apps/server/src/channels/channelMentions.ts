@@ -3,6 +3,8 @@ import {
   type ChannelMessage,
   type ChannelParticipant,
   channelMentionPattern,
+  channelThreadWatched,
+  UnknownUnionMember,
 } from "@t3tools/contracts";
 
 const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -115,4 +117,40 @@ export function channelReplyAnnotation(
 ): string {
   const target = channelReplyTarget(message, root, reader);
   return target === undefined ? "" : ` ↳ reply to ${target}`;
+}
+
+/** Whether `participant` is `member`'s thread. */
+export const isChannelMember = (participant: ChannelMessage["author"], member: ChannelMemberRef) =>
+  !(participant instanceof UnknownUnionMember) &&
+  participant.kind === "agent" &&
+  participant.environmentId === member.environmentId &&
+  participant.threadId === member.threadId;
+
+/**
+ * Which messages reach `member`: never its own, and a reply only when it tags the member or the
+ * member watched its thread before it. `threads` holds the replies' whole threads by root id.
+ * `hereTags`: `<@here>` is left for this environment to resolve and tags the member.
+ */
+export function channelRecipient(
+  member: ChannelMemberRef,
+  threads: ReadonlyMap<string, ReadonlyArray<ChannelMessage>>,
+  hereTags: boolean,
+) {
+  const mine = (participant: ChannelMessage["author"]) => isChannelMember(participant, member);
+  const tagsMember = (message: ChannelMessage) =>
+    message.tags.some(mine) ||
+    (hereTags && !mine(message.author) && message.text.includes("<@here>"));
+  const threadOf = (message: ChannelMessage) =>
+    message.replyTo === undefined ? undefined : threads.get(message.replyTo.id);
+  /** Whether the member watched the thread before `seq`: wrote in it or was tagged there. */
+  const watchedBefore = (thread: ReadonlyArray<ChannelMessage>, seq: number) => {
+    const before = thread.filter((message) => message.seq < seq);
+    return channelThreadWatched(before, mine) || before.some(tagsMember);
+  };
+  const forMember = (message: ChannelMessage) => {
+    if (mine(message.author)) return false;
+    const thread = threadOf(message);
+    return thread === undefined || tagsMember(message) || watchedBefore(thread, message.seq);
+  };
+  return { mine, tagsMember, threadOf, watchedBefore, forMember };
 }

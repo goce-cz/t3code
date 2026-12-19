@@ -5,7 +5,6 @@ import {
   type ChannelMessage,
   type ChannelParticipant,
   type ChatAttachment,
-  channelThreadWatched,
   CommandId,
   getProviderAttachmentLimitError,
   MessageId,
@@ -38,7 +37,12 @@ import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import { forkParked } from "../serverActivation.ts";
 import { CHANNEL_MEMBER_GUIDANCE } from "./channelGuidance.ts";
-import { channelReplyAnnotation, channelTextFor } from "./channelMentions.ts";
+import {
+  channelRecipient,
+  channelReplyAnnotation,
+  channelTextFor,
+  isChannelMember,
+} from "./channelMentions.ts";
 import * as Channels from "./ChannelService.ts";
 
 /** Keeps a delivery well under the provider's per-turn input limit; the rest waits a round. */
@@ -86,12 +90,6 @@ function memberHoldsUntagged(
   return memberThreadIsWorking(shell) || shell.settledOverride === "settled";
 }
 
-const isMember = (participant: ChannelParticipant | UnknownUnionMember, member: ChannelMemberRef) =>
-  !(participant instanceof UnknownUnionMember) &&
-  participant.kind === "agent" &&
-  participant.environmentId === member.environmentId &&
-  participant.threadId === member.threadId;
-
 /** How a delivery names a participant: `the user`, `you`, or a member's title and mention token. */
 const nameOf = (
   participant: ChannelParticipant | UnknownUnionMember,
@@ -100,7 +98,7 @@ const nameOf = (
 ) => {
   if (participant instanceof UnknownUnionMember) return participant.value;
   if (participant.kind === "user") return "the user";
-  if (isMember(participant, reader)) return "you";
+  if (isChannelMember(participant, reader)) return "you";
   const title = members.find((candidate) => candidate.threadId === participant.threadId)?.title;
   return title === undefined
     ? `<@${participant.threadId}>`
@@ -204,13 +202,39 @@ const rootIn = (
   return first?.replyTo === undefined ? first : undefined;
 };
 
+const indent = (text: string) => text.replaceAll("\n", "\n  ");
+
+/**
+ * One message as a delivery shows it: `[seq] author ↳ reply to …: text`. `threads` holds the
+ * replies' threads by root id; `delivered` when its files come with it.
+ */
+export function channelMessageLine(
+  reader: ChannelMemberRef,
+  message: ChannelMessage,
+  channel: {
+    readonly threads: ReadonlyMap<string, ReadonlyArray<ChannelMessage>>;
+    readonly named: ReadonlyArray<Pick<ChannelMember, "threadId" | "title">>;
+  },
+  delivered: boolean,
+): string {
+  const text =
+    message.amendment === undefined
+      ? message.text
+      : message.amendment.text === ""
+        ? "(withdrawn)"
+        : `(amended) ${message.amendment.text}`;
+  const attached = attachmentsLine(message, delivered);
+  const body = attached === null ? text : text === "" ? attached : `${text}\n${attached}`;
+  const reply = channelReplyAnnotation(message, rootIn(channel.threads, message), reader);
+  return `[${message.seq}] ${authorOf(message, reader, channel.named)}${reply}: ${indent(channelTextFor(body, reader))}`;
+}
+
 /** The model-facing text of one delivery. */
 export function channelDeliveryText(
   member: ChannelMemberRef,
   channels: ReadonlyArray<DeliveredChannel>,
   truncated: boolean,
 ): string {
-  const indent = (text: string) => text.replaceAll("\n", "\n  ");
   const sections = channels.map(({ pending, messages, invite, reactions, context }) => {
     const lines = [
       `#${pending.name} (${pending.channel.channelId})`,
@@ -218,18 +242,8 @@ export function channelDeliveryText(
     ];
     // Former members are not listed, but what they wrote keeps their names.
     const named = [...pending.members, ...pending.formerMembers];
-    const line = (message: ChannelMessage, delivered: boolean) => {
-      const text =
-        message.amendment === undefined
-          ? message.text
-          : message.amendment.text === ""
-            ? "(withdrawn)"
-            : `(amended) ${message.amendment.text}`;
-      const attached = attachmentsLine(message, delivered);
-      const body = attached === null ? text : text === "" ? attached : `${text}\n${attached}`;
-      const reply = channelReplyAnnotation(message, rootIn(pending.threads, message), member);
-      return `[${message.seq}] ${authorOf(message, member, named)}${reply}: ${indent(channelTextFor(body, member))}`;
-    };
+    const line = (message: ChannelMessage, delivered: boolean) =>
+      channelMessageLine(member, message, { threads: pending.threads, named }, delivered);
     const delivered = (message: ChannelMessage) => {
       const thread = context?.get(message.id);
       if (thread === undefined) return [line(message, true)];
@@ -356,27 +370,14 @@ function planChannelDelivery(
     }
     const reactions = state.working ? [] : entry.reactions;
     used += reactions.length * 200;
-    const mine = (participant: ChannelParticipant | UnknownUnionMember) =>
-      isMember(participant, member);
     // A channel owned elsewhere leaves `<@here>` for this environment to resolve: it tags every
-    // member here that is not settled.
-    const hereTags = !settled && entry.channel.ownerEnvironmentId !== member.environmentId;
-    const tagsMember = (message: ChannelMessage) =>
-      message.tags.some(mine) ||
-      (hereTags && !mine(message.author) && message.text.includes("<@here>"));
-    const threadOf = (message: ChannelMessage) =>
-      message.replyTo === undefined ? undefined : entry.threads.get(message.replyTo.id);
-    /** Whether the member watched the thread before `seq`: wrote in it or was tagged there. */
-    const watchedBefore = (thread: ReadonlyArray<ChannelMessage>, seq: number) => {
-      const before = thread.filter((message) => message.seq < seq);
-      return channelThreadWatched(before, mine) || before.some(tagsMember);
-    };
-    // A reply goes only to the thread's watchers; the others pass over it unsent.
-    const forMember = (message: ChannelMessage) => {
-      if (mine(message.author)) return false;
-      const thread = threadOf(message);
-      return thread === undefined || tagsMember(message) || watchedBefore(thread, message.seq);
-    };
+    // member here that is not settled. A reply goes only to the thread's watchers; the others pass
+    // over it unsent.
+    const { tagsMember, threadOf, watchedBefore, forMember } = channelRecipient(
+      member,
+      entry.threads,
+      !settled && entry.channel.ownerEnvironmentId !== member.environmentId,
+    );
     // A tag is delivered at once with the context before it, and so is a watched reply when the
     // member is not working (settled or not); the rest waits until work ends. A reaction that
     // wakes the member brings the rest along.

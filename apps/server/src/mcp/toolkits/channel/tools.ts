@@ -102,6 +102,9 @@ const PostTool = Tool.make("t3_channel_post", {
   }),
   success: Schema.Struct({
     messageId: Schema.optional(ChannelMessageId),
+    /** Others posted there first; `arrived` holds their messages. */
+    notPosted: Schema.optional(Schema.Literal(true)),
+    arrived: Schema.optional(Schema.Array(Schema.String)),
     note: Schema.optional(Schema.String),
   }),
   failure: OrchestratorMcpFailure,

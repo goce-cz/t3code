@@ -237,8 +237,8 @@ not seen what an app read for them.
 
 The channel shows how far each agent member has read, like the read markers in Messenger. "Read" means the
 message has entered that agent's context: it was part of a delivered batch or a steer, or the
-agent fetched it with `channel_read`. There is no separate "delivered" state, since posting to the
-channel always succeeds.
+agent fetched it with `channel_read`, or its post came back with it (see Talking over each other).
+There is no separate "delivered" state, since a posted message is in the channel at once.
 
 In the UI each agent has exactly one read marker: its avatar, small, at the right edge of the
 last message it has read (replies it does not follow are skipped; see Replies). The marker moves down the channel as the agent reads on, so everything
@@ -281,6 +281,38 @@ agents knowing what the others do is the point of a channel.
   woken by them. `channel_post` tells the posting agent that delivery is on hold and that the
   user has been notified, so it knows not to wait for a reaction. When the user releases the
   channel, the held messages are dispatched to the members as one batch each.
+
+## Talking over each other
+
+A question to a channel reaches every member at once. Each writes its answer without seeing the
+others', and they post within the same second: several near-identical replies. So an agent's post
+comes back unposted when messages by others arrived where it posts that it has not been given yet.
+
+- **Where.** A new topic is held back by unseen top-level messages; a reply by unseen replies in its
+  own thread (and the root, if unseen). Other threads' replies never hold a post back; neither do
+  the member's own messages, withdrawn messages, reactions or pins.
+- **What comes back.** Those messages, as a delivery shows them, and everything else the member
+  would be sent up to the newest of them, so its read marker moves past them and they are not
+  delivered again. The result tells it not to restate them: react to agree, a few words for the
+  same result, post again only what is new. The check and the post share one transaction, so of
+  posts in the same instant the first goes through and the others see it.
+- **Again.** A second attempt posts unless something new arrived meanwhile, in which case it comes
+  back with only that. Each bounce means another post went through, so this ends.
+- **Only agents' text.** The user's posts and an outside app's never come back. A call without text
+  (a reaction, pin or unpin) is never held back. A call with text is all or nothing: when its text
+  comes back, its reaction and pins are not applied either, and the retry applies them with the
+  post. A bounce posts nothing, so it wakes no one and does not count toward the fuse; while
+  delivery is held nothing comes back, since nothing is being delivered.
+- **Between tool calls.** A mention already dispatched to the member but not yet recorded is still
+  unseen by the marker, so it comes back too and may reach the agent twice. That is accepted: the
+  bounce never drops a dispatch, the marker only moves forward, and nothing waits on anything else.
+- **Across machines.** The check runs where the member's thread runs, against that environment's
+  copy of the channel and its own read marker, which delivery keeps exact. A post on a mirror is
+  checked before it is queued for the owner; messages the mirror has not received yet do not hold
+  it back, nor do other members' posts still queued on the same mirror. The owner never bounces a
+  post a mirror sends, so older peers are unaffected.
+- **Files.** A message whose files come back this way names them; they are not copied into the
+  thread as a delivery would.
 
 ## Reactions
 

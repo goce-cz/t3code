@@ -1180,6 +1180,36 @@ it.effect("a channel created on a mirror for a linked owner comes back confirmed
   }),
 );
 
+it.effect("a member's post on a mirror comes back for what the mirror received meanwhile", () =>
+  Effect.gen(function* () {
+    const owner = yield* makeEnvironment("environment-owner");
+    const mirror = yield* makeEnvironment("environment-member");
+    const link = linkBetween(mirror, owner, "full-access");
+    yield* link.settle;
+    const worker = mirror.thread("worker", { runtimeMode: "full-access", working: true });
+    const created = yield* mirror.channels.create(worker, {
+      ownerEnvironmentId: owner.environmentId,
+      name: "race",
+      description: "",
+    });
+    const channel = { ownerEnvironmentId: owner.environmentId, channelId: created.channelId };
+    yield* link.settle;
+    yield* owner.channels.post(user, { channel, text: "Which port?" });
+    yield* link.settle;
+
+    const member = { environmentId: mirror.environmentId, threadId: worker.threadId };
+    const back = yield* mirror.channels.memberPost(member, { channel, text: "5173." });
+    assert.deepStrictEqual(
+      "notPosted" in back ? back.messages.map((message) => message.text) : [],
+      ["Which port?"],
+    );
+    const retried = yield* mirror.channels.memberPost(member, { channel, text: "5173." });
+    assert.isTrue(!("notPosted" in retried) && retried.pending === true);
+    yield* link.settle;
+    assert.deepStrictEqual(yield* owner.texts(channel), ["1:Which port?", "2:5173."]);
+  }),
+);
+
 it.effect("a link fenced below full access shares only threads it started", () =>
   Effect.gen(function* () {
     const owner = yield* makeEnvironment("environment-owner");

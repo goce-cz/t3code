@@ -68,7 +68,11 @@ import {
   removeChannelAttachments,
   writeChannelAttachmentChunk,
 } from "./channelAttachments.ts";
-import { channelMentionTags, normalizeChannelMentions } from "./channelMentions.ts";
+import {
+  channelMentionTags,
+  channelRecipient,
+  normalizeChannelMentions,
+} from "./channelMentions.ts";
 
 /** Consecutive agent messages without one from the user before agents stop being woken. */
 const FUSE_AGENT_MESSAGES = 20;
@@ -78,6 +82,8 @@ const PENDING_MESSAGES = 200;
 /** What an invite notice shows of the channel before the member joined. */
 const INVITE_CONTEXT_MESSAGES = 10;
 const INVITE_CONTEXT_CHARS = 20_000;
+/** What a post that comes back unposted returns at most of the messages that arrived. */
+const ARRIVED_CHARS = 30_000;
 /** What one sync exchange carries per channel at most; the rest follows in the next. */
 const SYNC_MESSAGES = 200;
 const SYNC_BYTES = 512 * 1024;
@@ -332,6 +338,32 @@ export class ChannelService extends Context.Service<
      * Only the author amends; the original text stays. The tags follow the amended text, but an
      * amendment wakes no one: delivery follows posts only.
      */
+    /**
+     * An agent's post, unless messages by others it has not been given yet arrived where it posts:
+     * in the channel for a new topic, in the thread for a reply. Then nothing is posted and those
+     * messages come back, through the newest that arrived there, and count as delivered. The
+     * call's reaction and pins go with the post.
+     */
+    readonly memberPost: (
+      member: ChannelMemberRef,
+      input: {
+        readonly channel: ChannelRef;
+        readonly text: string;
+        readonly pin?: boolean | undefined;
+        readonly replyTo?: ChannelMessageId | number | undefined;
+        /** Applied with the post, or not at all when it comes back. */
+        readonly react?:
+          | {
+              readonly message: ChannelMessageId | number;
+              readonly kind: ChannelReactionKind;
+              readonly remove?: boolean | undefined;
+            }
+          | undefined;
+        readonly pins?:
+          | ReadonlyArray<{ readonly message: ChannelMessageId | number; readonly pinned: boolean }>
+          | undefined;
+      },
+    ) => Effect.Effect<ChannelPostResult | ArrivedWhilePosting, ChannelError>;
     readonly amend: (
       actor: Actor,
       input: {
@@ -507,6 +539,20 @@ export class ChannelService extends Context.Service<
     };
   }
 >()("t3/channels/ChannelService") {}
+
+/** Messages a member's post was held back for, with what their lines need to name things. */
+export interface ArrivedWhilePosting {
+  readonly notPosted: true;
+  readonly member: ChannelMemberRef;
+  /** Oldest first. */
+  readonly messages: ReadonlyArray<ChannelMessage>;
+  /** The replies' whole threads by root id. */
+  readonly threads: ReadonlyMap<string, ReadonlyArray<ChannelMessage>>;
+  readonly members: ReadonlyArray<ChannelMember>;
+  readonly formerMembers: ReadonlyArray<ChannelFormerMember>;
+  /** More arrived than these; delivery brings the rest. */
+  readonly more: boolean;
+}
 
 export interface MemberChannel {
   readonly shell: ChannelShell;
@@ -1577,6 +1623,81 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (
     return { root, replyTo: { id: root.id, seq: root.seq } satisfies ChannelReplyTo };
   });
 
+  /**
+   * Unseen messages by others where `member` posts (top-level, or `thread`), with all it would be
+   * sent up to the newest of them; its marker moves there. Not while delivery is held; a withdrawn
+   * message holds nothing back.
+   */
+  const arrivedInTx = Effect.fnUntraced(function* (
+    sql: SqlClient.SqlClient,
+    channelId: ChannelId,
+    owned: boolean,
+    member: ChannelMemberRef,
+    thread: { readonly root: ChannelMessage } | undefined,
+  ) {
+    const [state] = yield* sql<{ readonly lastReadSeq: number; readonly deliveryHeld: number }>`
+      SELECT m.last_read_seq AS "lastReadSeq", c.delivery_held AS "deliveryHeld"
+      FROM channel_members m JOIN channels c ON c.channel_id = m.channel_id
+      WHERE m.channel_id = ${channelId} AND m.environment_id = ${member.environmentId}
+        AND m.thread_id = ${member.threadId}
+    `;
+    if (state === undefined || state.deliveryHeld === 1) return undefined;
+    const rows = yield* sql<MessageRow>`
+      SELECT ${sql.literal(messageColumns)} FROM channel_messages
+      WHERE channel_id = ${channelId} AND seq > ${state.lastReadSeq}
+      ORDER BY seq LIMIT ${PENDING_MESSAGES}
+    `;
+    const unseen = yield* Effect.forEach(rows, toMessage);
+    const inPlace = (message: ChannelMessage) =>
+      thread === undefined
+        ? message.replyTo === undefined
+        : message.id === thread.root.id || message.replyTo?.id === thread.root.id;
+    const threads = yield* readThreads(sql, channelId, unseen);
+    const { mine, forMember } = channelRecipient(member, threads, !owned);
+    const shown = unseen.filter(
+      (message) => !mine(message.author) && (forMember(message) || inPlace(message)),
+    );
+    const newest = shown.findLast(
+      (message) => inPlace(message) && message.amendment?.text !== "",
+    )?.seq;
+    if (newest === undefined) return undefined;
+    const messages: Array<ChannelMessage> = [];
+    let chars = 0;
+    for (const message of shown) {
+      if (message.seq > newest) break;
+      chars += (message.amendment?.text ?? message.text).length + 200;
+      if (chars > ARRIVED_CHARS && messages.length > 0) break;
+      messages.push(message);
+    }
+    const through = messages.at(-1)!.seq;
+    yield* sql`
+      UPDATE channel_members SET last_read_seq = ${through}
+      WHERE channel_id = ${channelId} AND environment_id = ${member.environmentId}
+        AND thread_id = ${member.threadId}
+    `;
+    yield* touch(sql, channelId);
+    const event: ChannelEvent = {
+      type: "readMarker.moved",
+      reader: { kind: "agent", ...member },
+      lastReadSeq: through,
+    };
+    return {
+      result: {
+        notPosted: true as const,
+        member,
+        messages,
+        threads,
+        members: yield* readMembers(sql, channelId),
+        formerMembers: yield* readFormerMembers(sql, channelId),
+        more: through < newest,
+      },
+      changes: [
+        { _tag: "event", channelId, event },
+        ...(owned ? [] : [{ _tag: "sync" } as const]),
+      ] satisfies ReadonlyArray<ChannelChange>,
+    };
+  });
+
   /** An outside app (`via`) amends only what it posted itself; the user amends any of theirs. */
   const assertAuthor = (
     original: { readonly author: ChannelParticipant; readonly via?: string | undefined },
@@ -2035,21 +2156,39 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (
     },
   );
 
-  const post: ChannelService["Service"]["post"] = Effect.fn("ChannelService.post")(
-    function* (actor, input) {
-      const { channelId } = input.channel;
-      const messageId = ChannelMessageId.make(`channel-message:${yield* random.uuidV4()}`);
-      const createdAt = yield* now;
-      const claimed =
-        input.attachments === undefined || input.attachments.length === 0
-          ? { attachments: [], claimedPaths: [] }
-          : yield* withStorage(claimChannelAttachments(channelId, input.attachments)).pipe(
-              Effect.mapError((error) =>
-                typeof error === "string" ? fail(error, { channelId }) : error,
-              ),
-            );
-      const { attachments } = claimed;
-      return yield* commit("Could not post the message.", channelId, (sql) =>
+  /**
+   * A post, unless `before` holds it back in the same transaction and returns that instead; what
+   * `before` applied otherwise commits with the post.
+   */
+  const postWith = Effect.fnUntraced(function* <B>(
+    actor: Actor,
+    input: Parameters<ChannelService["Service"]["post"]>[1],
+    before: (
+      sql: SqlClient.SqlClient,
+      owned: boolean,
+      thread: { readonly root: ChannelMessage } | undefined,
+    ) => Effect.Effect<
+      | { readonly held: { readonly result: B; readonly changes: ReadonlyArray<ChannelChange> } }
+      | { readonly applied: ReadonlyArray<ChannelChange> },
+      ChannelError | SqlError | Schema.SchemaError
+    >,
+  ) {
+    const { channelId } = input.channel;
+    const messageId = ChannelMessageId.make(`channel-message:${yield* random.uuidV4()}`);
+    const createdAt = yield* now;
+    const claimed =
+      input.attachments === undefined || input.attachments.length === 0
+        ? { attachments: [], claimedPaths: [] }
+        : yield* withStorage(claimChannelAttachments(channelId, input.attachments)).pipe(
+            Effect.mapError((error) =>
+              typeof error === "string" ? fail(error, { channelId }) : error,
+            ),
+          );
+    const { attachments } = claimed;
+    return yield* commit<ChannelPostResult | B, never>(
+      "Could not post the message.",
+      channelId,
+      (sql) =>
         Effect.gen(function* () {
           const { owned } = yield* resolveChannel(sql, input.channel);
           yield* requireActorMember(sql, channelId, actor);
@@ -2057,6 +2196,8 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (
             input.replyTo === undefined
               ? undefined
               : yield* threadRootInTx(sql, channelId, input.replyTo);
+          const first = yield* before(sql, owned, thread);
+          if ("held" in first) return first.held;
           if (owned) {
             const posted = yield* postInTx(
               sql,
@@ -2081,7 +2222,7 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (
               message: posted.message,
               deliveryHeld: posted.deliveryHeld,
             };
-            return { result, changes: [...posted.changes, ...pinned] };
+            return { result, changes: [...first.applied, ...posted.changes, ...pinned] };
           }
           const row = yield* readChannelRow(sql, channelId);
           const { text, tags } = yield* mentionsOf(sql, channelId, actor, input.text);
@@ -2121,7 +2262,7 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (
             deliveryHeld: row.deliveryHeld === 1,
             pending: true,
           };
-          const changes: Array<ChannelChange> = [{ _tag: "sync" }];
+          const changes: Array<ChannelChange> = [...first.applied, { _tag: "sync" }];
           if (actor.kind === "user") {
             changes.push({
               _tag: "event",
@@ -2134,15 +2275,42 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (
           }
           return { result, changes };
         }),
-      ).pipe(
-        Effect.tapError(() =>
-          claimed.claimedPaths.length === 0
-            ? Effect.void
-            : withStorage(releaseClaimedAttachments(claimed.claimedPaths)).pipe(Effect.ignore),
-        ),
-      );
-    },
+    ).pipe(
+      Effect.tapError(() =>
+        claimed.claimedPaths.length === 0
+          ? Effect.void
+          : withStorage(releaseClaimedAttachments(claimed.claimedPaths)).pipe(Effect.ignore),
+      ),
+    );
+  });
+
+  const post: ChannelService["Service"]["post"] = Effect.fn("ChannelService.post")((actor, input) =>
+    postWith<never>(actor, input, () => Effect.succeed({ applied: [] })),
   );
+
+  const memberPost: ChannelService["Service"]["memberPost"] = Effect.fn(
+    "ChannelService.memberPost",
+  )(function* (member, input) {
+    const actor = { kind: "agent", ...member } satisfies Actor;
+    const at = yield* now;
+    const { channel } = input;
+    const posted = yield* postWith(actor, input, (sql, owned, thread) =>
+      Effect.gen(function* () {
+        const held = yield* arrivedInTx(sql, channel.channelId, owned, member, thread);
+        if (held !== undefined) return { held };
+        const applied: Array<ChannelChange> = [];
+        if (input.react !== undefined) {
+          applied.push(...(yield* reactTx(sql, actor, { channel, ...input.react }, at)));
+        }
+        for (const pin of input.pins ?? []) {
+          applied.push(...(yield* pinTx(sql, actor, { channel, ...pin }, at)));
+        }
+        return { applied };
+      }),
+    );
+    if (!("notPosted" in posted)) return posted;
+    return { ...posted, members: yield* Effect.forEach(posted.members, withCurrentTitle) };
+  });
 
   const amend: ChannelService["Service"]["amend"] = Effect.fn("ChannelService.amend")(
     function* (actor, input) {
@@ -2183,71 +2351,89 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (
     },
   );
 
+  /** The actor's reaction in a transaction; a mirror queues it for the owner too. */
+  const reactTx = Effect.fnUntraced(function* (
+    sql: SqlClient.SqlClient,
+    actor: Actor,
+    input: Parameters<ChannelService["Service"]["react"]>[1],
+    at: string,
+  ) {
+    const { channelId } = input.channel;
+    const { owned } = yield* resolveChannel(sql, input.channel);
+    yield* requireActorMember(sql, channelId, actor);
+    const remove = input.remove === true;
+    const messageId =
+      typeof input.message === "number"
+        ? yield* messageIdAt(sql, channelId, input.message)
+        : input.message;
+    const changes = yield* reactInTx(sql, channelId, actor, {
+      messageId,
+      kind: input.kind,
+      remove,
+      at,
+      owned,
+    });
+    if (owned || changes.length === 0) return changes;
+    yield* enqueue(sql, channelId, {
+      opSeq: 0,
+      kind: "react",
+      messageId,
+      by: actor,
+      reaction: input.kind,
+      ...(remove ? { remove: true } : {}),
+      at,
+    });
+    return [...changes, { _tag: "sync" } as const];
+  });
+
   const react: ChannelService["Service"]["react"] = Effect.fn("ChannelService.react")(
     function* (actor, input) {
-      const { channelId } = input.channel;
       const at = yield* now;
-      return yield* commit("Could not change the reaction.", channelId, (sql) =>
-        Effect.gen(function* () {
-          const { owned } = yield* resolveChannel(sql, input.channel);
-          yield* requireActorMember(sql, channelId, actor);
-          const remove = input.remove === true;
-          const messageId =
-            typeof input.message === "number"
-              ? yield* messageIdAt(sql, channelId, input.message)
-              : input.message;
-          const changes = yield* reactInTx(sql, channelId, actor, {
-            messageId,
-            kind: input.kind,
-            remove,
-            at,
-            owned,
-          });
-          if (owned || changes.length === 0) return { result: undefined, changes };
-          yield* enqueue(sql, channelId, {
-            opSeq: 0,
-            kind: "react",
-            messageId,
-            by: actor,
-            reaction: input.kind,
-            ...(remove ? { remove: true } : {}),
-            at,
-          });
-          return { result: undefined, changes: [...changes, { _tag: "sync" } as const] };
-        }),
+      return yield* commit("Could not change the reaction.", input.channel.channelId, (sql) =>
+        reactTx(sql, actor, input, at).pipe(
+          Effect.map((changes) => ({ result: undefined, changes })),
+        ),
       );
     },
   );
 
+  /** A pin or unpin in a transaction; a mirror queues it for the owner too. */
+  const pinTx = Effect.fnUntraced(function* (
+    sql: SqlClient.SqlClient,
+    actor: Actor,
+    input: Parameters<ChannelService["Service"]["pinMessage"]>[1],
+    at: string,
+  ) {
+    const { channelId } = input.channel;
+    const { owned } = yield* resolveChannel(sql, input.channel);
+    yield* requireActorMember(sql, channelId, actor);
+    const messageId =
+      typeof input.message === "number"
+        ? yield* messageIdAt(sql, channelId, input.message)
+        : input.message;
+    const changes = yield* pinInTx(sql, channelId, actor, {
+      messageId,
+      pinned: input.pinned,
+      at,
+    });
+    if (owned || changes.length === 0) return changes;
+    yield* enqueue(sql, channelId, {
+      opSeq: 0,
+      kind: "pin",
+      messageId,
+      by: actor,
+      ...(input.pinned ? {} : { remove: true }),
+      at,
+    });
+    return [...changes, { _tag: "sync" } as const];
+  });
+
   const pinMessage: ChannelService["Service"]["pinMessage"] = Effect.fn(
     "ChannelService.pinMessage",
   )(function* (actor, input) {
-    const { channelId } = input.channel;
     const at = yield* now;
-    return yield* commit("Could not change the pin.", channelId, (sql) =>
-      Effect.gen(function* () {
-        const { owned } = yield* resolveChannel(sql, input.channel);
-        yield* requireActorMember(sql, channelId, actor);
-        const messageId =
-          typeof input.message === "number"
-            ? yield* messageIdAt(sql, channelId, input.message)
-            : input.message;
-        const changes = yield* pinInTx(sql, channelId, actor, {
-          messageId,
-          pinned: input.pinned,
-          at,
-        });
-        if (owned || changes.length === 0) return { result: undefined, changes };
-        yield* enqueue(sql, channelId, {
-          opSeq: 0,
-          kind: "pin",
-          messageId,
-          by: actor,
-          ...(input.pinned ? {} : { remove: true }),
-          at,
-        });
-        return { result: undefined, changes: [...changes, { _tag: "sync" } as const] };
-      }),
+    return yield* commit("Could not change the pin.", input.channel.channelId, (sql) =>
+      pinTx(sql, actor, input, at).pipe(Effect.map((changes) => ({ result: undefined, changes }))),
     );
   });
 
@@ -4565,6 +4751,7 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (
     history,
     create,
     post,
+    memberPost,
     amend,
     react,
     pinMessage,
