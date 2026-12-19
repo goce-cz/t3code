@@ -6,6 +6,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
+  ChannelMessageId,
   type ChannelRef,
   ChatAttachmentId,
   type CommandId,
@@ -15,6 +16,7 @@ import {
   type RuntimeMode,
   ThreadId,
 } from "@t3tools/contracts";
+import { formatChannelQuote } from "@t3tools/shared/channelQuotes";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
@@ -899,4 +901,34 @@ it("the members line names the others with their mention tokens, capped in large
   const line = Reactor.channelMembersLine(reader, [titled("line-me"), ...many]);
   assert.include(line, '"agent-9" <@agent-9>, and 29 more (41 members).');
   assert.notInclude(line, "agent-10");
+});
+
+it("a quote reads as the quoted message's seq, author and words, then the comment", () => {
+  const quote = (threadId: string) =>
+    formatChannelQuote({
+      seq: 12,
+      author: { kind: "thread", threadId },
+      name: "Old title",
+      text: "Keep them\nper-year.",
+    });
+  const message = {
+    id: ChannelMessageId.make("quote-message"),
+    seq: 31,
+    author: { kind: "user" as const },
+    text: `${quote("line-analyst")}\n\nAgreed.\n\n${quote("line-me")}`,
+    tags: [],
+    createdAt: "2026-01-01T00:00:00.000Z",
+  };
+  assert.strictEqual(
+    Reactor.channelMessageLine(
+      member("line-me"),
+      message,
+      {
+        threads: new Map(),
+        named: [{ threadId: ThreadId.make("line-analyst"), title: "Analyst" }],
+      },
+      true,
+    ),
+    '[31] the user: > [12] "Analyst" <@line-analyst>: "Keep them\\nper-year."\n  Agreed.\n  \n  > [12] you: "Keep them\\nper-year."',
+  );
 });

@@ -42,7 +42,7 @@ import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
-import { ChannelComposer, ChannelHoldBanner } from "./ChannelComposer";
+import { ChannelComposer, type ChannelComposerHandle, ChannelHoldBanner } from "./ChannelComposer";
 import { ChannelInfoDialog, ChannelMembersDialog, ChannelTextDialog } from "./ChannelDialogs";
 import { channelImagePreviewKey } from "./ChannelMessageAttachments";
 import { ChannelMessageList, type ChannelMessageReveal } from "./ChannelMessageList";
@@ -123,6 +123,7 @@ export function ChannelConversation({
   const setReplyingTo = (message: ChannelMessage | null) =>
     setReply(message === null ? null : { channelKey, message });
   const revealNonce = useRef(0);
+  const composerRef = useRef<ChannelComposerHandle>(null);
   const [dialog, setDialog] = useState<ChannelDialog | null>(null);
   const [atEnd, setAtEnd] = useState(true);
   const [releasing, setReleasing] = useState(false);
@@ -392,6 +393,38 @@ export function ChannelConversation({
     setTimeout(() => setReveal((current) => (current?.nonce === nonce ? null : current)), 2_000);
   };
 
+  /** Brings a quoted message into view: by id when given and loaded, else by seq, paging back. */
+  const revealQuoted = async (seq: number, messageId?: ChannelMessageId) => {
+    const viewAtom = channelEnvironment.view(environmentId, channelId);
+    const find = () => {
+      const { messages, roots } = registry.get(viewAtom);
+      return [...messages, ...roots.values()].find((message) =>
+        messageId !== undefined && message.id === messageId ? true : message.seq === seq,
+      );
+    };
+    while (find() === undefined) {
+      const current = registry.get(viewAtom);
+      if (current.before === null || (current.messages[0]?.seq ?? 0) <= seq) break;
+      const result = await channelEnvironment.loadOlder(
+        registry,
+        environmentId,
+        channelId,
+        (input) => history(input),
+      );
+      if (result === null) return;
+      if (result._tag === "Failure") {
+        failureToast(gt`Could not load older messages`, result);
+        return;
+      }
+    }
+    const message = find();
+    if (message === undefined) {
+      toastManager.add({ type: "warning", title: gt`The quoted message is not in this channel` });
+      return;
+    }
+    await revealMessage(message);
+  };
+
   const loadOlder = () => {
     void channelEnvironment
       .loadOlder(registry, environmentId, channelId, (input) => history(input))
@@ -488,6 +521,13 @@ export function ChannelConversation({
             onLoadOlder={loadOlder}
             onAtEndChange={setAtEnd}
             onOpenMember={openMember}
+            onCite={
+              canOperate
+                ? (citation, anchor, message) =>
+                    composerRef.current?.cite(citation, anchor, message) ?? false
+                : undefined
+            }
+            onOpenQuote={(seq) => void revealQuoted(seq)}
           />
         </>
       )}
@@ -504,6 +544,8 @@ export function ChannelConversation({
           setExpanded(rootId, true);
         }}
         blocked={canOperate ? null : gt`This connection cannot post in channels.`}
+        handleRef={composerRef}
+        onOpenCitation={(messageId, seq) => void revealQuoted(seq, messageId)}
         banner={
           deliveryHeld || reading ? (
             <>

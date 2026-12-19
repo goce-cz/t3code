@@ -20,6 +20,11 @@ import {
   monitorHoldsWakeCompletion,
   turnItemUpdateCanEndBackgroundWork,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import {
+  type ChannelQuote,
+  channelQuotesAsPlainText,
+  replaceChannelQuotes,
+} from "@t3tools/shared/channelQuotes";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -168,7 +173,7 @@ function reactionLine(
   reader: ChannelMemberRef,
   members: ReadonlyArray<Pick<ChannelMember, "threadId" | "title">>,
 ): string {
-  const text = reaction.messageText.replace(/\s+/g, " ").trim();
+  const text = channelQuotesAsPlainText(reaction.messageText).replace(/\s+/g, " ").trim();
   const preview =
     text.length > REACTION_PREVIEW_CHARS
       ? `${text.slice(0, REACTION_PREVIEW_CHARS).trimEnd()}…`
@@ -204,6 +209,20 @@ const rootIn = (
 
 const indent = (text: string) => text.replaceAll("\n", "\n  ");
 
+/** A quoted message's author, named as delivery lines name authors; the quote's name otherwise. */
+function quoteAuthorOf(
+  quote: ChannelQuote,
+  reader: ChannelMemberRef,
+  members: ReadonlyArray<Pick<ChannelMember, "threadId" | "title">>,
+): string {
+  const author = quote.author;
+  if (author === null) return JSON.stringify(quote.name);
+  if (author.kind === "user") return "the user";
+  if (author.threadId === reader.threadId) return "you";
+  const title = members.find((member) => member.threadId === author.threadId)?.title ?? quote.name;
+  return `${JSON.stringify(title)} <@${author.threadId}>`;
+}
+
 /**
  * One message as a delivery shows it: `[seq] author ↳ reply to …: text`. `threads` holds the
  * replies' threads by root id; `delivered` when its files come with it.
@@ -223,8 +242,13 @@ export function channelMessageLine(
       : message.amendment.text === ""
         ? "(withdrawn)"
         : `(amended) ${message.amendment.text}`;
+  const quoted = replaceChannelQuotes(
+    text,
+    (quote) =>
+      `> [${quote.seq}] ${quoteAuthorOf(quote, reader, channel.named)}: ${JSON.stringify(quote.text)}`,
+  );
   const attached = attachmentsLine(message, delivered);
-  const body = attached === null ? text : text === "" ? attached : `${text}\n${attached}`;
+  const body = attached === null ? quoted : quoted === "" ? attached : `${quoted}\n${attached}`;
   const reply = channelReplyAnnotation(message, rootIn(channel.threads, message), reader);
   return `[${message.seq}] ${authorOf(message, reader, channel.named)}${reply}: ${indent(channelTextFor(body, reader))}`;
 }

@@ -149,6 +149,26 @@ them as plain messages. Nothing breaks; the thread exists only on newer peers.
 Later, a channel could be **forked**: a new channel that starts from a point in an existing one,
 with its history up to that point and the same members. Not part of this version.
 
+## Quotes
+
+Select → **Cite** works on channel messages as on assistant responses: the chip goes into the
+channel composer (with an optional comment, several per message, in reply mode too) and does not
+start a reply. On send each chip becomes plain Markdown in the message text, so storage, amends,
+sync and older peers need nothing new:
+
+```
+> [Analyst](t3-channel-message:12?from=thread-1):
+> the quoted words
+
+my comment
+```
+
+The first line names the source by seq and author; a client that knows it renders the author as a
+link back to the message, one that does not shows an ordinary quote. Mentions in the quoted words
+get a word joiner after `@`, so they tag no one on any server version; mentions in the comment
+work as usual. Agents read the quote as one line, `> [12] "Analyst" <@thread-1>: "the quoted
+words"`, followed by the comment (`packages/shared/src/channelQuotes.ts`).
+
 ## Delivery to agents
 
 A channel message is delivered into the member agent's own thread, in its main context. There are

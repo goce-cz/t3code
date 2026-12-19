@@ -17,21 +17,40 @@ import {
 } from "@t3tools/client-runtime/state/channels";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import {
+  type AssistantCitation,
   isUnknownUnionMember,
   type ChannelId,
   type ChannelMember,
   type ChannelMessage,
-  type ChannelMessageId,
+  ChannelMessageId,
   type EnvironmentId,
   type ThreadId,
 } from "@t3tools/contracts";
+import {
+  channelMessageWithCitations,
+  type ChannelQuoteSource,
+} from "@t3tools/shared/channelQuotes";
 import { serializeComposerFileLink } from "@t3tools/shared/composerTrigger";
 import { projectScriptCwd } from "@t3tools/shared/projectScripts";
 import { useGT, useMessages } from "gt-react";
 import { ArrowUpIcon, AtSignIcon, PauseCircleIcon, ReplyIcon, UserPlusIcon } from "lucide-react";
-import { useEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
+import {
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  useState,
+  type DragEvent,
+  type ReactNode,
+  type Ref,
+} from "react";
 
-import { collapseExpandedComposerCursor } from "~/composer-logic";
+import {
+  collapseExpandedComposerCursor,
+  extendReplacementRangeForTrailingSpace,
+  formatAssistantCitationForComposer,
+} from "~/composer-logic";
+import type { AssistantCitationSourceAnchor } from "~/lib/assistantTextSelection";
+import { leadingBoundary } from "~/lib/composerContextReferences";
 import { DraftId } from "~/composerDraftStore";
 import { useClientSettings } from "~/hooks/useSettings";
 import { useTheme } from "~/hooks/useTheme";
@@ -53,6 +72,7 @@ import {
   ComposerAttachmentMediaRow,
   ComposerFilePreviewDialog,
 } from "../chat/ComposerAttachmentStrip";
+import { CitationSourceOpenerContext } from "../chat/AssistantCitationChip";
 import { ComposerBanner } from "../chat/ComposerBanner";
 import {
   isPreviewableComposerVideo,
@@ -106,6 +126,15 @@ async function noCopy() {}
 
 const draggingFiles = (event: DragEvent) => event.dataTransfer.types.includes("Files");
 
+export interface ChannelComposerHandle {
+  /** Adds a chip quoting `citation` from `message`; false when the composer cannot take it. */
+  readonly cite: (
+    citation: AssistantCitation,
+    anchor: AssistantCitationSourceAnchor,
+    message: ChannelMessage,
+  ) => boolean;
+}
+
 /**
  * A channel's composer: Enter sends. A member picked from the `@` menu becomes a chip that is sent
  * as its mention token; a thread that is not a member is written as plain text, with an offer to
@@ -123,6 +152,9 @@ export function ChannelComposer(props: {
   readonly onReplied: (rootId: ChannelMessageId) => void;
   readonly blocked: string | null;
   readonly banner: ReactNode;
+  readonly handleRef: Ref<ChannelComposerHandle>;
+  /** Brings a cited message into view: by id, or by seq when it is not loaded. */
+  readonly onOpenCitation: (messageId: ChannelMessageId, seq: number) => void;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -155,6 +187,8 @@ export function ChannelComposer(props: {
   const locked = props.blocked !== null || posting;
   const canAttach = attachments.canAttach && !locked;
   const replyingTo = props.replyingTo;
+  // Where each cited message sits and who wrote it, by id, for the quotes the draft sends.
+  const cited = useRef(new Map<string, ChannelQuoteSource>());
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- moves focus into the editor when reply mode starts from a message's action
   useEffect(() => {
@@ -195,6 +229,48 @@ export function ChannelComposer(props: {
       },
     },
   });
+
+  useImperativeHandle(props.handleRef, () => ({
+    cite: (citation, sourceAnchor, message) => {
+      const editor = editorRef.current;
+      if (locked || speech.freezesEditor || editor === null || message.seq === 0) return false;
+      const author = isUnknownUnionMember(message.author) ? null : message.author;
+      cited.current.set(message.id, {
+        seq: message.seq,
+        author:
+          author === null
+            ? null
+            : author.kind === "user"
+              ? { kind: "user" }
+              : { kind: "thread", threadId: author.threadId },
+        name:
+          author === null
+            ? "a former member"
+            : author.kind === "user"
+              ? "the user"
+              : (channelMemberTitle(props.names, author) ?? author.threadId),
+      });
+      const value = editor.readSnapshot().value;
+      const at = editor.readSelectionRange().start;
+      const boundary = leadingBoundary(value, at);
+      const token = formatAssistantCitationForComposer(citation);
+      const end = extendReplacementRangeForTrailingSpace(value, at, token);
+      const next = `${value.slice(0, at)}${boundary}${token}${value.slice(end)}`;
+      editor.requestCitationComment({
+        previousValue: value,
+        value: next,
+        citationStart: at + boundary.length,
+        sourceAnchor,
+        insertedSpaces: { before: boundary !== "", after: end === at },
+      });
+      replaceText(next, at + boundary.length + token.length, false);
+      return true;
+    },
+  }));
+  const citationSource = (citation: AssistantCitation) =>
+    citation.environmentId === environmentId && citation.threadId === (channelId as string)
+      ? (cited.current.get(citation.messageId) ?? null)
+      : null;
 
   const mention = channelMentionQuery(text, expandedCursor);
   const query = mention !== null && dismissedAt !== mention.start ? mention.query : null;
@@ -368,7 +444,7 @@ export function ChannelComposer(props: {
       environmentId,
       input: {
         channel: { ownerEnvironmentId: environmentId, channelId },
-        text: channelDraftMessage(value, draft),
+        text: channelMessageWithCitations(channelDraftMessage(value, draft), citationSource),
         ...(files.attachments.length > 0 ? { attachments: files.attachments } : {}),
         ...(rootId === undefined ? {} : { replyTo: rootId }),
       },
@@ -703,34 +779,49 @@ export function ChannelComposer(props: {
                         onRemoveFile={attachments.remove}
                       />
                     ) : null}
-                    <ComposerPromptEditorTiptap
-                      ariaLabel={gt`Message ${{ channel: props.channelName }}`}
-                      editorRef={editorRef}
-                      value={text}
-                      cursor={cursor}
-                      richTextEnabled={richText}
-                      fileMentions={false}
-                      contextRecords={EMPTY_COMPOSER_CONTEXT_RECORDS}
-                      skills={NO_SKILLS}
-                      disabled={locked || speech.freezesEditor}
-                      placeholder={props.blocked ?? gt`Message #${{ channel: props.channelName }}`}
-                      className="max-h-64 min-h-[2lh]"
-                      onChange={(
-                        nextValue,
-                        nextCursor,
-                        nextExpandedCursor,
-                        _adjacent,
-                        _ids,
-                        changed,
-                      ) => {
-                        setText(nextValue);
-                        setCursor(nextCursor);
-                        setExpandedCursor(nextExpandedCursor);
-                        if (changed) setDismissedAt(null);
+                    <CitationSourceOpenerContext
+                      value={(citation) => {
+                        const source = citationSource(citation);
+                        if (source === null) return;
+                        props.onOpenCitation(ChannelMessageId.make(citation.messageId), source.seq);
                       }}
-                      onCommandKeyDown={onCommandKeyDown}
-                      onPaste={onPaste}
-                    />
+                    >
+                      <ComposerPromptEditorTiptap
+                        ariaLabel={gt`Message ${{ channel: props.channelName }}`}
+                        editorRef={editorRef}
+                        value={text}
+                        cursor={cursor}
+                        richTextEnabled={richText}
+                        fileMentions={false}
+                        contextRecords={EMPTY_COMPOSER_CONTEXT_RECORDS}
+                        skills={NO_SKILLS}
+                        disabled={locked || speech.freezesEditor}
+                        placeholder={
+                          props.blocked ?? gt`Message #${{ channel: props.channelName }}`
+                        }
+                        className="max-h-64 min-h-[2lh]"
+                        onChange={(
+                          nextValue,
+                          nextCursor,
+                          nextExpandedCursor,
+                          _adjacent,
+                          _ids,
+                          changed,
+                        ) => {
+                          setText(nextValue);
+                          setCursor(nextCursor);
+                          setExpandedCursor(nextExpandedCursor);
+                          if (changed) setDismissedAt(null);
+                        }}
+                        onCommandKeyDown={onCommandKeyDown}
+                        onCitationSubmitAndSend={() => {
+                          if (submitDisabled) return false;
+                          void submit(editorRef.current?.readSnapshot().value ?? text);
+                          return true;
+                        }}
+                        onPaste={onPaste}
+                      />
+                    </CitationSourceOpenerContext>
                   </div>
                 </TextFieldDictationCover>
                 <div className="flex items-center gap-2 px-2.5 pb-2.5">

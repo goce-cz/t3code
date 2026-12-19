@@ -5,6 +5,7 @@ import {
   isListedThreadLineage,
   type ThreadId,
 } from "@t3tools/contracts";
+import { channelQuotesAsPlainText } from "@t3tools/shared/channelQuotes";
 import { channelNotificationTag, threadNotificationTag } from "@t3tools/shared/notificationTags";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -45,8 +46,9 @@ const oneLine = (text: string, max: number) => {
 /** Mentions read as `@name` in a notification; the app renders them as pills. */
 const channelMessageBody = (message: ChannelMessage) =>
   oneLine(
-    (message.amendment?.text ?? message.text).replace(channelMentionPattern(), (_, target) =>
-      target === "user" ? "@you" : `@${target}`,
+    channelQuotesAsPlainText(message.amendment?.text ?? message.text).replace(
+      channelMentionPattern(),
+      (_, target) => (target === "user" ? "@you" : `@${target}`),
     ),
     BODY_MAX,
   );

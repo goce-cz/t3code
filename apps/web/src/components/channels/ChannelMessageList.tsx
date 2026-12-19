@@ -17,6 +17,7 @@ import {
   type ChannelViewState,
 } from "@t3tools/client-runtime/state/channels";
 import {
+  type AssistantCitation,
   isUnknownUnionMember,
   type ChannelFormerMember,
   type ChannelMember,
@@ -27,6 +28,7 @@ import {
   type ChannelParticipant,
   type ContextMenuItem,
   type EnvironmentId,
+  ThreadId,
   type UnknownUnionMember,
 } from "@t3tools/contracts";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
@@ -38,10 +40,13 @@ import {
   CornerDownRightIcon,
   EllipsisIcon,
   PinIcon,
+  QuoteIcon,
 } from "lucide-react";
-import { useEffect, useEffectEvent, useRef, type MouseEvent } from "react";
+import { useEffect, useEffectEvent, useRef, useState, type MouseEvent } from "react";
 
+import type { ChannelQuote } from "@t3tools/shared/channelQuotes";
 import { contextMenuSourceOf } from "~/contextMenuSource";
+import type { AssistantCitationSourceAnchor } from "~/lib/assistantTextSelection";
 import { useSideThreadTrigger } from "~/hooks/useSideThreadTrigger";
 import { cn } from "~/lib/utils";
 import { readLocalApi } from "~/localApi";
@@ -53,6 +58,7 @@ import {
   readAloudHighlightRoot,
   setReadAloudRevealer,
 } from "../../speech/readAloudHighlight";
+import { AssistantSelectionToolbar } from "../chat/AssistantSelectionToolbar";
 import { toastReadAloudError } from "../chat/ReadAloudButton";
 import { formatChatTimestampTooltip, formatDayAwareTimestamp } from "../../timestampFormat";
 import ChatMarkdown from "../ChatMarkdown";
@@ -62,7 +68,13 @@ import { ThreadAvatar, type ThreadAvatarStatus } from "../ThreadAvatar";
 import { ChannelUserAvatar } from "./ChannelAvatar";
 import { useChannelMemberStatuses } from "./channelMemberStatus";
 import { renderChannelMention } from "./ChannelMention";
-import { channelMentionMarkdown } from "./channelMessageMarkdown";
+import type { ChatMarkdownContextReference } from "../ChatMarkdown";
+import {
+  CHANNEL_QUOTE_CONTEXT_KIND,
+  channelCitationRef,
+  channelMentionMarkdown,
+  channelQuoteMarkdown,
+} from "./channelMessageMarkdown";
 import { channelReadAloudScope, useChannelReadAloud } from "./channelReadAloud";
 import { ChannelMessageAttachments } from "./ChannelMessageAttachments";
 import { ChannelReactionPicker, ChannelReactionPills } from "./ChannelReactions";
@@ -139,8 +151,19 @@ export function ChannelMessageList(props: {
   readonly onLoadOlder: () => void;
   readonly onAtEndChange: (atEnd: boolean) => void;
   readonly onOpenMember: (member: ChannelMemberRef, intent: SideThreadOpenIntent) => void;
+  /** Cites the selection in the composer; absent where the user cannot post. */
+  readonly onCite:
+    | ((
+        citation: AssistantCitation,
+        anchor: AssistantCitationSourceAnchor,
+        message: ChannelMessage,
+      ) => boolean)
+    | undefined;
+  /** Brings the message a quote names into view. */
+  readonly onOpenQuote: (seq: number) => void;
 }) {
   const { onAtEndChange } = props;
+  const [viewport, setViewport] = useState<HTMLDivElement | null>(null);
   const latestSeq = props.messages.at(-1)?.seq ?? 0;
   const names = { members: props.members, formerMembers: props.formerMembers };
   const markers = channelReadMarkers(props.messages, props.members);
@@ -245,8 +268,18 @@ export function ChannelMessageList(props: {
         deliveryHeld={props.deliveryHeld}
         timestampFormat={props.timestampFormat}
         onOpenMember={props.onOpenMember}
+        onOpenQuote={props.onOpenQuote}
       />
     );
+  };
+  const onCite = props.onCite;
+  const cite = (citation: AssistantCitation, anchor: AssistantCitationSourceAnchor) => {
+    const message =
+      props.messages.find((candidate) => candidate.id === (citation.messageId as string)) ??
+      [...props.roots.values()].find(
+        (candidate) => candidate.id === (citation.messageId as string),
+      );
+    return message !== undefined && onCite !== undefined && onCite(citation, anchor, message);
   };
   const renderRow = (row: ChannelTimelineRow) => {
     switch (row.kind) {
@@ -307,49 +340,63 @@ export function ChannelMessageList(props: {
     }
   };
   return (
-    <LegendList<ChannelTimelineRow>
-      ref={attachList}
-      data={rows}
-      // Rows re-render on this, not on the closure: markers move without the messages changing.
-      extraData={{
-        markers,
-        statuses,
-        names,
-        latestSeq,
-        deliveryHeld: props.deliveryHeld,
-        pendingIds,
-        canReact: props.canReact,
-        pinnedIds: props.pinnedIds,
-        revealed: props.reveal?.messageId,
-        userLastReadSeq: props.userLastReadSeq,
-      }}
-      keyExtractor={(row) => row.key}
-      estimatedItemSize={72}
-      initialScrollAtEnd
-      maintainScrollAtEnd
-      maintainScrollAtEndThreshold={0.1}
-      maintainVisibleContentPosition
-      onStartReached={() => {
-        if (props.canLoadOlder) props.onLoadOlder();
-      }}
-      onStartReachedThreshold={0.5}
-      tabIndex={-1}
-      data-workspace-focus-default
-      data-read-aloud-scroll
-      showsHorizontalScrollIndicator={false}
-      className="scrollbar-gutter-both h-full min-h-0 flex-1 overflow-x-hidden overscroll-y-contain [overflow-anchor:none]"
-      ListHeaderComponent={
-        props.loadingOlder ? (
-          <div className="flex justify-center py-3">
-            <Spinner size="sm" />
-          </div>
-        ) : (
-          <div className="h-4" />
-        )
-      }
-      ListFooterComponent={<div className="h-4" />}
-      renderItem={({ item }) => renderRow(item)}
-    />
+    <div
+      ref={setViewport}
+      className="relative flex min-h-0 flex-1 flex-col"
+      data-assistant-citation-viewport="true"
+    >
+      {onCite ? (
+        <AssistantSelectionToolbar
+          viewport={viewport}
+          isWorking={false}
+          threadRef={channelCitationRef(props.environmentId, props.channelId)}
+          onCite={cite}
+        />
+      ) : null}
+      <LegendList<ChannelTimelineRow>
+        ref={attachList}
+        data={rows}
+        // Rows re-render on this, not on the closure: markers move without the messages changing.
+        extraData={{
+          markers,
+          statuses,
+          names,
+          latestSeq,
+          deliveryHeld: props.deliveryHeld,
+          pendingIds,
+          canReact: props.canReact,
+          pinnedIds: props.pinnedIds,
+          revealed: props.reveal?.messageId,
+          userLastReadSeq: props.userLastReadSeq,
+        }}
+        keyExtractor={(row) => row.key}
+        estimatedItemSize={72}
+        initialScrollAtEnd
+        maintainScrollAtEnd
+        maintainScrollAtEndThreshold={0.1}
+        maintainVisibleContentPosition
+        onStartReached={() => {
+          if (props.canLoadOlder) props.onLoadOlder();
+        }}
+        onStartReachedThreshold={0.5}
+        tabIndex={-1}
+        data-workspace-focus-default
+        data-read-aloud-scroll
+        showsHorizontalScrollIndicator={false}
+        className="scrollbar-gutter-both h-full min-h-0 flex-1 overflow-x-hidden overscroll-y-contain [overflow-anchor:none]"
+        ListHeaderComponent={
+          props.loadingOlder ? (
+            <div className="flex justify-center py-3">
+              <Spinner size="sm" />
+            </div>
+          ) : (
+            <div className="h-4" />
+          )
+        }
+        ListFooterComponent={<div className="h-4" />}
+        renderItem={({ item }) => renderRow(item)}
+      />
+    </div>
   );
 }
 
@@ -589,6 +636,7 @@ function ChannelMessageRow(props: {
   readonly deliveryHeld: boolean;
   readonly timestampFormat: TimestampFormat;
   readonly onOpenMember: (member: ChannelMemberRef, intent: SideThreadOpenIntent) => void;
+  readonly onOpenQuote: (seq: number) => void;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -617,7 +665,36 @@ function ChannelMessageRow(props: {
         }`
       : mentionOf(target);
   const display = channelMessageDisplay(message);
-  const body = channelMentionMarkdown(withLegacyTagMentions(display.text, message), nameOf);
+  const quoteAuthorOf = (quote: ChannelQuote) =>
+    quote.author?.kind === "user"
+      ? authorOf({ kind: "user" })
+      : quote.author?.kind === "thread"
+        ? (channelMemberTitle(props.names, { threadId: ThreadId.make(quote.author.threadId) }) ??
+          quote.name)
+        : quote.name;
+  const quoted = channelQuoteMarkdown(withLegacyTagMentions(display.text, message), quoteAuthorOf);
+  const body = channelMentionMarkdown(quoted.markdown, nameOf);
+  const renderMention = renderChannelMention(body.targets, mentionContext);
+  const renderReference = (reference: ChatMarkdownContextReference) => {
+    const quote =
+      reference.kind === CHANNEL_QUOTE_CONTEXT_KIND
+        ? quoted.quotes[Number(reference.contextId.slice(1))]
+        : undefined;
+    if (quote === undefined) return renderMention(reference);
+    const name = quoteAuthorOf(quote);
+    return (
+      <button
+        type="button"
+        dir="auto"
+        aria-label={gt`Go to the quoted message from ${{ name }}`}
+        className="inline-flex cursor-pointer items-center gap-1 rounded-sm text-xs font-medium text-muted-foreground not-italic hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+        onClick={() => props.onOpenQuote(quote.seq)}
+      >
+        <QuoteIcon aria-hidden className="size-3" />
+        {name}
+      </button>
+    );
+  };
   const readAloudId = `${channelReadAloudScope(props.environmentId, props.channelId)}${message.id}`;
   const readAloud = useChannelReadAloud(
     readAloudId,
@@ -821,6 +898,13 @@ function ChannelMessageRow(props: {
           ) : (
             <div
               ref={readAloudHighlightRoot(readAloudId)}
+              {...(props.pending
+                ? {}
+                : {
+                    "data-assistant-citation-source": message.id,
+                    "data-assistant-citation-environment": props.environmentId,
+                    "data-assistant-citation-thread": props.channelId,
+                  })}
               onMouseMove={(event) => hoverReadAloudWord(readAloudId, event.nativeEvent)}
               onMouseLeave={() => clearReadAloudHover(readAloudId)}
               onClick={(event) => {
@@ -836,7 +920,7 @@ function ChannelMessageRow(props: {
                 cwd={undefined}
                 environmentId={props.environmentId}
                 lineBreaks
-                renderContextReference={renderChannelMention(body.targets, mentionContext)}
+                renderContextReference={renderReference}
               />
             </div>
           )}

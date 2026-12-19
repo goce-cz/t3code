@@ -370,6 +370,10 @@
       "types": "./src/assistantCitations.ts",
       "import": "./src/assistantCitations.ts"
     },
+    "./channelQuotes": {
+      "types": "./src/channelQuotes.ts",
+      "import": "./src/channelQuotes.ts"
+    },
     "./promptLinks": {
       "types": "./src/promptLinks.ts",
       "import": "./src/promptLinks.ts"

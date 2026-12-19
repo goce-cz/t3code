@@ -138,6 +138,7 @@ function ChannelMemberMention(props: {
     <button
       type="button"
       dir="auto"
+      data-quotable
       className={cn(
         pillClassName,
         "inline cursor-pointer bg-info/12 text-info-foreground hover:bg-info/20 focus-visible:outline-2 focus-visible:outline-ring",
