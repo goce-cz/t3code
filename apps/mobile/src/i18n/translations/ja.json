@@ -3815,6 +3815,7 @@
   "c2998382ff71411f": "会話履歴はスレッドに残ります。ファイルは現在のフォルダーに残ります。",
   "e9500a8df9584e76": "現在のフォルダー",
   "6984eaf8ef935d1e": "スレッドを移動",
+  "c60ed3264176c548": "Channel messages",
   "db44555e00604086": [["duration"], " 作業中"],
   "946012c2d263ccd3": "思考中",
   "98766e54ad2d4470": "出力はありません。",
@@ -5612,6 +5613,86 @@
       "plural",
       {
         "other": [["count"], " 件のメッセージを送信しようとしました"]
+      }
+    ]
+  ],
+  "ec7bf5ca1f2052b9": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Created ", ["count"], " channel"],
+        "other": ["Created ", ["count"], " channels"]
+      }
+    ]
+  ],
+  "6c111b42a932c2a0": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to create ", ["count"], " channel"],
+        "other": ["Tried to create ", ["count"], " channels"]
+      }
+    ]
+  ],
+  "e6d33bce95adadb0": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Posted ", ["count"], " channel message"],
+        "other": ["Posted ", ["count"], " channel messages"]
+      }
+    ]
+  ],
+  "e520920456dc9d92": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to post ", ["count"], " channel message"],
+        "other": ["Tried to post ", ["count"], " channel messages"]
+      }
+    ]
+  ],
+  "26ffdc2db959f70d": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Read channels ", ["count"], " time"],
+        "other": ["Read channels ", ["count"], " times"]
+      }
+    ]
+  ],
+  "c66a9f70121f0cfd": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to read channels ", ["count"], " time"],
+        "other": ["Tried to read channels ", ["count"], " times"]
+      }
+    ]
+  ],
+  "e2f1ecb657090213": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Managed channel members ", ["count"], " time"],
+        "other": ["Managed channel members ", ["count"], " times"]
+      }
+    ]
+  ],
+  "287925905be8ab5a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to manage channel members ", ["count"], " time"],
+        "other": ["Tried to manage channel members ", ["count"], " times"]
       }
     ]
   ],
@@ -7676,7 +7757,13 @@
   "82aeb2358dc16045": [["groups"], " を待っています"],
   "1bd9dfcadea4c554": [["groups"], " を実行中"],
   "5caab9cd43475707": ["あなたの操作待ち · ", ["kind"]],
-  "ece450a743ee54dc": ["あなたの操作待ち · ", { "i": 1, "v": "v" }],
+  "ece450a743ee54dc": [
+    "あなたの操作待ち · ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "3e1325a7c4923f84": "対応待ち",
   "94d9357656f20c22": ["あなたの操作待ち · ", ["tasks"]],
   "d0a56145cb89b208": "サブエージェントを待っています",
@@ -12155,6 +12242,7 @@
   "38b9653646d9f760": [["label"], ": ", ["summary"]],
   "852568b9d5341ccc": "ダブルタップでメッセージを非表示にします。",
   "b78b10cdc142d34b": "ダブルタップでメッセージを表示します。",
+  "d0af6093a9af0010": ["Channel messages: ", ["summary"]],
   "ea335a9d9bd63e36": ["自動化: ", ["summary"]],
   "1594d4e86e1d316e": "ダブルタップでプロンプトを非表示にします。",
   "11758500a6495dbb": "ダブルタップでプロンプトを表示します。",
@@ -12942,7 +13030,13 @@
   "e94e473de6830d10": "グループ",
   "a65290b28738cfdc": "グループを更新できませんでした",
   "fd27cb192580730f": [
-    ["count", "plural", { "other": [["count"], " 件のスレッドを更新できませんでした"] }]
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], " 件のスレッドを更新できませんでした"]
+      }
+    ]
   ],
   "c2cb29128044e0d2": "新しいグループ",
   "2cec26b48868bb17": "作成",
@@ -12950,7 +13044,15 @@
   "3399ff8d8652ca56": "スレッドは現在の一覧に残ります。",
   "9f93cd2411723c4a": "スレッドを長押しし、「その他」→「グループに追加」を選びます。グループ内なら「その他」→「グループ」を選びます。フォークとエージェントが開始したスレッドは自動で加わります。サブエージェントは別扱いです。",
   "3842b7c563d94e76": "スレッドを長押しし、「その他」（「整理」があればその中）で「グループに追加」か「グループに移動」を選びます。フォークとエージェントが開始したスレッドは自動で加わります。サブエージェントは別扱いです。",
-  "47cd1f3aafc890ef": [["count", "plural", { "other": ["スレッド ", ["shown"], " 件"] }]],
+  "47cd1f3aafc890ef": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["スレッド ", ["shown"], " 件"]
+      }
+    ]
+  ],
   "5ca008b1629ffacb": ["プルリクエスト：", ["count"]],
   "3e9a8eef15d24479": "グループのスレッドを表示します。",
   "5de57696f3ecc2e5": "グループのスレッドを隠します。",
@@ -13514,10 +13616,22 @@
   "a4b4399b75cd2179": "末尾に移動する代わりに、最後に送ったメッセージを上部に表示し、その下に返信を表示します。",
   "b7a6a8d6c37949f6": [["name"], " を別のマシンに移動"],
   "d181b3bad4079daa": [
-    ["count", "plural", { "other": [["count"], " 件の T3 フィードバックを作成しました"] }]
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], " 件の T3 フィードバックを作成しました"]
+      }
+    ]
   ],
   "e7c9da1231bedb7a": [
-    ["count", "plural", { "other": [["count"], " 件の T3 フィードバックの作成を試みました"] }]
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], " 件の T3 フィードバックの作成を試みました"]
+      }
+    ]
   ],
   "99d5c1ebf7b55fa5": [
     [
@@ -13534,10 +13648,22 @@
     ]
   ],
   "7691b8f075264bbf": [
-    ["count", "plural", { "other": ["T3 ツールを ", ["count"], " 回検索しました"] }]
+    [
+      "count",
+      "plural",
+      {
+        "other": ["T3 ツールを ", ["count"], " 回検索しました"]
+      }
+    ]
   ],
   "8da6d26f2524bdc3": [
-    ["count", "plural", { "other": ["T3 ツールの検索を ", ["count"], " 回試みました"] }]
+    [
+      "count",
+      "plural",
+      {
+        "other": ["T3 ツールの検索を ", ["count"], " 回試みました"]
+      }
+    ]
   ],
   "0bbbf11cb77ddc50": [
     [
@@ -13634,6 +13760,7 @@
   "79660b93d914e497": "このウィジェットは削除されました。",
   "c9dfe145a351c5d0": "ホーム画面ウィジェット",
   "2c8c9a369371dbc7": "このアプリではホーム画面ウィジェットに対応していません。",
+  "6bfabd44ca4c73ef": "Channel messages",
   "6759f4c70136add9": "ホーム画面に追加",
   "24efeff49e81ac53": [
     "ホーム画面の空いている場所を長押しし、「編集」→「ウィジェットを追加」をタップします。T3 Code を検索して Custom Widget を追加します。追加したウィジェットを長押しし、「ウィジェットを編集」をタップして「",

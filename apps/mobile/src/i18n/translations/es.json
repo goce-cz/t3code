@@ -3946,6 +3946,7 @@
   "c2998382ff71411f": "La conversación sigue en el hilo. Los archivos se quedan en su carpeta actual.",
   "e9500a8df9584e76": "Carpeta actual",
   "6984eaf8ef935d1e": "Mover hilo",
+  "c60ed3264176c548": "Channel messages",
   "db44555e00604086": ["Trabajando durante ", ["duration"]],
   "946012c2d263ccd3": "Pensando",
   "98766e54ad2d4470": "Sin salida.",
@@ -5855,6 +5856,86 @@
       {
         "one": ["Intentó enviar ", ["count"], " mensaje"],
         "other": ["Intentó enviar ", ["count"], " mensajes"]
+      }
+    ]
+  ],
+  "ec7bf5ca1f2052b9": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Created ", ["count"], " channel"],
+        "other": ["Created ", ["count"], " channels"]
+      }
+    ]
+  ],
+  "6c111b42a932c2a0": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to create ", ["count"], " channel"],
+        "other": ["Tried to create ", ["count"], " channels"]
+      }
+    ]
+  ],
+  "e6d33bce95adadb0": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Posted ", ["count"], " channel message"],
+        "other": ["Posted ", ["count"], " channel messages"]
+      }
+    ]
+  ],
+  "e520920456dc9d92": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to post ", ["count"], " channel message"],
+        "other": ["Tried to post ", ["count"], " channel messages"]
+      }
+    ]
+  ],
+  "26ffdc2db959f70d": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Read channels ", ["count"], " time"],
+        "other": ["Read channels ", ["count"], " times"]
+      }
+    ]
+  ],
+  "c66a9f70121f0cfd": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to read channels ", ["count"], " time"],
+        "other": ["Tried to read channels ", ["count"], " times"]
+      }
+    ]
+  ],
+  "e2f1ecb657090213": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Managed channel members ", ["count"], " time"],
+        "other": ["Managed channel members ", ["count"], " times"]
+      }
+    ]
+  ],
+  "287925905be8ab5a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to manage channel members ", ["count"], " time"],
+        "other": ["Tried to manage channel members ", ["count"], " times"]
       }
     ]
   ],
@@ -8108,7 +8189,13 @@
   "82aeb2358dc16045": ["Esperando a ", ["groups"]],
   "1bd9dfcadea4c554": ["Ejecutando ", ["groups"]],
   "5caab9cd43475707": ["Esperándote · ", ["kind"]],
-  "ece450a743ee54dc": ["Esperándote · ", { "i": 1, "v": "v" }],
+  "ece450a743ee54dc": [
+    "Esperándote · ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "3e1325a7c4923f84": "Te necesita",
   "94d9357656f20c22": ["Esperándote · ", ["tasks"]],
   "d0a56145cb89b208": "Esperando a un subagente",
@@ -12822,6 +12909,7 @@
   "38b9653646d9f760": [["label"], ": ", ["summary"]],
   "852568b9d5341ccc": "Toca dos veces para ocultar el mensaje.",
   "b78b10cdc142d34b": "Toca dos veces para mostrar el mensaje.",
+  "d0af6093a9af0010": ["Channel messages: ", ["summary"]],
   "ea335a9d9bd63e36": ["Automatización: ", ["summary"]],
   "1594d4e86e1d316e": "Toca dos veces para ocultar el prompt.",
   "11758500a6495dbb": "Toca dos veces para mostrar el prompt.",
@@ -13675,7 +13763,14 @@
   "9f93cd2411723c4a": "Mantén pulsado un hilo. Elige «Más» → «Añadir al grupo» o, si ya está agrupado, «Más» → «Grupo». Las bifurcaciones y los hilos iniciados por el agente se añaden automáticamente. Los subagentes quedan aparte.",
   "3842b7c563d94e76": "Mantén pulsado un hilo. En «Más» y luego «Organizar» si aparece, elige «Añadir al grupo» o «Mover al grupo». Las bifurcaciones y los hilos iniciados por el agente se añaden automáticamente. Los subagentes quedan aparte.",
   "47cd1f3aafc890ef": [
-    ["count", "plural", { "one": [["shown"], " hilo"], "other": [["shown"], " hilos"] }]
+    [
+      "count",
+      "plural",
+      {
+        "one": [["shown"], " hilo"],
+        "other": [["shown"], " hilos"]
+      }
+    ]
   ],
   "5ca008b1629ffacb": ["Pull requests: ", ["count"]],
   "3e9a8eef15d24479": "Muestra los hilos del grupo.",
@@ -14440,6 +14535,7 @@
   "79660b93d914e497": "Este widget se eliminó.",
   "c9dfe145a351c5d0": "Widget de la pantalla de inicio",
   "2c8c9a369371dbc7": "Los widgets de la pantalla de inicio no son compatibles con esta app.",
+  "6bfabd44ca4c73ef": "Channel messages",
   "6759f4c70136add9": "Añadir a la pantalla de inicio",
   "24efeff49e81ac53": [
     "Mantén pulsado un espacio vacío de la pantalla de inicio, toca Editar y luego Añadir widget. Busca T3 Code y añade Custom Widget. Después mantenlo pulsado, toca Editar widget y elige «",
