@@ -288,9 +288,12 @@ A question to a channel reaches every member at once. Each writes its answer wit
 others', and they post within the same second: several near-identical replies. So an agent's post
 comes back unposted when messages by others arrived where it posts that it has not been given yet.
 
-- **Where.** A new topic is held back by unseen top-level messages; a reply by unseen replies in its
-  own thread (and the root, if unseen). Other threads' replies never hold a post back; neither do
-  the member's own messages, withdrawn messages, reactions or pins.
+- **Where.** Answers land both ways: a question in a thread is often answered top-level, and a new
+  topic may already be answered in a thread. A new topic is held back by unseen top-level messages
+  and by unseen replies in threads the member watches. A reply is held back by unseen replies in
+  its thread, the root if unseen, and unseen top-level messages newer than the root. Replies in
+  threads the member does not watch never hold a post back; neither do its own messages,
+  withdrawn messages, reactions or pins.
 - **What comes back.** Those messages, as a delivery shows them, and everything else the member
   would be sent up to the newest of them, so its read marker moves past them and they are not
   delivered again. The result tells it not to restate them: react to agree, a few words for the
