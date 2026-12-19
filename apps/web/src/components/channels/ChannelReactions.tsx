@@ -8,9 +8,11 @@ import {
   type ChannelParticipant,
   type ChannelReaction,
 } from "@t3tools/contracts";
-import { select, useGT } from "gt-react";
+import { select, useGT, useMessages } from "gt-react";
+import { useRef } from "react";
 import {
   CheckIcon,
+  CopyIcon,
   PinIcon,
   PinOffIcon,
   ReplyIcon,
@@ -20,7 +22,12 @@ import {
   type LucideIcon,
 } from "lucide-react";
 
+import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
 import { cn } from "~/lib/utils";
+import {
+  ANCHORED_COPY_TOAST_TIMEOUT_MS,
+  showAnchoredCopyErrorToast,
+} from "../ui/anchoredCopyToast";
 import { Button } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
@@ -123,7 +130,7 @@ export function ChannelReactionPills(props: {
 }
 
 /**
- * Reply, the three reactions, pin or unpin and read aloud, offered while the pointer is over a
+ * Reply, the three reactions, pin or unpin, copy and read aloud, offered while the pointer is over a
  * message or focus is inside it. Touch screens and narrow windows get the message's actions button
  * instead.
  */
@@ -137,6 +144,8 @@ export function ChannelReactionPicker(props: {
   readonly onTogglePin?: (() => void) | undefined;
   /** Absent where the message takes no replies. */
   readonly onReply?: (() => void) | undefined;
+  /** The message as it reads, to copy; absent where there is nothing to copy. */
+  readonly copyText?: string | undefined;
   /** Absent where the message is not read aloud. */
   readonly readAloud?:
     | { readonly label: string; readonly reading: boolean; readonly toggle: () => Promise<void> }
@@ -224,6 +233,7 @@ export function ChannelReactionPicker(props: {
           <PinToggleIcon aria-hidden />
         </SharedTooltipTrigger>
       )}
+      {props.copyText === undefined ? null : <ChannelCopyButton text={props.copyText} />}
       {readAloud ? (
         <SharedTooltipTrigger
           label={readAloud.label}
@@ -243,5 +253,35 @@ export function ChannelReactionPicker(props: {
         </SharedTooltipTrigger>
       ) : null}
     </div>
+  );
+}
+
+/** Copies a message, as the thread's copy button does, sized for the message's action bar. */
+function ChannelCopyButton(props: { readonly text: string }) {
+  const gt = useGT();
+  const m = useMessages();
+  const ref = useRef<HTMLButtonElement>(null);
+  const { copyToClipboard, isCopied } = useCopyToClipboard<void>({
+    onError: (error: Error) => showAnchoredCopyErrorToast(ref, error, m),
+    timeout: ANCHORED_COPY_TOAST_TIMEOUT_MS,
+  });
+  const label = isCopied ? gt`Copied` : gt`Copy message`;
+  return (
+    <SharedTooltipTrigger
+      label={label}
+      side="top"
+      render={
+        <Button
+          ref={ref}
+          type="button"
+          variant="ghost"
+          size="icon-micro"
+          aria-label={label}
+          onClick={() => copyToClipboard(props.text)}
+        />
+      }
+    >
+      {isCopied ? <CheckIcon aria-hidden /> : <CopyIcon aria-hidden />}
+    </SharedTooltipTrigger>
   );
 }

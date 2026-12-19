@@ -36,6 +36,7 @@ import { useGT, useMessages } from "gt-react";
 import { ArrowUpIcon, AtSignIcon, PauseCircleIcon, ReplyIcon, UserPlusIcon } from "lucide-react";
 import {
   useEffect,
+  useId,
   useImperativeHandle,
   useRef,
   useState,
@@ -46,6 +47,7 @@ import {
 
 import {
   collapseExpandedComposerCursor,
+  composerRequiresModifier,
   extendReplacementRangeForTrailingSpace,
   formatAssistantCitationForComposer,
 } from "~/composer-logic";
@@ -74,6 +76,7 @@ import {
 } from "../chat/ComposerAttachmentStrip";
 import { CitationSourceOpenerContext } from "../chat/AssistantCitationChip";
 import { ComposerBanner } from "../chat/ComposerBanner";
+import { composerSuggestionOptionId } from "../chat/ComposerCommandMenu";
 import {
   isPreviewableComposerVideo,
   shouldHandleComposerAttachmentPaste,
@@ -90,6 +93,7 @@ import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
 import { ThreadAvatar } from "../ThreadAvatar";
+import { readChannelDraft, updateChannelDraft } from "./channelDraftStore";
 import { useChannelMemberStatuses } from "./channelMemberStatus";
 import { channelImagePreviewKey } from "./ChannelMessageAttachments";
 import { useChannelAttachments } from "./useChannelAttachments";
@@ -136,9 +140,10 @@ export interface ChannelComposerHandle {
 }
 
 /**
- * A channel's composer: Enter sends. A member picked from the `@` menu becomes a chip that is sent
- * as its mention token; a thread that is not a member is written as plain text, with an offer to
- * invite it.
+ * A channel's composer: Enter sends, or Mod+Enter where the send shortcut setting asks for it. A
+ * member picked from the `@` menu becomes a chip that is sent as its mention token; a thread that
+ * is not a member is written as plain text, with an offer to invite it. The draft is kept per
+ * channel, so it survives leaving the channel and reloading; staged attachments are not.
  */
 export function ChannelComposer(props: {
   readonly environmentId: EnvironmentId;
@@ -162,10 +167,13 @@ export function ChannelComposer(props: {
   const editorRef = useRef<ComposerPromptEditorHandle>(null);
   const fieldRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const [text, setText] = useState("");
-  const [cursor, setCursor] = useState(0);
-  const [expandedCursor, setExpandedCursor] = useState(0);
-  const [draft, setDraft] = useState(EMPTY_CHANNEL_DRAFT_MENTIONS);
+  const [saved] = useState(() => readChannelDraft(environmentId, channelId));
+  const [text, setText] = useState(saved?.text ?? "");
+  const [cursor, setCursor] = useState(() =>
+    saved === null ? 0 : collapseExpandedComposerCursor(saved.text, saved.text.length),
+  );
+  const [expandedCursor, setExpandedCursor] = useState(saved?.text.length ?? 0);
+  const [draft, setDraft] = useState(saved?.mentions ?? EMPTY_CHANNEL_DRAFT_MENTIONS);
   const [highlight, setHighlight] = useState(0);
   const [dismissedAt, setDismissedAt] = useState<number | null>(null);
   const [posting, setPosting] = useState(false);
@@ -176,6 +184,7 @@ export function ChannelComposer(props: {
   } | null>(null);
   const [now] = useState(() => Date.now());
   const richText = useClientSettings((settings) => settings.composerRichTextEnabled);
+  const sendShortcut = useClientSettings((settings) => settings.sendShortcut);
   const post = useAtomCommand(channelEnvironment.post, { reportFailure: false });
   const invite = useAtomCommand(channelEnvironment.inviteMember, { reportFailure: false });
   const canInvite = useAtomValue(channelEnvironment.inviteMember.permissionAtom(environmentId));
@@ -188,7 +197,21 @@ export function ChannelComposer(props: {
   const canAttach = attachments.canAttach && !locked;
   const replyingTo = props.replyingTo;
   // Where each cited message sits and who wrote it, by id, for the quotes the draft sends.
-  const cited = useRef(new Map<string, ChannelQuoteSource>());
+  const cited = useRef(
+    new Map<string, ChannelQuoteSource>(
+      saved?.cited.map(({ messageId, ...source }) => [messageId, source]),
+    ),
+  );
+  const suggestionListId = useId();
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- saves the draft to localStorage so it survives leaving the channel or reloading
+  useEffect(() => {
+    updateChannelDraft(environmentId, channelId, {
+      text,
+      mentions: draft,
+      cited: [...cited.current].map(([messageId, source]) => ({ messageId, ...source })),
+    });
+  }, [environmentId, channelId, text, draft]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- moves focus into the editor when reply mode starts from a message's action
   useEffect(() => {
@@ -414,7 +437,7 @@ export function ChannelComposer(props: {
         threadId,
         message:
           thrownErrorMessage(squashAtomCommandFailure(result), m) ??
-          gt`The thread could not be invited.`,
+          gt`Could not invite the thread.`,
       });
       return;
     }
@@ -435,7 +458,8 @@ export function ChannelComposer(props: {
       setPosting(false);
       toastManager.add({
         type: "error",
-        title: gt`An attachment has not uploaded. Retry it or remove it, then send again.`,
+        title: gt`Could not send the message`,
+        description: gt`An attachment has not uploaded. Retry it or remove it, then send again.`,
       });
       return;
     }
@@ -457,13 +481,14 @@ export function ChannelComposer(props: {
       setCursor(0);
       setExpandedCursor(0);
       setDraft(EMPTY_CHANNEL_DRAFT_MENTIONS);
+      cited.current.clear();
       setInviteError(null);
       window.requestAnimationFrame(() => editorRef.current?.focus());
       return;
     }
     toastManager.add({
       type: "error",
-      title: gt`The message could not be posted`,
+      title: gt`Could not post the message`,
       description: thrownErrorMessage(squashAtomCommandFailure(result), m) ?? undefined,
     });
   };
@@ -508,7 +533,14 @@ export function ChannelComposer(props: {
         return true;
       }
     }
-    if (key === "Enter" && !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey) {
+    if (
+      key === "Enter" &&
+      !event.shiftKey &&
+      !event.altKey &&
+      (event.metaKey ||
+        event.ctrlKey ||
+        !composerRequiresModifier(sendShortcut, editorRef.current?.readSnapshot().value ?? text))
+    ) {
       if (!event.repeat) submitAfterDictation();
       return true;
     }
@@ -628,6 +660,7 @@ export function ChannelComposer(props: {
             <div className="relative">
               {candidates.length > 0 ? (
                 <ul
+                  id={suggestionListId}
                   role="listbox"
                   aria-label={gt`Mention`}
                   className="absolute inset-x-2 bottom-full z-20 mb-2 max-h-64 overflow-y-auto rounded-xl border bg-popover p-1 text-popover-foreground shadow-lg"
@@ -647,6 +680,7 @@ export function ChannelComposer(props: {
                       ) : null}
                       <button
                         type="button"
+                        id={composerSuggestionOptionId(suggestionListId, candidate.key)}
                         role="option"
                         aria-selected={index === active}
                         tabIndex={-1}
@@ -788,6 +822,12 @@ export function ChannelComposer(props: {
                     >
                       <ComposerPromptEditorTiptap
                         ariaLabel={gt`Message ${{ channel: props.channelName }}`}
+                        suggestionListId={suggestionListId}
+                        activeSuggestionId={
+                          candidates[active] === undefined
+                            ? undefined
+                            : composerSuggestionOptionId(suggestionListId, candidates[active].key)
+                        }
                         editorRef={editorRef}
                         value={text}
                         cursor={cursor}

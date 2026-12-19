@@ -95,8 +95,7 @@ function ChannelCreateForm(props: {
       return;
     }
     setError(
-      thrownErrorMessage(squashAtomCommandFailure(result), m) ??
-        gt`The channel could not be created.`,
+      thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt`Could not create the channel.`,
     );
   };
 

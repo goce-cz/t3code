@@ -236,8 +236,7 @@ export function ChannelMembersDialog(props: {
             : await remove({ environmentId, input });
         if (result._tag === "Success") return null;
         const reason =
-          thrownErrorMessage(squashAtomCommandFailure(result), m) ??
-          gt`The change could not be saved.`;
+          thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt`Could not save the change.`;
         return {
           change,
           error:

@@ -47,6 +47,7 @@ import { useEffect, useEffectEvent, useRef, useState, type MouseEvent } from "re
 import type { ChannelQuote } from "@t3tools/shared/channelQuotes";
 import { contextMenuSourceOf } from "~/contextMenuSource";
 import type { AssistantCitationSourceAnchor } from "~/lib/assistantTextSelection";
+import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
 import { useSideThreadTrigger } from "~/hooks/useSideThreadTrigger";
 import { cn } from "~/lib/utils";
 import { readLocalApi } from "~/localApi";
@@ -62,6 +63,10 @@ import { AssistantSelectionToolbar } from "../chat/AssistantSelectionToolbar";
 import { toastReadAloudError } from "../chat/ReadAloudButton";
 import { formatChatTimestampTooltip, formatDayAwareTimestamp } from "../../timestampFormat";
 import ChatMarkdown from "../ChatMarkdown";
+import {
+  ANCHORED_COPY_TOAST_TIMEOUT_MS,
+  showAnchoredCopyErrorToast,
+} from "../ui/anchoredCopyToast";
 import { Spinner } from "../ui/spinner";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { ThreadAvatar, type ThreadAvatarStatus } from "../ThreadAvatar";
@@ -72,6 +77,7 @@ import type { ChatMarkdownContextReference } from "../ChatMarkdown";
 import {
   CHANNEL_QUOTE_CONTEXT_KIND,
   channelCitationRef,
+  channelMessageCopyText,
   channelMentionMarkdown,
   channelQuoteMarkdown,
 } from "./channelMessageMarkdown";
@@ -194,7 +200,11 @@ export function ChannelMessageList(props: {
         );
   const scrollToReveal = useEffectEvent(() => {
     if (revealIndex < 0) return;
-    void listRef.current?.scrollToIndex({ index: revealIndex, viewPosition: 0.3, animated: true });
+    void listRef.current?.scrollToIndex({
+      index: revealIndex,
+      viewPosition: 0.3,
+      animated: !window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+    });
   });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- scrolls the virtual list to a pinned message once its row is loaded
   useEffect(() => {
@@ -212,7 +222,11 @@ export function ChannelMessageList(props: {
             `${readAloudScope}${row.message.id}` === id,
         );
         if (index === -1) return false;
-        void listRef.current?.scrollToIndex({ index, viewPosition: 0.3, animated: true });
+        void listRef.current?.scrollToIndex({
+          index,
+          viewPosition: 0.3,
+          animated: !window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+        });
         return true;
       }),
     [rows, readAloudScope],
@@ -510,9 +524,15 @@ function ChannelThreadSummary(props: {
             />
           ) : null}
           {last ? (
-            <time
-              dateTime={last.createdAt}
-              className="min-w-0 truncate font-normal text-muted-foreground tabular-nums"
+            <SharedTooltipTrigger
+              label={formatChatTimestampTooltip(last.createdAt, props.timestampFormat, m)}
+              side="top"
+              render={
+                <time
+                  dateTime={last.createdAt}
+                  className="min-w-0 truncate font-normal text-muted-foreground tabular-nums"
+                />
+              }
             >
               {gt`Last reply ${{
                 time: formatDayAwareTimestamp(
@@ -523,7 +543,7 @@ function ChannelThreadSummary(props: {
                   m,
                 ),
               }}`}
-            </time>
+            </SharedTooltipTrigger>
           ) : null}
           <Chevron aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
         </button>
@@ -585,10 +605,16 @@ function ChannelThreadTrace(props: {
               ? gt`${{ name: authorOf(first.author) }} replied to ${{ root }}`
               : gt`${{ count }} replies to ${{ root }}`}
           </span>
-          <time
-            dateTime={last.createdAt}
-            aria-label={formatChatTimestampTooltip(last.createdAt, props.timestampFormat, m)}
-            className="shrink-0 text-muted-foreground tabular-nums"
+          <SharedTooltipTrigger
+            label={formatChatTimestampTooltip(last.createdAt, props.timestampFormat, m)}
+            side="top"
+            render={
+              <time
+                dateTime={last.createdAt}
+                aria-label={formatChatTimestampTooltip(last.createdAt, props.timestampFormat, m)}
+                className="shrink-0 text-muted-foreground tabular-nums"
+              />
+            }
           >
             {formatDayAwareTimestamp(
               last.createdAt,
@@ -597,7 +623,7 @@ function ChannelThreadTrace(props: {
               undefined,
               m,
             )}
-          </time>
+          </SharedTooltipTrigger>
         </button>
         <ChannelReaders
           environmentId={props.environmentId}
@@ -700,7 +726,15 @@ function ChannelMessageRow(props: {
     readAloudId,
     !display.withdrawn && body.markdown.trim() ? body.markdown : null,
   );
-  const hasActions = props.canReact || readAloud !== null;
+  const copyText = display.withdrawn
+    ? undefined
+    : channelMessageCopyText(withLegacyTagMentions(display.text, message), quoteAuthorOf, nameOf);
+  const actionsRef = useRef<HTMLButtonElement>(null);
+  const { copyToClipboard } = useCopyToClipboard<void>({
+    onError: (error: Error) => showAnchoredCopyErrorToast(actionsRef, error, m),
+    timeout: ANCHORED_COPY_TOAST_TIMEOUT_MS,
+  });
+  const hasActions = props.canReact || readAloud !== null || copyText !== undefined;
   const editedAt =
     display.editedAt === null
       ? null
@@ -720,50 +754,64 @@ function ChannelMessageRow(props: {
     if (!api) return;
     const rect = event.currentTarget.getBoundingClientRect();
     const reactions = message.reactions ?? [];
-    const items: ContextMenuItem<ChannelReactionKind | "pin" | "reply" | "read-aloud">[] = [
-      ...(props.onReply
-        ? [
+    const items: ContextMenuItem<ChannelReactionKind | "pin" | "reply" | "copy" | "read-aloud">[] =
+      [
+        ...(props.onReply
+          ? [
+              {
+                id: "reply" as const,
+                label: gt({ context: "verb, answers a channel message in its thread" })`Reply`,
+                icon: "message-square",
+              },
+            ]
+          : []),
+        ...(props.canReact ? ChannelReactionKind.literals : []).map((kind) => ({
+          id: kind,
+          label: gt`${select(
+            { kind },
             {
-              id: "reply" as const,
-              label: gt({ context: "verb, answers a channel message in its thread" })`Reply`,
-              icon: "message-square",
+              thumbs_up: "Thumbs up",
+              check: "Check mark",
+              thumbs_down: "Thumbs down",
+              other: "React",
             },
-          ]
-        : []),
-      ...(props.canReact ? ChannelReactionKind.literals : []).map((kind) => ({
-        id: kind,
-        label: gt`${select(
-          { kind },
-          {
-            thumbs_up: "Thumbs up",
-            check: "Check mark",
-            thumbs_down: "Thumbs down",
-            other: "React",
-          },
-        )}`,
-        checked: reactions.some((reaction) => reaction.kind === kind && reactionByUser(reaction)),
-      })),
-      ...(canPin
-        ? [
-            {
-              id: "pin" as const,
-              label: props.pinned ? gt`Unpin from channel` : gt`Pin to channel`,
-              icon: props.pinned ? "pin-off" : "pin",
-              separatorBefore: true,
-            },
-          ]
-        : []),
-      ...(readAloud
-        ? [{ id: "read-aloud" as const, label: readAloud.label, separatorBefore: true }]
-        : []),
-    ];
+          )}`,
+          checked: reactions.some((reaction) => reaction.kind === kind && reactionByUser(reaction)),
+        })),
+        ...(canPin
+          ? [
+              {
+                id: "pin" as const,
+                label: props.pinned ? gt`Unpin from channel` : gt`Pin to channel`,
+                icon: props.pinned ? "pin-off" : "pin",
+                separatorBefore: true,
+              },
+            ]
+          : []),
+        ...(copyText === undefined
+          ? []
+          : [
+              { id: "copy" as const, label: gt`Copy message`, icon: "copy", separatorBefore: true },
+            ]),
+        ...(readAloud
+          ? [
+              {
+                id: "read-aloud" as const,
+                label: readAloud.label,
+                separatorBefore: copyText === undefined,
+              },
+            ]
+          : []),
+      ];
     void api.contextMenu
       .show(items, { x: rect.left, y: rect.bottom + 4 }, contextMenuSourceOf(event))
       .then((clicked) => {
         if (clicked === null) return;
         if (clicked === "pin") togglePin();
         else if (clicked === "reply") props.onReply?.();
-        else if (clicked === "read-aloud") void readAloud?.toggle();
+        else if (clicked === "copy") {
+          if (copyText !== undefined) copyToClipboard(copyText);
+        } else if (clicked === "read-aloud") void readAloud?.toggle();
         else react(clicked, items.find((item) => item.id === clicked)?.checked === true);
       });
   };
@@ -841,10 +889,20 @@ function ChannelMessageRow(props: {
                 </T>
               </span>
             ) : null}
-            <time
-              dateTime={message.createdAt}
-              aria-label={formatChatTimestampTooltip(message.createdAt, props.timestampFormat, m)}
-              className="shrink-0 text-xs text-muted-foreground tabular-nums"
+            <SharedTooltipTrigger
+              label={formatChatTimestampTooltip(message.createdAt, props.timestampFormat, m)}
+              side="top"
+              render={
+                <time
+                  dateTime={message.createdAt}
+                  aria-label={formatChatTimestampTooltip(
+                    message.createdAt,
+                    props.timestampFormat,
+                    m,
+                  )}
+                  className="shrink-0 text-xs text-muted-foreground tabular-nums"
+                />
+              }
             >
               {formatDayAwareTimestamp(
                 message.createdAt,
@@ -853,7 +911,7 @@ function ChannelMessageRow(props: {
                 undefined,
                 m,
               )}
-            </time>
+            </SharedTooltipTrigger>
             {props.pinned ? (
               <SharedTooltipTrigger
                 label={gt`Pinned to the channel`}
@@ -944,9 +1002,11 @@ function ChannelMessageRow(props: {
               pinned={props.pinned}
               onTogglePin={canPin ? togglePin : undefined}
               onReply={props.onReply}
+              copyText={copyText}
               readAloud={readAloud}
             />
             <button
+              ref={actionsRef}
               type="button"
               aria-label={gt`Message actions`}
               aria-haspopup="menu"
