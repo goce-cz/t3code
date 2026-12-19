@@ -36,6 +36,8 @@ const USER_HANDLE = "user";
 const channelFailure = (error: ChannelError) =>
   new OrchestratorMcpFailure({ code: "invalid_request", message: error.message });
 
+const BARE_UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
 const invalid = (message: string) =>
   new OrchestratorMcpFailure({ code: "invalid_request", message });
 
@@ -49,16 +51,39 @@ const context = Effect.fn("mcp.channelContext")(function* (channelId?: ChannelId
     "Channels",
   );
   const member = { environmentId: scope.environmentId, threadId: scope.thread.threadId };
+  const channels = yield* Channels.ChannelService;
+  // Agents name a channel the way its header shows it: the id, the bare uuid, or `#name`.
+  let id: string | undefined = channelId;
+  if (id !== undefined && !id.startsWith("channel:")) {
+    if (BARE_UUID.test(id)) {
+      id = `channel:${id}`;
+    } else {
+      const name = id.replace(/^#/, "").toLowerCase();
+      const named = (yield* channels
+        .memberChannels(member)
+        .pipe(Effect.mapError(channelFailure))).filter(
+        ({ shell }) => shell.name.toLowerCase() === name,
+      );
+      if (named.length !== 1) {
+        return yield* invalid(
+          named.length === 0
+            ? `You are in no channel named ${name}. A member can invite you; otherwise pass the id, \`channel:<uuid>\`.`
+            : `Several of your channels are named ${name}. Pass the id, \`channel:<uuid>\`.`,
+        );
+      }
+      id = named[0]!.shell.channelId;
+    }
+  }
   const channel: ChannelRef | undefined =
-    channelId === undefined
+    id === undefined
       ? undefined
-      : { ownerEnvironmentId: scope.environmentId, channelId: ChannelId.make(channelId) };
+      : { ownerEnvironmentId: scope.environmentId, channelId: ChannelId.make(id) };
   return {
     scope,
     member,
     actor: { kind: "agent", ...member } satisfies ChannelParticipant,
     channel,
-    channels: yield* Channels.ChannelService,
+    channels,
   };
 });
 

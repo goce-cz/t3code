@@ -276,6 +276,15 @@ it.layer(layer)("channel toolkit", (it) => {
       yield* call(asThread(peer), "t3_channel_post", { channel, text: "Migration is blocked." });
       yield* call(asThread(lead), "t3_channel_post", { channel, text: "Tests pass." });
 
+      // The name, with or without `#`, and the bare uuid reach the channel like its id.
+      const byName = yield* call(asThread(peer), "t3_channel_post", { channel: "#Pins", pin: 2 });
+      expect(byName.ok).toEqual({});
+      yield* call(asThread(peer), "t3_channel_post", {
+        channel: channel.replace("channel:", ""),
+        unpin: 2,
+      });
+      const unknown = yield* call(asThread(peer), "t3_channel_post", { channel: "nope", pin: 2 });
+      expect(unknown.error?.message).toContain("You are in no channel named nope");
       const pinned = yield* call(asThread(peer), "t3_channel_post", { channel, pin: 2 });
       expect(pinned.ok).toEqual({});
       expect((yield* call(asThread(peer), "t3_channel_read", { channel })).ok?.pinned).toEqual([
