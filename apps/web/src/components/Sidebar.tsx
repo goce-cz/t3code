@@ -32,6 +32,7 @@ import {
   effectiveSnoozed,
   threadWokeAt,
 } from "@t3tools/client-runtime/state/thread-settled";
+import { channelKey } from "@t3tools/client-runtime/state/channels";
 import {
   asLaunchingThread,
   createInboxReturnTracker,
@@ -115,7 +116,11 @@ import { readLocalApi } from "../localApi";
 import { configuredHostedAppUrl } from "../hostedPairing";
 import { useSidebarPendingFileDropStore } from "../sidebarPendingFileDropStore";
 import { SidebarFolderDrop } from "./sidebar/SidebarFolderDrop";
-import { SidebarChannelsSection } from "./sidebar/SidebarChannelsSection";
+import {
+  SidebarChannelsSection,
+  useOpenSidebarChannel,
+  useSidebarChannelSearch,
+} from "./sidebar/SidebarChannelsSection";
 import { SidebarThreadsSectionHeader } from "./sidebar/SidebarThreadsSectionHeader";
 import {
   isSubfolderOfRepositoryGroup,
@@ -1578,11 +1583,18 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       return match ? [[key, match] as const] : [];
     }),
   );
+  // Channel results sit above the thread results, and the keys walk both.
+  const channelSearchResults = useSidebarChannelSearch(threadSearchQuery);
+  const openSidebarChannel = useOpenSidebarChannel();
+  const channelResultCount = showRecentSearches ? 0 : channelSearchResults.length;
   const searchResultKeys = showRecentSearches
     ? recentSearches
-    : threadSearchResults.map((thread) =>
-        scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
-      );
+    : [
+        ...channelSearchResults.map((channel) => `channel:${channelKey(channel)}`),
+        ...threadSearchResults.map((thread) =>
+          scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
+        ),
+      ];
 
   // The highlight follows its thread, so rows that arrive late do not move
   // it under Enter; a new query starts at the top.
@@ -1742,7 +1754,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         changeThreadSearch(recentSearches[activeSearchResultIndex]!);
         return;
       }
-      const result = threadSearchResults[activeSearchResultIndex];
+      const channel = channelSearchResults[activeSearchResultIndex];
+      if (channel) {
+        useSearchQueryHistoryStore.getState().remember(threadSearchQuery);
+        openSidebarChannel(channel);
+        return;
+      }
+      const result = threadSearchResults[activeSearchResultIndex - channelResultCount];
       if (result) selectThreadSearchResult(result);
     }
   };
@@ -3856,7 +3874,17 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               </div>
             </>
           ) : null}
-          {isSearchingThreads ? <SidebarChannelsSection searchQuery={threadSearchQuery} /> : null}
+          {isSearchingThreads ? (
+            <SidebarChannelsSection
+              search={{
+                results: channelSearchResults,
+                resultId: threadSearchResultId,
+                highlightedIndex: activeSearchResultIndex,
+                scrollHighlighted: scrollActiveSearchResult,
+                onHighlight: (index) => highlightSearchResult(index, false),
+              }}
+            />
+          ) : null}
           {isSearchingThreads ? (
             threadSearchResults.length > 0 ? (
               <DndContext
@@ -3873,7 +3901,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   aria-label={gt`Thread search results`}
                   className="flex flex-col gap-px"
                 >
-                  {threadSearchResults.map((thread, index) => {
+                  {threadSearchResults.map((thread, threadIndex) => {
+                    const index = channelResultCount + threadIndex;
                     const threadKey = scopedThreadKey(
                       scopeThreadRef(thread.environmentId, thread.id),
                     );
@@ -3929,7 +3958,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   })}
                 </ul>
               </DndContext>
-            ) : (
+            ) : channelResultCount > 0 && !threadSearch.isPending && !threadSearch.failed ? null : (
               <p
                 role="status"
                 className="px-2 py-6 text-center text-xs text-sidebar-muted-foreground"

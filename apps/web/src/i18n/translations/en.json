@@ -12056,6 +12056,8 @@
     ]
   ],
   "c5b6a80a935c74f0": "React to this message",
+  "1d06095f04ab742e": "Unpin channel",
+  "66739e82a86d6414": "Pin channel",
   "c4fa857c80d24e35": [
     [
       "kind",
@@ -12074,6 +12076,9 @@
   "ca4342a63f12e91c": ["Not connected to ", ["name"]],
   "eefa21ccc564896b": "Open an agent's thread first",
   "7ebe434f8bac0da4": "Could not change notifications",
+  "4efef870d694cc5d": "Clipboard API is unavailable while copying the channel link.",
+  "a9774c0143368ecf": "Failed to copy the channel link to the clipboard.",
+  "ee74ada8c9e64b49": "Failed to copy channel link",
   "3d62d9ab200ae531": ["Archive channel \"", ["name"], "\"?"],
   "acafcc7206608a46": "Could not archive the channel",
   "d4c52b267172e121": "Could not unarchive the channel",
@@ -12088,6 +12093,9 @@
   "23e27d9941e1880b": "Unarchive channel",
   "7ae504bb98dc7da5": "Archive channel",
   "730eb9c92d704c80": "Delete channel",
+  "5b472f6790a89430": "Could not pin the channel",
+  "4703a4eb9fc885bd": "Could not unpin the channel",
+  "abe59c124b7c99a3": "Could not mark the channel unread",
   "3da10e610d0295e4": "Could not save the change.",
   "8e9c71853105a9b9": "Could not release the channel",
   "3d819bf14c7b065e": "Could not remove the reaction",
@@ -12108,6 +12116,8 @@
     ]
   ],
   "322de2c8967804ca": "This connection cannot post in channels.",
+  "569216eca23809ec": "This channel is archived.",
+  "3de01c2c644bb398": "This channel is archived. Unarchive it to post again.",
   "5c9385f066f1965a": "Delivery to agents is paused after 20 agent messages in a row. Post a message or release to deliver them.",
   "f9b246fbc851dd26": "Release",
   "9219cb6fe423a91a": "Channel breadcrumb",
@@ -15965,6 +15975,18 @@
   "505798f02721ab9f": "Keep branch and worktree controls below the composer after a thread starts.",
   "ce581268956c79c1": "Reset composer context to default",
   "b5b841f1f227da08": "Keep composer context visible in active threads",
+  "7f1d20ef0be73b6b": ["Unarchive #", ["name"]],
+  "aff0de433754455e": "Delete",
+  "8cfc59a55debd54e": ["Delete #", ["name"]],
+  "b7dea81f643bf7bb": "Channels",
+  "9de62e437c494090": [
+    "Created",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "23b9335e655cc1be": "Unarchive",
   "da15b6249d6f5e8c": ["Unarchive ", ["title"]],
   "ac6cda4a07280973": "Failed to unarchive thread",
@@ -21482,7 +21504,7 @@
   "1530004d22f67c92": "Add secret provider",
   "f1d6eafab620f7a8": "new 1password vault op cli account",
   "3ef2f40a87c9dfca": "Archived threads",
-  "bdf0ae3b21ae39bf": "restore reopen deleted history projects",
+  "50691dacc61e6051": "restore reopen deleted history projects channels",
   "848e3a957d60d93d": "Give the host a label.",
   "86b5603ea9b67297": "Enter the gateway's origin, such as https://gateway.example.ts.net:4700.",
   "95cd621651262be3": "Keep the limits within the ranges shown.",
@@ -21539,8 +21561,10 @@
   "a294d1740aa48375": "Press shortcut…",
   "9648647691fbd9e4": "Change shortcut",
   "5d79960ab601b701": "Choose shortcut",
+  "3789868cc4637a6e": "Channel search results",
   "956cca1875a610d9": "Channels",
   "797061a98dade251": "Unread",
+  "8dc600b820d672ed": "New channel",
   "ef84de1d6d09d9da": "Muted",
   "d533a820eb5806d0": [
     [
@@ -21552,6 +21576,7 @@
       }
     ]
   ],
+  "c7c1eb68f6355c21": "No channels yet",
   "2fbd421139ce3c29": "Go back",
   "c4828c33d09ed09c": "Go forward",
   "18600b36873c0a35": "T3 Code home",
