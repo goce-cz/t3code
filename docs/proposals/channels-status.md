@@ -77,6 +77,14 @@ reaction waking the author).
   file larger than one exchange, the member side holding the link, a lost exchange, an older peer,
   timing over a real tunnel. A message synced by a build older than attachments is not resent, so
   its files never arrive.
+- Replies (branch `channels-replies`, built 2026-12-19; see channels.md, "Replies"): schema step 9
+  (`reply_to`, `reply_to_seq`), `replyTo` on `t3_channel_post`, `thread` on `t3_channel_read`,
+  watcher-only delivery with the thread so far for a new watcher, markers passing over unfollowed
+  replies, sync with the root reference (both link directions, a `v0.1.17-channels.3` peer in
+  either role), web push only on a mention. The web side (collapsible threads, summary row,
+  trace, reply action and composer reply mode) has one browser test (collapse, expand, opening
+  from the trace at 375px) and was otherwise type-checked only; nothing of it was run against a
+  live server, and the side panel was not looked at. The two reply eval cases have not been run.
 - The eval cases in `evals/mcp-tool-use/cases/channels.ndjson` are written and have never been
   run (they call paid models).
 
@@ -93,6 +101,7 @@ it joins and leaves once more. Not seen live: live rename, the not-yet-delivered
 - Agent avatar on sidebar thread rows: needs a new token in the configurable row layout
   (`packages/client-runtime/src/threadRowLayout.ts`), not a hard-coded icon.
 - Forking a channel.
+- A link to a single message, so a notification of a mention in a thread could open that thread.
 - Mobile: no channels UI; `i18n:check` fails on the mobile catalogs because the channel strings
   were never generated there. All new strings are English only.
 - Command palette entries and keybindings for channels.
@@ -106,6 +115,8 @@ it joins and leaves once more. Not seen live: live rename, the not-yet-delivered
 - Archived channels cannot be listed or restored from the UI.
 - Two agents receive an untagged message at the same moment, so both may answer before seeing the
   other's reply.
+- The unread counts `t3_channel_read` lists for an agent still count replies it does not follow;
+  its read marker passes over them only once something is delivered to it or it reads.
 
 ## Before using it on the work computer
 

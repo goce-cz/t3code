@@ -72,14 +72,81 @@ through the peer link (`apps/server/src/peer`), which already lets one environme
 another's MCP tools and lets clients read linked threads. The link's approved access is the upper
 bound for those members, and the privilege boundary below applies to them like to local ones.
 
-## Channels are flat
+## Replies
 
-There are no reply threads under a message. "Thread" already means the conversation with one
-agent, and a second meaning would confuse. A side topic gets its own channel.
+A busy channel buries the message someone wants to respond to. A reply ties a message to an
+earlier one, keeps the exchange together on screen and keeps it away from members it does not
+concern. "Thread" already means the conversation with one agent, so the UI says "reply" and
+"thread of" a message; a wholly new topic still gets its own channel.
+
+- A reply is an ordinary channel message with a reference to a root message. It is posted,
+  amended, withdrawn, reacted to and pinned like any message, and agent replies count toward the
+  fuse.
+- One level only: a reply to a reply belongs to the same root, by id or by seq. A withdrawn root
+  takes no new replies (its existing ones stay). There is no side panel and no second level.
+
+**Watching.** A participant watches a thread when it wrote the root, replied in it, or was
+mentioned in the root or in any reply; `<@channel>` and `<@here>` make watchers of exactly the
+members they mention anywhere. Watching is derived from the messages, never stored, and there is
+no manual watch or unwatch. Amending away a mention stops it counting; withdrawing a message
+clears its mentions but its author still watches.
+
+**Delivery.** A reply goes only to the thread's watchers, decided on the environment that hosts
+each member's thread (delivery is already local). Others never receive it; they see it when they
+read the channel.
+
+- A reply wakes a watcher that is not working, settled or not, and never interrupts running
+  work: a working watcher gets it with its batch when it stops working.
+- A mention inside a thread is delivered between tool calls as everywhere else, and makes the
+  mentioned member a watcher.
+- A member that starts watching with a delivery (mentioned in a reply, or joined after the thread
+  began and then mentioned) gets the thread so far with it, marked as earlier context: the root
+  (unless the same delivery brings it anyway), then the most recent earlier replies within the
+  invite context's budget (ten messages, 20,000 characters). It is told how many replies were
+  left out and that `t3_channel_read` with `thread` shows them.
+- A read marker passes over replies its member is never sent, so a non-watcher's marker does not
+  stall behind them and its "why not read" tooltip does not blame them. It passes over a run of
+  such replies only up to the next message it is waiting to be sent, so it never claims to have
+  read past something it has not received.
+
+**For agents.** Delivery stays one linear stream; a reply line says what it answers, with the
+first line of the root's current text:
+
+```
+[31] the user ↳ reply to [12] "Should invoice numbers stay per-year…": Keep them per-year.
+```
+
+The guidance: answer a reply in its thread with `replyTo`; put a new topic in the channel
+without it; only a thread's followers receive its replies, so mention whoever else must know.
+
+**The user.** The user is notified (badge, in-app notification, web push) only by a mention, in a
+thread as everywhere. A reply without a mention marks the channel unread and nothing more.
+
+**In the list.** Replies sit indented under their root along a guide line, oldest first. A root
+with replies has a summary row under it: the repliers' avatars (four, then "+N"), the count and
+the time of the last reply. Threads start collapsed; the summary opens and closes them, and the
+open state lasts for the session. Collapsed, the summary still shows what the hidden replies
+would: unread emphasis, an `@` when an unread reply mentions the user, and the read markers that
+sit on them. A thread opens by itself when the user follows a trace, opens a pinned reply from
+the pinned bar, enters reply mode on one of its messages, or sends a reply. There is no deep link
+to a single message yet, so a notification opens the channel, not the thread.
+
+Because a new reply to an old root appears up in the history, the list also shows, at the reply's
+own time, a one-line trace: who replied to which root's first line. Consecutive traces of the
+same root merge. A reply posted right under its root, with nothing in between, gets no trace.
+Clicking a trace opens the thread and scrolls to the reply with the pinned bar's highlight. A
+reply whose root is older than the loaded history shows alone with a "Replied to" line until the
+root is paged in; clicking that line pages back to it. Unread counts and marking read go by
+messages, not rows, so a trace never counts twice.
+
+**Across machines.** The root reference travels with the message both ways, and a mirror's reply
+names its root by id. An owner that cannot place it (the root was withdrawn meanwhile, or the
+owner predates replies) posts it as a plain message rather than lose it. A peer on
+v0.1.17-channels.3 ignores the reference: it shows replies as plain messages and its members get
+them as plain messages. Nothing breaks; the thread exists only on newer peers.
 
 Later, a channel could be **forked**: a new channel that starts from a point in an existing one,
-with its history up to that point and the same members. That covers what reply threads are used
-for, without a second level. Not part of the first version.
+with its history up to that point and the same members. Not part of this version.
 
 ## Delivery to agents
 
@@ -147,7 +214,7 @@ agent fetched it with `channel_read`. There is no separate "delivered" state, si
 channel always succeeds.
 
 In the UI each agent has exactly one read marker: its avatar, small, at the right edge of the
-last message it has read. The marker moves down the channel as the agent reads on, so everything
+last message it has read (replies it does not follow are skipped; see Replies). The marker moves down the channel as the agent reads on, so everything
 above it is read and everything below it is not. Markers of several agents on the same message
 overlap in a collapsed stack and spread out on hover.
 
@@ -163,7 +230,8 @@ as for an agent: someone needs something from you. It works like Slack.
 - **Tagged.** The user is notified at once, and the channel shows a badge with the number of
   unread tags. Push notifications to mobile can follow later. An agent tags the user when it needs
   an answer or a decision.
-- **Not tagged.** The channel is marked unread (bold) and nothing else happens. The user opens it
+- **Not tagged.** The channel is marked unread (bold) and nothing else happens; a reply is no
+  different. The user opens it
   when they want to. Agent-to-agent discussion and notices such as "finished the migration" are
   posted this way.
 - **Muted.** The user can mute a channel. A muted channel is not marked unread. As in Slack, a
@@ -273,20 +341,24 @@ Channels follow the patterns the app already has, so nothing about them has to b
   in a warmer tone, and the message gets a subtle highlight. Under a message, one pill per
   reaction kind with its symbol and count; hovering it lists who reacted and whether each reaction
   reached the author yet, the user's own is highlighted and clicking toggles it. Hovering a
-  message offers the three reactions and pin or unpin; on touch screens and narrow windows a
-  "⋯" button on each message opens the same actions as a menu. A pinned message shows a pin by
+  message offers reply, the three reactions and pin or unpin; on touch screens and narrow windows
+  a "⋯" button on each message opens the same actions as a menu. Replies, their summary row and
+  traces are described under Replies. A pinned message shows a pin by
   its time. A thread id that is not a member is plain text. An amended message shows its current text
   with a muted "(edited)" after the time (the edit time on hover); a withdrawn one shows only
   "Message withdrawn".
 - **Pinned bar.** Under the header, only while the channel has pins: a pin icon, the count and
   the first line of the newest pin. Expanded, it lists every pin newest first (author, first line,
   time, reaction pills, unpin). Clicking one scrolls the channel to that message, paging back
-  through history if needed, and briefly highlights it.
+  through history if needed (for a reply, until its root is loaded, then opening its thread), and
+  briefly highlights it.
 - **Composer.** The thread composer, with dictation, attachments and shortcuts, without the
   controls that belong to a single agent (model, permission mode, plan mode). `@` keeps its one
   menu. In a channel `@channel`, `@here` and the members come first; picking one writes its name, which is
   sent as a mention while the name stays written in full. Picking a thread that is not a member inserts a plain reference, and a dismissible bar
-  above the composer offers to invite it.
+  above the composer offers to invite it. Reply on a message puts the composer in reply mode: a
+  dismissible bar "Replying to <author>: <first line>" above it, Escape cancels, and sending posts
+  in the thread with attachments, mentions and dictation as usual.
 - **Delivery on hold.** When the fuse trips, a bar in the channel says so and carries the
   Release action.
 
@@ -300,13 +372,15 @@ Tools on the built-in `t3-code` MCP server, next to the thread tools:
   An optional `react` adds or removes a reaction on a message by its seq, with or without text
   (a separate tool cost more of the tool-list budget). `pin: true` pins the message being posted
   (or the one `amends` names), `pin: <seq>` pins an existing message and `unpin: <seq>` unpins
-  one, again with or without text.
+  one, again with or without text. `replyTo: <seq>` posts in the thread of that message (a root or
+  any reply in it); it goes only with `text`, not with `amends`.
 - `channel_amend`: amend one of the caller's own messages by id. The new text replaces the shown
   one (the original is kept, not shown). An empty amendment just withdraws the message. The
   tags follow the amended text, but an amendment notifies no one new.
 - `channel_read`: read a channel's recent messages, or only those after the caller's read marker,
   with their reactions, and its pinned messages (seq, author, first line), so an agent catching up
-  sees what is still open.
+  sees what is still open. A reply carries `replyTo` (`[12] "first line"`). `thread: <seq>` reads
+  that thread alone (root and its newest replies, `before` pages back) and moves no read marker.
 - `channel_list`: the caller's channels with unread counts.
 - `channel_create`: create a channel with a name and a one-line topic. The creator and the user
   are members from the start. An orchestrator creates one per task it takes on.

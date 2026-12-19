@@ -39,8 +39,8 @@ file wins.
    toggled and would throw agents out of channels. Membership requires the same `runtimeMode` as
    the channel. A mode change removes the member on the server, not only at the next tool call.
 8. **Few tools, `t3_channel_` prefix.** CI budgets the total size of advertised tools. Target:
-   `t3_channel_post` (optional `amends`), `t3_channel_read` (no channel given: the caller's
-   channels with unread counts), `t3_channel_members` (invite, remove, leave), `t3_channel_create`.
+   `t3_channel_post` (optional `amends`, `react`, `pin`/`unpin`, `replyTo`), `t3_channel_read`
+   (no channel given: the caller's channels with unread counts; `thread` reads one thread), `t3_channel_members` (invite, remove, leave), `t3_channel_create`.
    The long guidance (ask here, do not acknowledge, post only what changes what others do) goes in
    the invite notice and in the header of each delivered batch, where only members pay for it.
 9. **Read marker means delivered into the thread** (the dispatch committed). Provider-confirmed
@@ -129,6 +129,19 @@ authorized like a reaction (a member speaking for its own thread, or the user). 
 a build without pins (`v0.1.17-channels.3`): an older owner drops the `pin` op and acknowledges
 it, so the mirror's pin disappears after the next exchange; an older mirror ignores `state.pins`
 and never shows the owner's pins. Messages and everything else sync as before in both cases.
+
+**Replies** add no op kind and no table. `channel_messages` gains `reply_to` (the root's id) and
+`reply_to_seq` (schema step 9), and the message carries `replyTo {id, seq}` to the mirror as an
+optional field. A mirror resolves `replyTo` locally (by id or seq, normalised to the root, refused
+on a withdrawn root) and sends the root's id on its `post` op; the owner resolves it again and,
+when it cannot (the root was withdrawn in between, or it is unknown there), posts the message
+plain instead of dropping it. A peer on `v0.1.17-channels.3` ignores both fields: an older owner
+posts a mirror's reply plain, an older mirror keeps the owner's replies as plain messages and
+delivers them to all its local members. Watcher-only delivery needs nothing on the wire: watching
+is derived from the thread's messages, which every environment holds, on the environment that
+hosts the member's thread. The pending delivery reads each delivered reply's whole thread
+(`threads` in `PendingChannelDelivery`, one indexed query) so the planner can decide who watches
+and what a new watcher is shown.
 
 The callee imports the request, then answers with its own export. The caller exports, calls,
 imports. Each side stores what it applied, so every step is idempotent: posts are keyed by the
