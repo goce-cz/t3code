@@ -782,44 +782,40 @@ it.layer(layer)("ChannelDeliveryReactor", (it) => {
       }),
   );
 
-  it.effect("a reply comes back only for unseen messages in its own thread", () =>
+  it.effect("a post comes back for unseen messages in its thread, and answers outside it", () =>
     Effect.gen(function* () {
       const { channels, channel, deliverAll, markerOf } = yield* setUp(["scope-a", "scope-b"]);
       const invoices = yield* channels.post(user, { channel, text: "Invoice numbering?" });
       const deploys = yield* channels.post(user, { channel, text: "Deploy on Friday?" });
       yield* deliverAll;
       threadStates.set("scope-a", { runtimeMode: "full-access", working: true });
-      const otherThread = yield* channels.post(user, {
-        channel,
-        text: "Friday works.",
-        replyTo: deploys.message.id,
-      });
-      yield* channels.post(user, { channel, text: "New topic" });
+      const texts = (result: Channels.ArrivedWhilePosting | object) =>
+        "notPosted" in result ? result.messages.map((message) => message.text) : [];
       const reply = (text: string) =>
-        channels.memberPost(member("scope-a"), {
-          channel,
-          text,
-          replyTo: invoices.message.seq,
-        });
-      // Neither another thread's reply nor a top-level message holds a reply back.
+        channels.memberPost(member("scope-a"), { channel, text, replyTo: invoices.message.seq });
+      const topLevel = (text: string) => channels.memberPost(member("scope-a"), { channel, text });
+
+      // A reply in a thread it does not follow holds back neither a reply nor a new topic.
+      yield* channels.post(user, { channel, text: "Friday works.", replyTo: deploys.message.id });
       assert.isFalse("notPosted" in (yield* reply("Per year.")));
 
-      const sameThread = yield* channels.post(agent("scope-b"), {
+      // A top-level message after the root is likely an answer to it: the reply comes back.
+      const answer = yield* channels.post(agent("scope-b"), { channel, text: "Per month." });
+      assert.deepStrictEqual(texts(yield* reply("Per year, I said.")), ["Per month."]);
+      assert.strictEqual(yield* markerOf("scope-a"), answer.message.seq);
+
+      // A reply in a thread it follows holds back a new topic.
+      const inThread = yield* channels.post(agent("scope-b"), {
         channel,
-        text: "Per month.",
+        text: "Per month, finance asked.",
         replyTo: invoices.message.id,
       });
-      // Back with what it would be sent up to there: the new topic too, not the reply it does not
-      // follow, so its marker can move past both.
-      const back = yield* reply("Per year, I said.");
-      assert.deepStrictEqual(
-        "notPosted" in back ? back.messages.map((message) => message.text) : [],
-        ["New topic", "Per month."],
-      );
-      assert.isBelow(otherThread.message.seq, sameThread.message.seq);
-      assert.strictEqual(yield* markerOf("scope-a"), sameThread.message.seq);
-      const topLevel = yield* channels.memberPost(member("scope-a"), { channel, text: "Also:" });
-      assert.isFalse("notPosted" in topLevel);
+      assert.deepStrictEqual(texts(yield* topLevel("Unrelated: CI is green.")), [
+        "Per month, finance asked.",
+      ]);
+      assert.strictEqual(yield* markerOf("scope-a"), inThread.message.seq);
+      yield* channels.post(user, { channel, text: "Or Monday.", replyTo: deploys.message.id });
+      assert.isFalse("notPosted" in (yield* topLevel("Unrelated: CI is green.")));
     }),
   );
 

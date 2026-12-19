@@ -339,10 +339,9 @@ export class ChannelService extends Context.Service<
      * amendment wakes no one: delivery follows posts only.
      */
     /**
-     * An agent's post, unless messages by others it has not been given yet arrived where it posts:
-     * in the channel for a new topic, in the thread for a reply. Then nothing is posted and those
-     * messages come back, through the newest that arrived there, and count as delivered. The
-     * call's reaction and pins go with the post.
+     * An agent's post with its reaction and pins, unless others' messages it was not given arrived
+     * where it posts (see "Talking over each other" in docs/proposals/channels.md). Then nothing is
+     * applied, and those messages come back and count as delivered.
      */
     readonly memberPost: (
       member: ChannelMemberRef,
@@ -1624,9 +1623,9 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (
   });
 
   /**
-   * Unseen messages by others where `member` posts (top-level, or `thread`), with all it would be
-   * sent up to the newest of them; its marker moves there. Not while delivery is held; a withdrawn
-   * message holds nothing back.
+   * Unseen messages by others where `member` posts, with all it would be sent up to the newest of
+   * them; its marker moves there. Not while delivery is held; a withdrawn message holds nothing
+   * back.
    */
   const arrivedInTx = Effect.fnUntraced(function* (
     sql: SqlClient.SqlClient,
@@ -1648,12 +1647,16 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (
       ORDER BY seq LIMIT ${PENDING_MESSAGES}
     `;
     const unseen = yield* Effect.forEach(rows, toMessage);
-    const inPlace = (message: ChannelMessage) =>
-      thread === undefined
-        ? message.replyTo === undefined
-        : message.id === thread.root.id || message.replyTo?.id === thread.root.id;
     const threads = yield* readThreads(sql, channelId, unseen);
     const { mine, forMember } = channelRecipient(member, threads, !owned);
+    // A reply's thread may be answered top-level, and a new topic may already be answered in a
+    // thread the member follows.
+    const inPlace = (message: ChannelMessage) =>
+      thread === undefined
+        ? message.replyTo === undefined || forMember(message)
+        : message.id === thread.root.id ||
+          message.replyTo?.id === thread.root.id ||
+          (message.replyTo === undefined && message.seq > thread.root.seq);
     const shown = unseen.filter(
       (message) => !mine(message.author) && (forMember(message) || inPlace(message)),
     );
