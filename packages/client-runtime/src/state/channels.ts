@@ -1172,6 +1172,12 @@ export function createChannelEnvironmentAtoms<R, E>(
       scheduler,
       concurrency: perChannel,
     }),
+    markUnread: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:channels:mark-unread",
+      tag: WS_METHODS.channelsMarkUnread,
+      scheduler,
+      concurrency: perChannel,
+    }),
     inviteMember: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:channels:invite-member",
       tag: WS_METHODS.channelsInviteMember,

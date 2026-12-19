@@ -4048,6 +4048,10 @@ const layerWsRpc = (
             Effect.annotateCurrentSpan({ "channel.id": input.channel.channelId }).pipe(
               Effect.andThen(channels.markRead(input)),
             ),
+          [WS_METHODS.channelsMarkUnread]: (input) =>
+            Effect.annotateCurrentSpan({ "channel.id": input.channel.channelId }).pipe(
+              Effect.andThen(channels.markUnread(input.channel)),
+            ),
           [WS_METHODS.channelsInviteMember]: (input) =>
             Effect.annotateCurrentSpan({ "channel.id": input.channel.channelId }).pipe(
               Effect.andThen(channels.inviteMember({ kind: "user" }, input)),
