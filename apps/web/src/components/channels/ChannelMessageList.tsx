@@ -451,7 +451,7 @@ function ChannelReaders(props: {
 }) {
   if (props.readers === null) return null;
   return (
-    <div className="flex shrink-0 -space-x-1 self-end">
+    <div className="ms-auto flex shrink-0 -space-x-1 self-end">
       {props.readers.map((reader) => (
         <ChannelReadMarker
           key={channelMemberKey(reader)}
@@ -824,7 +824,9 @@ function ChannelMessageRow(props: {
     <div className="chat-content-lane px-4">
       <div
         className={cn(
-          "group/message relative flex gap-3 rounded-lg px-2 py-2",
+          // Wrapping lets a long row of read markers drop under the text on a narrow screen
+          // instead of squeezing it into a column.
+          "group/message relative flex flex-wrap gap-x-3 gap-y-1 rounded-lg px-2 py-2",
           props.nested && "ms-5 rounded-s-none border-s-2 border-border/70 ps-3",
           tagsUser && "bg-warning/5",
           props.highlighted && "bg-info/12",
@@ -844,7 +846,7 @@ function ChannelMessageRow(props: {
         ) : (
           <ChannelUserAvatar />
         )}
-        <div className="min-w-0 flex-1">
+        <div className="min-w-0 flex-1 basis-48">
           {props.answers === undefined ? null : (
             <button
               type="button"
