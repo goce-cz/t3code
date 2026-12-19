@@ -3963,6 +3963,7 @@
   "c2998382ff71411f": "L’historique de la conversation est conservé. Les fichiers restent dans leur dossier actuel.",
   "e9500a8df9584e76": "Dossier actuel",
   "6984eaf8ef935d1e": "Déplacer la conversation",
+  "c60ed3264176c548": "Channel messages",
   "db44555e00604086": ["Au travail depuis ", ["duration"]],
   "946012c2d263ccd3": "Réflexion",
   "98766e54ad2d4470": "Aucune sortie.",
@@ -5878,6 +5879,86 @@
       {
         "one": ["Tentative d’envoi de ", ["count"], " message"],
         "other": ["Tentative d’envoi de ", ["count"], " messages"]
+      }
+    ]
+  ],
+  "ec7bf5ca1f2052b9": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Created ", ["count"], " channel"],
+        "other": ["Created ", ["count"], " channels"]
+      }
+    ]
+  ],
+  "6c111b42a932c2a0": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to create ", ["count"], " channel"],
+        "other": ["Tried to create ", ["count"], " channels"]
+      }
+    ]
+  ],
+  "e6d33bce95adadb0": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Posted ", ["count"], " channel message"],
+        "other": ["Posted ", ["count"], " channel messages"]
+      }
+    ]
+  ],
+  "e520920456dc9d92": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to post ", ["count"], " channel message"],
+        "other": ["Tried to post ", ["count"], " channel messages"]
+      }
+    ]
+  ],
+  "26ffdc2db959f70d": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Read channels ", ["count"], " time"],
+        "other": ["Read channels ", ["count"], " times"]
+      }
+    ]
+  ],
+  "c66a9f70121f0cfd": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to read channels ", ["count"], " time"],
+        "other": ["Tried to read channels ", ["count"], " times"]
+      }
+    ]
+  ],
+  "e2f1ecb657090213": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Managed channel members ", ["count"], " time"],
+        "other": ["Managed channel members ", ["count"], " times"]
+      }
+    ]
+  ],
+  "287925905be8ab5a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to manage channel members ", ["count"], " time"],
+        "other": ["Tried to manage channel members ", ["count"], " times"]
       }
     ]
   ],
@@ -8155,7 +8236,13 @@
   "82aeb2358dc16045": ["En attente de ", ["groups"]],
   "1bd9dfcadea4c554": ["Exécution de ", ["groups"]],
   "5caab9cd43475707": ["En attente de toi · ", ["kind"]],
-  "ece450a743ee54dc": ["En attente de toi · ", { "i": 1, "v": "v" }],
+  "ece450a743ee54dc": [
+    "En attente de toi · ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "3e1325a7c4923f84": "Attend ton action",
   "94d9357656f20c22": ["En attente de toi · ", ["tasks"]],
   "d0a56145cb89b208": "En attente d’un sous-agent",
@@ -12869,6 +12956,7 @@
   "38b9653646d9f760": [["label"], " : ", ["summary"]],
   "852568b9d5341ccc": "Touchez deux fois pour masquer le message.",
   "b78b10cdc142d34b": "Touchez deux fois pour afficher le message.",
+  "d0af6093a9af0010": ["Channel messages: ", ["summary"]],
   "ea335a9d9bd63e36": ["Automatisation : ", ["summary"]],
   "1594d4e86e1d316e": "Touchez deux fois pour masquer le prompt.",
   "11758500a6495dbb": "Touchez deux fois pour afficher le prompt.",
@@ -13720,7 +13808,14 @@
   "9f93cd2411723c4a": "Appuyez longuement sur un fil. Choisissez « Plus » → « Ajouter au groupe » ou, s’il est déjà groupé, « Plus » → « Groupe ». Les forks et les fils lancés par l’agent rejoignent automatiquement le groupe. Les sous-agents restent à part.",
   "3842b7c563d94e76": "Appuyez longuement sur un fil. Dans « Plus » puis « Organiser » si présent, choisissez « Ajouter au groupe » ou « Déplacer vers le groupe ». Les forks et les fils lancés par l’agent rejoignent automatiquement le groupe. Les sous-agents restent à part.",
   "47cd1f3aafc890ef": [
-    ["count", "plural", { "one": [["shown"], " fil"], "other": [["shown"], " fils"] }]
+    [
+      "count",
+      "plural",
+      {
+        "one": [["shown"], " fil"],
+        "other": [["shown"], " fils"]
+      }
+    ]
   ],
   "5ca008b1629ffacb": ["Pull requests : ", ["count"]],
   "3e9a8eef15d24479": "Affiche les fils du groupe.",
@@ -14485,6 +14580,7 @@
   "79660b93d914e497": "Ce widget a été supprimé.",
   "c9dfe145a351c5d0": "Widget de l’écran d’accueil",
   "2c8c9a369371dbc7": "Les widgets de l’écran d’accueil ne sont pas pris en charge dans cette app.",
+  "6bfabd44ca4c73ef": "Channel messages",
   "6759f4c70136add9": "Ajouter à l’écran d’accueil",
   "24efeff49e81ac53": [
     "Maintenez le doigt sur un espace vide de l’écran d’accueil, touchez Modifier, puis Ajouter un widget. Recherchez T3 Code et ajoutez Custom Widget. Maintenez ensuite le doigt dessus, touchez Modifier le widget et choisissez « ",

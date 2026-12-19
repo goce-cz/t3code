@@ -102,3 +102,15 @@ const expandedThreadsFamily = Atom.family((key: string) =>
 export function channelExpandedThreadsAtom(environmentId: EnvironmentId, channelId: ChannelId) {
   return expandedThreadsFamily(JSON.stringify([environmentId, channelId]));
 }
+
+export type ChannelDialog = "members" | "rename" | "description" | "info";
+
+/**
+ * A dialog asked for from outside the channel's page, such as the sidebar or the command
+ * palette; the channel's page shows it once it is open.
+ */
+export const channelDialogRequestAtom = Atom.make<{
+  readonly environmentId: EnvironmentId;
+  readonly channelId: ChannelId;
+  readonly dialog: ChannelDialog;
+} | null>(null).pipe(Atom.keepAlive, Atom.withLabel("web-channel-dialog-request"));

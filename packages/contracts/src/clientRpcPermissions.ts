@@ -102,6 +102,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.channelsSetArchived]: AuthOrchestrationOperateScope,
   [WS_METHODS.channelsDelete]: AuthOrchestrationOperateScope,
   [WS_METHODS.channelsMarkRead]: AuthOrchestrationOperateScope,
+  [WS_METHODS.channelsMarkUnread]: AuthOrchestrationOperateScope,
   [WS_METHODS.channelsInviteMember]: AuthOrchestrationOperateScope,
   [WS_METHODS.channelsRemoveMember]: AuthOrchestrationOperateScope,
   [WS_METHODS.channelsReleaseHold]: AuthOrchestrationOperateScope,

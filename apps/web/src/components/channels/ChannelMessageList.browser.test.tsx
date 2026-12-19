@@ -74,6 +74,8 @@ function Harness(props: {
         onReact={() => {}}
         pinnedIds={new Set()}
         onPin={() => {}}
+        onEdit={undefined}
+        onWithdraw={undefined}
         reveal={reveal}
         canLoadOlder={false}
         loadingOlder={false}

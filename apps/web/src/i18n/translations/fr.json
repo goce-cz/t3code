@@ -6798,6 +6798,7 @@
   "ca2d1b0ec390a5b5": "Distant",
   "85d5e261e96d9d94": "Fil actuel",
   "c3d067503b300cdb": "Suggestions",
+  "c60de310b3db4c73": "Channels",
   "ecba5df38e97ffdd": "Projets",
   "5c9546c1890c92e4": "Paramètres",
   "12f9d264060c664a": "Dans les messages",
@@ -8171,7 +8172,7 @@
   "3cfff9baf0809826": "Demande d’invité",
   "fdfb7966ab932a7c": "Réponse requise",
   "c14ef1651db95d7f": "Ouvrir le fil",
-  "7c84fc0ced88584a": ["You were tagged in #", ["channel"]],
+  "d15338f4d7880913": ["You were mentioned in #", ["channel"]],
   "b12acfb4daf044b9": [
     [
       "count",
@@ -9546,6 +9547,7 @@
   "08570ee0982df89d": "Appairage...",
   "3bbae7c96b6cbfc3": "Ouvrir l’app",
   "d72d75e8ca8ab217": "Could not invite the thread.",
+  "67904c262da81b0e": "Could not edit the message",
   "d9829ff416cd9e16": "Could not send the message",
   "12ab8312829fd07a": "An attachment has not uploaded. Retry it or remove it, then send again.",
   "cc3a5aaa4f2e5b8f": "Could not post the message",
@@ -10304,6 +10306,8 @@
   ],
   "9bbecec926c3b695": "Réessayer",
   "de5331276861cb54": "Copier le message",
+  "bdfb316219f1fdff": "Edit message",
+  "385b1724767d7245": "Withdraw message…",
   "4e61e6a74e395adc": [
     [
       "count",
@@ -12291,11 +12295,11 @@
     " gets newer messages after you release it."
   ],
   "625e24df17ef3f94": [["name"], " is archived and gets no messages."],
-  "013a05f756d53d85": [
+  "e9da056b9195f790": [
     ["name"],
-    " is working. It gets newer messages when it finishes, or at once if tagged."
+    " is working. It gets newer messages when it finishes, or at once if mentioned."
   ],
-  "9bc7cbf59e5933c2": [["name"], " is settled. It gets newer messages when someone tags it."],
+  "09da6c5ca7d9d420": [["name"], " is settled. It gets newer messages when someone mentions it."],
   "e30bedbfa1c41697": [["name"], " has not received the newer messages yet"],
   "993df5aff52c82f6": "No messages yet. Mention a member with @ to ask it something.",
   "e19163f6215f90b7": "Sending…",
@@ -12322,6 +12326,9 @@
     ]
   ],
   "c5b6a80a935c74f0": "React to this message",
+  "3d7bbc303ccd2dd1": "More actions",
+  "1d06095f04ab742e": "Unpin channel",
+  "66739e82a86d6414": "Pin channel",
   "c4fa857c80d24e35": [
     [
       "kind",
@@ -12340,6 +12347,9 @@
   "ca4342a63f12e91c": ["Not connected to ", ["name"]],
   "eefa21ccc564896b": "Open an agent's thread first",
   "7ebe434f8bac0da4": "Could not change notifications",
+  "4efef870d694cc5d": "Clipboard API is unavailable while copying the channel link.",
+  "a9774c0143368ecf": "Failed to copy the channel link to the clipboard.",
+  "ee74ada8c9e64b49": "Failed to copy channel link",
   "3d62d9ab200ae531": ["Archive channel \"", ["name"], "\"?"],
   "acafcc7206608a46": "Could not archive the channel",
   "d4c52b267172e121": "Could not unarchive the channel",
@@ -12354,12 +12364,18 @@
   "23e27d9941e1880b": "Unarchive channel",
   "7ae504bb98dc7da5": "Archive channel",
   "730eb9c92d704c80": "Delete channel",
+  "5b472f6790a89430": "Could not pin the channel",
+  "4703a4eb9fc885bd": "Could not unpin the channel",
+  "abe59c124b7c99a3": "Could not mark the channel unread",
   "3da10e610d0295e4": "Could not save the change.",
   "8e9c71853105a9b9": "Could not release the channel",
   "3d819bf14c7b065e": "Could not remove the reaction",
   "322cdaadca853450": "Could not add the reaction",
   "0fac231a03453ced": "Could not pin the message",
   "4030feb9ec45f3a3": "Could not unpin the message",
+  "881f4c0eeefed0fd": "Withdraw this message?",
+  "203a0278db161d1c": "Everyone in the channel sees \"Message withdrawn\" in its place.",
+  "897af967925ec570": "Could not withdraw the message",
   "34b53aaa3965cd3a": "Could not load older messages",
   "165819876a9615b1": "Could not find the quoted message",
   "a3960630195c191b": "It is not in this channel.",
@@ -12374,6 +12390,8 @@
     ]
   ],
   "322de2c8967804ca": "This connection cannot post in channels.",
+  "569216eca23809ec": "This channel is archived.",
+  "3de01c2c644bb398": "This channel is archived. Unarchive it to post again.",
   "5c9385f066f1965a": "Delivery to agents is paused after 20 agent messages in a row. Post a message or release to deliver them.",
   "f9b246fbc851dd26": "Release",
   "9219cb6fe423a91a": "Channel breadcrumb",
@@ -16234,6 +16252,18 @@
   "505798f02721ab9f": "Garder les commandes de branche et de worktree sous la zone de saisie une fois le fil démarré.",
   "ce581268956c79c1": "Réinitialiser le contexte de la zone de saisie à la valeur par défaut",
   "b5b841f1f227da08": "Garder le contexte de la zone de saisie visible dans les fils actifs",
+  "7f1d20ef0be73b6b": ["Unarchive #", ["name"]],
+  "aff0de433754455e": "Delete",
+  "8cfc59a55debd54e": ["Delete #", ["name"]],
+  "b7dea81f643bf7bb": "Channels",
+  "9de62e437c494090": [
+    "Created",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "23b9335e655cc1be": "Désarchiver",
   "da15b6249d6f5e8c": ["Désarchiver ", ["title"]],
   "ac6cda4a07280973": "Échec du désarchivage du fil",
@@ -17852,6 +17882,7 @@
   "a12ba346e38de964": "Discussion : nouvelle sans projet",
   "9885c51393e9dc11": "Discussion : rechercher",
   "5e8bbccb58ddd7fe": "Discussion : citer la sélection",
+  "27e9660759aaaea8": "Channel: New",
   "8d71d280ab32e12a": "Éditeur : ouvrir le favori",
   "7966c09e415a4f70": "Sélecteur de modèle : afficher/masquer",
   "3f1877579ffd92cf": "Sélecteur de modèle : fournisseur précédent",
@@ -19218,7 +19249,7 @@
   "204b3bdea37df660": "Only agents that run with this permission level can be members.",
   "f510356291976f4f": "Undo",
   "77778bad196b035f": "Members",
-  "eeed83a8707a6423": "No agents yet.",
+  "7a45875c1cadaf11": "No threads yet.",
   "f4fde1dcc4584bd7": "Will be removed",
   "eb9ba557a93311b3": "Will be invited",
   "772c748b032efeb0": "Left the channel",
@@ -19229,6 +19260,8 @@
   "5cf86a3dadca73a2": "Message withdrawn",
   "5c678f0caebe7eb0": "Former member",
   "48620568a7083f53": "you",
+  "59497e6547bdae1f": "Editing your message. Esc to cancel.",
+  "74986395dafe43f4": "Cancel editing",
   "c957f45f0d9005fd": ["Withdrawn ", ["time"]],
   "8e20b5af172d2f89": ["Edited ", ["time"]],
   "c7ebfee088e926d0": "Reply",
@@ -21862,7 +21895,7 @@
   "1530004d22f67c92": "Ajouter un fournisseur de secrets",
   "f1d6eafab620f7a8": "nouveau coffre 1password op cli compte",
   "3ef2f40a87c9dfca": "Fils archivés",
-  "bdf0ae3b21ae39bf": "restaurer rouvrir supprimés historique projets",
+  "50691dacc61e6051": "restore reopen deleted history projects channels",
   "848e3a957d60d93d": "Donnez un libellé à l’hôte.",
   "86b5603ea9b67297": "Saisissez l’origine de la passerelle, comme https://gateway.example.ts.net:4700.",
   "95cd621651262be3": "Gardez les limites dans les plages indiquées.",
@@ -21923,8 +21956,11 @@
   "a294d1740aa48375": "Appuyez sur le raccourci…",
   "9648647691fbd9e4": "Changer le raccourci",
   "5d79960ab601b701": "Choisir un raccourci",
+  "3789868cc4637a6e": "Channel search results",
   "956cca1875a610d9": "Channels",
   "797061a98dade251": "Unread",
+  "8dc600b820d672ed": "New channel",
+  "26b06d14002129ea": "Channel members…",
   "ef84de1d6d09d9da": "Muted",
   "d533a820eb5806d0": [
     [
@@ -21936,6 +21972,7 @@
       }
     ]
   ],
+  "c7c1eb68f6355c21": "No channels yet",
   "2fbd421139ce3c29": "Revenir en arrière",
   "c4828c33d09ed09c": "Avancer",
   "18600b36873c0a35": "Accueil T3 Code",

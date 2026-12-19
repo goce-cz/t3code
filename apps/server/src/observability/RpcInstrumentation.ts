@@ -145,6 +145,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.channelsSetArchived]: "channels",
   [WS_METHODS.channelsDelete]: "channels",
   [WS_METHODS.channelsMarkRead]: "channels",
+  [WS_METHODS.channelsMarkUnread]: "channels",
   [WS_METHODS.channelsInviteMember]: "channels",
   [WS_METHODS.channelsRemoveMember]: "channels",
   [WS_METHODS.channelsReleaseHold]: "channels",

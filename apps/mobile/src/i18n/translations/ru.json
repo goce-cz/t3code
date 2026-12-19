@@ -4046,6 +4046,7 @@
   "c2998382ff71411f": "История разговора сохранится в ветке. Файлы останутся в текущей папке.",
   "e9500a8df9584e76": "Текущая папка",
   "6984eaf8ef935d1e": "Переместить ветку",
+  "c60ed3264176c548": "Channel messages",
   "db44555e00604086": ["Работает ", ["duration"]],
   "946012c2d263ccd3": "Думает",
   "98766e54ad2d4470": "Нет вывода.",
@@ -6149,6 +6150,86 @@
         "many": ["Попытка отправить ", ["count"], " сообщений"],
         "one": ["Попытка отправить ", ["count"], " сообщение"],
         "other": ["Попытка отправить ", ["count"], " сообщения"]
+      }
+    ]
+  ],
+  "ec7bf5ca1f2052b9": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Created ", ["count"], " channel"],
+        "other": ["Created ", ["count"], " channels"]
+      }
+    ]
+  ],
+  "6c111b42a932c2a0": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to create ", ["count"], " channel"],
+        "other": ["Tried to create ", ["count"], " channels"]
+      }
+    ]
+  ],
+  "e6d33bce95adadb0": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Posted ", ["count"], " channel message"],
+        "other": ["Posted ", ["count"], " channel messages"]
+      }
+    ]
+  ],
+  "e520920456dc9d92": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to post ", ["count"], " channel message"],
+        "other": ["Tried to post ", ["count"], " channel messages"]
+      }
+    ]
+  ],
+  "26ffdc2db959f70d": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Read channels ", ["count"], " time"],
+        "other": ["Read channels ", ["count"], " times"]
+      }
+    ]
+  ],
+  "c66a9f70121f0cfd": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to read channels ", ["count"], " time"],
+        "other": ["Tried to read channels ", ["count"], " times"]
+      }
+    ]
+  ],
+  "e2f1ecb657090213": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Managed channel members ", ["count"], " time"],
+        "other": ["Managed channel members ", ["count"], " times"]
+      }
+    ]
+  ],
+  "287925905be8ab5a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to manage channel members ", ["count"], " time"],
+        "other": ["Tried to manage channel members ", ["count"], " times"]
       }
     ]
   ],
@@ -8831,7 +8912,13 @@
   "82aeb2358dc16045": ["Ожидание: ", ["groups"]],
   "1bd9dfcadea4c554": ["Выполняется: ", ["groups"]],
   "5caab9cd43475707": ["Ждёт вас · ", ["kind"]],
-  "ece450a743ee54dc": ["Ждёт вас · ", { "i": 1, "v": "v" }],
+  "ece450a743ee54dc": [
+    "Ждёт вас · ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "3e1325a7c4923f84": "Ждёт вас",
   "94d9357656f20c22": ["Ждёт вас · ", ["tasks"]],
   "d0a56145cb89b208": "Ожидание субагента",
@@ -13635,6 +13722,7 @@
   "38b9653646d9f760": [["label"], ": ", ["summary"]],
   "852568b9d5341ccc": "Дважды нажмите, чтобы скрыть сообщение.",
   "b78b10cdc142d34b": "Дважды нажмите, чтобы показать сообщение.",
+  "d0af6093a9af0010": ["Channel messages: ", ["summary"]],
   "ea335a9d9bd63e36": ["Автоматизация: ", ["summary"]],
   "1594d4e86e1d316e": "Дважды нажмите, чтобы скрыть промпт.",
   "11758500a6495dbb": "Дважды нажмите, чтобы показать промпт.",
@@ -15320,6 +15408,7 @@
   "79660b93d914e497": "Этот виджет удалён.",
   "c9dfe145a351c5d0": "Виджет экрана «Домой»",
   "2c8c9a369371dbc7": "Виджеты экрана «Домой» не поддерживаются в этом приложении.",
+  "6bfabd44ca4c73ef": "Channel messages",
   "6759f4c70136add9": "Добавить на экран «Домой»",
   "24efeff49e81ac53": [
     "Нажмите и удерживайте пустое место на экране «Домой», нажмите «Изменить», затем «Добавить виджет». Найдите T3 Code и добавьте Custom Widget. Затем нажмите и удерживайте его, нажмите «Изменить виджет» и выберите «",

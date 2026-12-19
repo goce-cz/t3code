@@ -296,7 +296,7 @@ export function ChannelMembersDialog(props: {
           <ul className="flex flex-col gap-1">
             {props.members.length === 0 && pendingInvites.length === 0 ? (
               <li className="py-2 text-sm text-muted-foreground">
-                <T>No agents yet.</T>
+                <T>No threads yet.</T>
               </li>
             ) : null}
             {props.members.map((member) => {

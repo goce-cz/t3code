@@ -261,6 +261,12 @@ it.layer(layer)("ChannelService", (it) => {
         [(yield* shellOf(channel)).unreadCount, (yield* shellOf(channel)).unreadTagCount],
         [2, 0],
       );
+      // Mark unread leaves the latest message by others unread and never moves the marker forward.
+      yield* channels.markUnread(channel);
+      assert.strictEqual((yield* shellOf(channel)).unreadCount, 2);
+      yield* channels.markRead({ channel });
+      yield* channels.markUnread(channel);
+      assert.strictEqual((yield* shellOf(channel)).unreadCount, 1);
 
       // Agent replies trip the fuse like any agent message.
       for (let index = 0; index < 19; index++) {

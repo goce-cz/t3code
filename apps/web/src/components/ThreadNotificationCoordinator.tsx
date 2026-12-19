@@ -558,7 +558,7 @@ export function startThreadNotifications(
   };
   const presentChannelTag = (shell: ListedChannel, added: number, m: MessageResolver) => {
     const { notificationMode: mode, inAppNotificationsEnabled } = getClientSettings();
-    const title = m(msg`You were tagged in #${{ channel: shell.name }}`);
+    const title = m(msg`You were mentioned in #${{ channel: shell.name }}`);
     const body = m(
       msg`${plural({ count: added }, { one: part`${{ count: added }} new mention`, other: part`${{ count: added }} new mentions` })}`,
     );
@@ -638,7 +638,7 @@ export function startThreadNotifications(
       );
       if (previous === undefined) continue;
       for (const { shell, added } of newChannelTags(previous, shells)) {
-        if (channelKey(shell) !== opened) fresh.push({ shell, added });
+        if (!shell.archived && channelKey(shell) !== opened) fresh.push({ shell, added });
       }
     }
     for (const environmentId of channelTags.keys()) {

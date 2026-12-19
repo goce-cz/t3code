@@ -842,6 +842,33 @@ export function channelDraftMessage(text: string, draft: ChannelDraftMentions): 
   );
 }
 
+/**
+ * A posted message's text as a draft again, to edit it: each mention token becomes its chip, so
+ * `channelDraftMessage` gives the same text back. Tokens in code or a link's text stay as written.
+ */
+export function channelDraftFromMessage(
+  text: string,
+  labelOf: (target: ChannelMentionTarget) => string,
+): { readonly text: string; readonly mentions: ChannelDraftMentions } {
+  let mentions = EMPTY_CHANNEL_DRAFT_MENTIONS;
+  let draft = "";
+  for (const segment of splitChannelMentions(text)) {
+    if (segment.kind === "text") {
+      draft += segment.text;
+      continue;
+    }
+    const token = `<@${segment.target.kind === "thread" ? segment.target.threadId : segment.target.kind}>`;
+    if (segment.inLink) {
+      draft += token;
+      continue;
+    }
+    const chip = channelMentionChip(token, labelOf(segment.target));
+    mentions = withChannelMentionChip(mentions, chip);
+    draft += chip.markdown;
+  }
+  return { text: draft, mentions };
+}
+
 /** The latest reference still written in `text` whose invite the user has not turned down. */
 export function channelInvitePrompt(
   draft: ChannelDraftMentions,
@@ -1169,6 +1196,12 @@ export function createChannelEnvironmentAtoms<R, E>(
     markRead: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:channels:mark-read",
       tag: WS_METHODS.channelsMarkRead,
+      scheduler,
+      concurrency: perChannel,
+    }),
+    markUnread: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:channels:mark-unread",
+      tag: WS_METHODS.channelsMarkUnread,
       scheduler,
       concurrency: perChannel,
     }),

@@ -1746,7 +1746,7 @@ const SETTINGS_SEARCH_ITEMS = [
     id: "archive",
     title: msg("Archived threads"),
     to: "/settings/archived",
-    searchTerms: [msg("restore reopen deleted history projects")],
+    searchTerms: [msg("restore reopen deleted history projects channels")],
   },
 ] as const satisfies ReadonlyArray<SettingsSearchItem>;
 

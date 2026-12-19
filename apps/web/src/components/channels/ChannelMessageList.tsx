@@ -61,6 +61,7 @@ import {
 } from "../../speech/readAloudHighlight";
 import { AssistantSelectionToolbar } from "../chat/AssistantSelectionToolbar";
 import { toastReadAloudError } from "../chat/ReadAloudButton";
+import { ScrollToEndButton } from "../chat/TimelineOverlays";
 import { formatChatTimestampTooltip, formatDayAwareTimestamp } from "../../timestampFormat";
 import ChatMarkdown from "../ChatMarkdown";
 import {
@@ -151,6 +152,9 @@ export function ChannelMessageList(props: {
   /** Ids of the pinned messages. */
   readonly pinnedIds: ReadonlySet<ChannelMessageId>;
   readonly onPin: ChannelPinHandler;
+  /** Edits and withdraws the user's own messages; absent where the user cannot post. */
+  readonly onEdit: ((message: ChannelMessage) => void) | undefined;
+  readonly onWithdraw: ((message: ChannelMessage) => void) | undefined;
   readonly reveal: ChannelMessageReveal | null;
   readonly canLoadOlder: boolean;
   readonly loadingOlder: boolean;
@@ -231,12 +235,17 @@ export function ChannelMessageList(props: {
       }),
     [rows, readAloudScope],
   );
+  const [atEnd, setAtEnd] = useState(true);
   const attachList = (list: LegendListRef | null) => {
     listRef.current = list;
     if (!list) return;
     const state = list.getState();
-    onAtEndChange(state.isAtEnd);
-    return state.listen("isAtEnd", onAtEndChange);
+    const report = (isAtEnd: boolean) => {
+      setAtEnd(isAtEnd);
+      onAtEndChange(isAtEnd);
+    };
+    report(state.isAtEnd);
+    return state.listen("isAtEnd", report);
   };
   if (rows.length === 0) {
     return (
@@ -257,6 +266,9 @@ export function ChannelMessageList(props: {
     // A reply answers in its root's thread, and a withdrawn root takes none.
     const thread = root ?? (message.replyTo === undefined ? message : (answers ?? message));
     const canReply = props.canReact && !pending && !channelMessageDisplay(thread).withdrawn;
+    const ownMessage =
+      author?.kind === "user" && !pending && !channelMessageDisplay(message).withdrawn;
+    const { onEdit, onWithdraw } = props;
     return (
       <ChannelMessageRow
         environmentId={props.environmentId}
@@ -275,6 +287,8 @@ export function ChannelMessageList(props: {
         canReact={props.canReact && !pending}
         onReact={props.onReact}
         onReply={canReply ? () => props.onReply(message) : undefined}
+        onEdit={ownMessage && onEdit ? () => onEdit(message) : undefined}
+        onWithdraw={ownMessage && onWithdraw ? () => onWithdraw(message) : undefined}
         pinned={props.pinnedIds.has(message.id)}
         onPin={props.onPin}
         highlighted={props.reveal?.messageId === message.id}
@@ -410,6 +424,13 @@ export function ChannelMessageList(props: {
         ListFooterComponent={<div className="h-4" />}
         renderItem={({ item }) => renderRow(item)}
       />
+      {atEnd ? null : (
+        <ScrollToEndButton
+          summary={null}
+          bottom={4}
+          onScrollToEnd={() => void listRef.current?.scrollToEnd({ animated: true })}
+        />
+      )}
     </div>
   );
 }
@@ -648,6 +669,9 @@ function ChannelMessageRow(props: {
   readonly onOpenAnswers: () => void;
   /** Absent where the message takes no reply. */
   readonly onReply: (() => void) | undefined;
+  /** Present on the user's own messages while the user can post. */
+  readonly onEdit: (() => void) | undefined;
+  readonly onWithdraw: (() => void) | undefined;
   readonly authorTitle: string | null;
   readonly authorStatus: ThreadAvatarStatus | null;
   readonly names: Names;
@@ -734,7 +758,8 @@ function ChannelMessageRow(props: {
     onError: (error: Error) => showAnchoredCopyErrorToast(actionsRef, error, m),
     timeout: ANCHORED_COPY_TOAST_TIMEOUT_MS,
   });
-  const hasActions = props.canReact || readAloud !== null || copyText !== undefined;
+  const hasActions =
+    props.canReact || readAloud !== null || copyText !== undefined || props.onEdit !== undefined;
   const editedAt =
     display.editedAt === null
       ? null
@@ -754,61 +779,83 @@ function ChannelMessageRow(props: {
     if (!api) return;
     const rect = event.currentTarget.getBoundingClientRect();
     const reactions = message.reactions ?? [];
-    const items: ContextMenuItem<ChannelReactionKind | "pin" | "reply" | "copy" | "read-aloud">[] =
-      [
-        ...(props.onReply
-          ? [
-              {
-                id: "reply" as const,
-                label: gt({ context: "verb, answers a channel message in its thread" })`Reply`,
-                icon: "message-square",
-              },
-            ]
-          : []),
-        ...(props.canReact ? ChannelReactionKind.literals : []).map((kind) => ({
-          id: kind,
-          label: gt`${select(
-            { kind },
+    const items: ContextMenuItem<
+      ChannelReactionKind | "pin" | "reply" | "copy" | "read-aloud" | "edit" | "withdraw"
+    >[] = [
+      ...(props.onReply
+        ? [
             {
-              thumbs_up: "Thumbs up",
-              check: "Check mark",
-              thumbs_down: "Thumbs down",
-              other: "React",
+              id: "reply" as const,
+              label: gt({ context: "verb, answers a channel message in its thread" })`Reply`,
+              icon: "message-square",
             },
-          )}`,
-          checked: reactions.some((reaction) => reaction.kind === kind && reactionByUser(reaction)),
-        })),
-        ...(canPin
-          ? [
-              {
-                id: "pin" as const,
-                label: props.pinned ? gt`Unpin from channel` : gt`Pin to channel`,
-                icon: props.pinned ? "pin-off" : "pin",
-                separatorBefore: true,
-              },
-            ]
-          : []),
-        ...(copyText === undefined
-          ? []
-          : [
-              { id: "copy" as const, label: gt`Copy message`, icon: "copy", separatorBefore: true },
-            ]),
-        ...(readAloud
-          ? [
-              {
-                id: "read-aloud" as const,
-                label: readAloud.label,
-                separatorBefore: copyText === undefined,
-              },
-            ]
-          : []),
-      ];
+          ]
+        : []),
+      ...(props.canReact ? ChannelReactionKind.literals : []).map((kind) => ({
+        id: kind,
+        label: gt`${select(
+          { kind },
+          {
+            thumbs_up: "Thumbs up",
+            check: "Check mark",
+            thumbs_down: "Thumbs down",
+            other: "React",
+          },
+        )}`,
+        checked: reactions.some((reaction) => reaction.kind === kind && reactionByUser(reaction)),
+      })),
+      ...(canPin
+        ? [
+            {
+              id: "pin" as const,
+              label: props.pinned ? gt`Unpin from channel` : gt`Pin to channel`,
+              icon: props.pinned ? "pin-off" : "pin",
+              separatorBefore: true,
+            },
+          ]
+        : []),
+      ...(copyText === undefined
+        ? []
+        : [{ id: "copy" as const, label: gt`Copy message`, icon: "copy", separatorBefore: true }]),
+      ...(readAloud
+        ? [
+            {
+              id: "read-aloud" as const,
+              label: readAloud.label,
+              separatorBefore: copyText === undefined,
+            },
+          ]
+        : []),
+      ...(props.onEdit
+        ? [
+            {
+              id: "edit" as const,
+              label: gt`Edit message`,
+              icon: "pencil",
+              separatorBefore: true,
+            },
+          ]
+        : []),
+      ...(props.onWithdraw
+        ? [
+            {
+              id: "withdraw" as const,
+              label: gt`Withdraw message…`,
+              icon: "trash",
+              destructive: true,
+              separatorBefore: props.onEdit === undefined,
+            },
+          ]
+        : []),
+    ];
     void api.contextMenu
       .show(items, { x: rect.left, y: rect.bottom + 4 }, contextMenuSourceOf(event))
       .then((clicked) => {
         if (clicked === null) return;
         if (clicked === "pin") togglePin();
         else if (clicked === "reply") props.onReply?.();
+        else if (clicked === "edit") props.onEdit?.();
+        else if (clicked === "withdraw") props.onWithdraw?.();
         else if (clicked === "copy") {
           if (copyText !== undefined) copyToClipboard(copyText);
         } else if (clicked === "read-aloud") void readAloud?.toggle();
@@ -1006,6 +1053,7 @@ function ChannelMessageRow(props: {
               onReply={props.onReply}
               copyText={copyText}
               readAloud={readAloud}
+              onMore={props.onEdit || props.onWithdraw ? openActions : undefined}
             />
             <button
               ref={actionsRef}
@@ -1058,9 +1106,9 @@ function ChannelReadMarker(props: {
         : standing === "archived"
           ? gt`${{ name }} is archived and gets no messages.`
           : standing === "working"
-            ? gt`${{ name }} is working. It gets newer messages when it finishes, or at once if tagged.`
+            ? gt`${{ name }} is working. It gets newer messages when it finishes, or at once if mentioned.`
             : standing === "settled"
-              ? gt`${{ name }} is settled. It gets newer messages when someone tags it.`
+              ? gt`${{ name }} is settled. It gets newer messages when someone mentions it.`
               : gt`${{ name }} has not received the newer messages yet`;
   return (
     <SharedTooltipTrigger

@@ -9,10 +9,11 @@ import {
   type ChannelReaction,
 } from "@t3tools/contracts";
 import { select, useGT, useMessages } from "gt-react";
-import { useRef } from "react";
+import { useRef, type MouseEvent } from "react";
 import {
   CheckIcon,
   CopyIcon,
+  EllipsisIcon,
   PinIcon,
   PinOffIcon,
   ReplyIcon,
@@ -151,6 +152,8 @@ export function ChannelReactionPicker(props: {
     | { readonly label: string; readonly reading: boolean; readonly toggle: () => Promise<void> }
     | null
     | undefined;
+  /** Opens the message's full menu; absent where the bar already holds every action. */
+  readonly onMore?: ((event: MouseEvent<HTMLButtonElement>) => void) | undefined;
 }) {
   const { onToggle, readAloud } = props;
   const gt = useGT();
@@ -252,6 +255,24 @@ export function ChannelReactionPicker(props: {
           <Volume2Icon aria-hidden />
         </SharedTooltipTrigger>
       ) : null}
+      {props.onMore === undefined ? null : (
+        <SharedTooltipTrigger
+          label={gt`More actions`}
+          side="top"
+          render={
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-micro"
+              aria-label={gt`More actions`}
+              aria-haspopup="menu"
+              onClick={props.onMore}
+            />
+          }
+        >
+          <EllipsisIcon aria-hidden />
+        </SharedTooltipTrigger>
+      )}
     </div>
   );
 }

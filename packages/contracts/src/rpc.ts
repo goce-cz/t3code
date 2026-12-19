@@ -763,6 +763,7 @@ export const WS_METHODS = {
   channelsSetArchived: "channels.setArchived",
   channelsDelete: "channels.delete",
   channelsMarkRead: "channels.markRead",
+  channelsMarkUnread: "channels.markUnread",
   channelsInviteMember: "channels.inviteMember",
   channelsRemoveMember: "channels.removeMember",
   channelsReleaseHold: "channels.releaseHold",
@@ -2864,6 +2865,11 @@ const WsChannelsMarkReadRpc = Rpc.make(WS_METHODS.channelsMarkRead, {
   error: ChannelRpcError,
 });
 
+const WsChannelsMarkUnreadRpc = Rpc.make(WS_METHODS.channelsMarkUnread, {
+  payload: ChannelInput,
+  error: ChannelRpcError,
+});
+
 const WsChannelsInviteMemberRpc = Rpc.make(WS_METHODS.channelsInviteMember, {
   payload: ChannelMemberInput,
   success: ChannelMember,
@@ -3055,6 +3061,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsChannelsSetArchivedRpc,
   WsChannelsDeleteRpc,
   WsChannelsMarkReadRpc,
+  WsChannelsMarkUnreadRpc,
   WsChannelsInviteMemberRpc,
   WsChannelsRemoveMemberRpc,
   WsChannelsReleaseHoldRpc,

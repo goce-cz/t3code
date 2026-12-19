@@ -432,6 +432,8 @@ export class ChannelService extends Context.Service<
     readonly delete: (channel: ChannelRef) => Effect.Effect<void, ChannelError>;
     /** Moves the user's read marker, backwards too. */
     readonly markRead: (input: ChannelMarkReadInput) => Effect.Effect<void, ChannelError>;
+    /** Moves the user's read marker back to just before the latest message from someone else. */
+    readonly markUnread: (channel: ChannelRef) => Effect.Effect<void, ChannelError>;
     /** Moves a member's read marker forward once messages entered its context. */
     readonly advanceReadMarker: (input: {
       readonly channel: ChannelRef;
@@ -442,8 +444,8 @@ export class ChannelService extends Context.Service<
     /** Channels whose members may have something new to deliver: posts, invites, releases. */
     readonly deliveryTriggers: Stream.Stream<ChannelId>;
     /**
-     * Messages from agents that tag the user, muted channels included, from the moment this
-     * subscribes; the stream follows the scope.
+     * Messages from agents that tag the user, muted channels included and archived ones not, from
+     * the moment this subscribes; the stream follows the scope.
      */
     readonly userMentions: Effect.Effect<
       Stream.Stream<{
@@ -2667,6 +2669,41 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (
     },
   );
 
+  const markUnread: ChannelService["Service"]["markUnread"] = Effect.fn(
+    "ChannelService.markUnread",
+  )(function* (channel) {
+    const { channelId } = channel;
+    return yield* commit("Could not mark the channel unread.", channelId, (sql) =>
+      Effect.gen(function* () {
+        yield* resolveChannel(sql, channel);
+        const [row] = yield* sql<{ readonly lastReadSeq: number | null }>`
+          UPDATE channels SET user_last_read_seq = (
+            SELECT MAX(x.seq) - 1 FROM channel_messages x
+            WHERE x.channel_id = ${channelId} AND x.author_kind <> 'user'
+          )
+          WHERE channel_id = ${channelId} AND user_last_read_seq >= (
+            SELECT MAX(x.seq) FROM channel_messages x
+            WHERE x.channel_id = ${channelId} AND x.author_kind <> 'user'
+          )
+          RETURNING user_last_read_seq AS "lastReadSeq"
+        `;
+        if (row?.lastReadSeq == null) return { result: undefined, changes: [] };
+        const event: ChannelEvent = {
+          type: "readMarker.moved",
+          reader: { kind: "user" },
+          lastReadSeq: row.lastReadSeq,
+        };
+        return {
+          result: undefined,
+          changes: [
+            { _tag: "event", channelId, event },
+            { _tag: "shell", channelId },
+          ],
+        };
+      }),
+    );
+  });
+
   const advanceReadMarker: ChannelService["Service"]["advanceReadMarker"] = Effect.fn(
     "ChannelService.advanceReadMarker",
   )(function* (input) {
@@ -2894,7 +2931,7 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (
           database.pipe(
             Effect.flatMap((sql) => readShell(sql, channelId)),
             Effect.map((shell) =>
-              shell === undefined
+              shell === undefined || shell.archived
                 ? []
                 : [
                     {
@@ -4768,6 +4805,7 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (
     setPinned,
     delete: remove,
     markRead,
+    markUnread,
     advanceReadMarker,
     releaseHold,
     copyAttachmentsForThread,
