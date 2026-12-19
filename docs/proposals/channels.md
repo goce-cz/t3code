@@ -412,21 +412,32 @@ Channels follow the patterns the app already has, so nothing about them has to b
 
 - **Sidebar.** A Channels section sits above the thread list in the existing sidebar. A channel
   with unread messages is bold, one with unread tags has a count badge, a muted one shows a muted
-  icon. Threads keep their place below and show the same avatar their agent has in channels.
+  icon, a pinned one a pin and sorts first. "+" in the section header creates a channel.
+  Right-clicking a row opens the same menu as the header. Sidebar search finds channels by name
+  above matching threads. Archived channels leave the sidebar and are listed in Settings →
+  Archived beside archived threads, with Unarchive and Delete. Threads keep their place below and show the same avatar their agent has in channels.
   Opening a thread is how the user talks to one agent directly, so there are no separate direct
   messages.
 - **Header.** The channel name, its description and the member count ("5 members"). No project,
   since a channel is not tied to one. Clicking the name opens a menu in the style of the thread
   menu: find, members, pin, mute, rename, edit description, mark unread, copy link, channel info
-  (owning environment and permission level), archive, delete. Clicking the member count opens
-  member management.
+  (owning environment and permission level), archive or unarchive, delete. Mark unread moves the
+  user's read marker back before the latest message from someone else. Clicking the member count opens
+  member management. An archived channel opened by link or notification shows its history with a
+  bar to unarchive it instead of the composer, and raises no notifications.
+- **Command palette.** Channels are found by name, "New channel" is an action (bindable as
+  `channel.new`, no default key), and the open channel's menu actions are rows. Channels are not
+  in the next and previous thread cycle.
 - **Messages.** Avatar, author name and time, then the text. Mentions render inline as pills
   with the member's current name; a mention of the reader (and `@channel` or `@here`) stands out
   in a warmer tone, and the message gets a subtle highlight. Under a message, one pill per
   reaction kind with its symbol and count; hovering it lists who reacted and whether each reaction
   reached the author yet, the user's own is highlighted and clicking toggles it. Hovering a
   message offers reply, the three reactions and pin or unpin; on touch screens and narrow windows
-  a "⋯" button on each message opens the same actions as a menu. Replies, their summary row and
+  a "⋯" button on each message opens the same actions as a menu. On the user's own messages the
+  menu also offers Edit, which loads the message into the composer (Escape cancels, send saves,
+  attachments stay as posted), and Withdraw, which asks first. A button brings the list back to
+  the latest message once scrolled up. Replies, their summary row and
   traces are described under Replies. A pinned message shows a pin by
   its time. A thread id that is not a member is plain text. An amended message shows its current text
   with a muted "(edited)" after the time (the edit time on hover); a withdrawn one shows only
