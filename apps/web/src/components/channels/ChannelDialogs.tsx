@@ -1,21 +1,18 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { channelMemberKey } from "@t3tools/client-runtime/state/channels";
-import {
-  type AtomCommandResult,
-  squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
+import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type {
   ChannelFormerMember,
   ChannelId,
   ChannelMember,
   EnvironmentId,
   RuntimeMode,
-  ThreadId,
 } from "@t3tools/contracts";
-import { T, useGT, useMessages } from "gt-react";
+import { part, plural, T, useGT, useMessages } from "gt-react";
 import { UsersIcon, XIcon } from "lucide-react";
 import { useState } from "react";
 
+import { cn } from "~/lib/utils";
 import { useDestinationThreadShells } from "../../state/entities";
 import { channelEnvironment } from "../../state/channels";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -31,9 +28,15 @@ import {
   DialogTitle,
 } from "../ui/dialog";
 import { Input } from "../ui/input";
+import { Spinner } from "../ui/spinner";
 import { Textarea } from "../ui/textarea";
 import { ThreadAvatar } from "../ThreadAvatar";
 import { useChannelMemberStatuses } from "./channelMemberStatus";
+import {
+  effectiveMemberChanges,
+  type PendingMemberChange,
+  toggleMemberChange,
+} from "./ChannelDialogs.logic";
 
 /** Renames the channel or edits its description; `save` answers with an error or null. */
 export function ChannelTextDialog(props: {
@@ -158,7 +161,10 @@ export function ChannelInfoDialog(props: {
   );
 }
 
-/** Members of one channel: remove them, or invite a thread of the owner environment. */
+/**
+ * Members of one channel: mark members to remove and threads of the owner environment to invite,
+ * then save. Nothing reaches the channel, or its agents, before the user saves.
+ */
 export function ChannelMembersDialog(props: {
   readonly environmentId: EnvironmentId;
   readonly channelId: ChannelId;
@@ -177,40 +183,30 @@ export function ChannelMembersDialog(props: {
   const invite = useAtomCommand(channelEnvironment.inviteMember, { reportFailure: false });
   const remove = useAtomCommand(channelEnvironment.removeMember, { reportFailure: false });
   const [query, setQuery] = useState("");
-  const [busyKey, setBusyKey] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [pending, setPending] = useState<ReadonlyMap<string, PendingMemberChange>>(new Map());
+  const [saving, setSaving] = useState(false);
+  const [errors, setErrors] = useState<ReadonlyArray<string>>([]);
   const channel = { ownerEnvironmentId: environmentId, channelId };
   const memberKeys = new Set(props.members.map(channelMemberKey));
+  const changes = effectiveMemberChanges(pending, memberKeys);
+  const changeByKey = new Map(changes.map((change) => [channelMemberKey(change.member), change]));
+  const pendingInvites = changes.filter((change) => change.kind === "invite");
   const needle = query.trim().toLowerCase();
   const candidates = threads
-    .filter(
-      (thread) =>
+    .filter((thread) => {
+      const key = channelMemberKey({ environmentId, threadId: thread.id });
+      return (
         thread.environmentId === environmentId &&
         thread.archivedAt === null &&
-        !memberKeys.has(channelMemberKey({ environmentId, threadId: thread.id })) &&
-        (needle.length === 0 || thread.title.toLowerCase().includes(needle)),
-    )
-    .slice(0, 50);
-
-  const run = async (key: string, action: () => Promise<AtomCommandResult<unknown, unknown>>) => {
-    setBusyKey(key);
-    setError(null);
-    const result = await action();
-    setBusyKey(null);
-    if (result._tag === "Failure") {
-      setError(
-        thrownErrorMessage(squashAtomCommandFailure(result), m) ??
-          gt`The change could not be saved.`,
+        !memberKeys.has(key) &&
+        !changeByKey.has(key) &&
+        (needle.length === 0 || thread.title.toLowerCase().includes(needle))
       );
-    }
-  };
-  const inviteThread = (threadId: ThreadId, threadEnvironmentId = environmentId) =>
-    void run(`invite:${threadId}`, () =>
-      invite({
-        environmentId,
-        input: { channel, member: { environmentId: threadEnvironmentId, threadId } },
-      }),
-    );
+    })
+    .slice(0, 50);
+  const formerMembers = props.formerMembers.filter(
+    (former) => !changeByKey.has(channelMemberKey(former)),
+  );
   const invitable = (former: ChannelFormerMember) =>
     threads.some(
       (thread) =>
@@ -218,22 +214,71 @@ export function ChannelMembersDialog(props: {
         thread.id === former.threadId &&
         thread.archivedAt === null,
     );
-  const removeMember = (member: ChannelMember) =>
-    void run(`remove:${channelMemberKey(member)}`, () =>
-      remove({
-        environmentId,
-        input: {
+
+  const toggle = (change: PendingMemberChange) =>
+    setPending(toggleMemberChange(new Map(changeByKey), change));
+  const close = () => {
+    if (!saving) props.onClose();
+  };
+  const save = async () => {
+    if (saving || changes.length === 0) return;
+    setSaving(true);
+    setErrors([]);
+    const outcomes = await Promise.all(
+      changes.map(async (change) => {
+        const input = {
           channel,
-          member: { environmentId: member.environmentId, threadId: member.threadId },
-        },
+          member: { environmentId: change.member.environmentId, threadId: change.member.threadId },
+        };
+        const result =
+          change.kind === "invite"
+            ? await invite({ environmentId, input })
+            : await remove({ environmentId, input });
+        if (result._tag === "Success") return null;
+        const reason =
+          thrownErrorMessage(squashAtomCommandFailure(result), m) ??
+          gt`The change could not be saved.`;
+        return {
+          change,
+          error:
+            change.kind === "invite"
+              ? gt`Could not invite ${{ name: change.title }}: ${{ reason }}`
+              : gt`Could not remove ${{ name: change.title }}: ${{ reason }}`,
+        };
       }),
     );
+    const failed = outcomes.filter((outcome) => outcome !== null);
+    setSaving(false);
+    if (failed.length === 0) {
+      props.onClose();
+      return;
+    }
+    setPending(new Map(failed.map(({ change }) => [channelMemberKey(change.member), change])));
+    setErrors(failed.map(({ error }) => error));
+  };
+
+  const undoButton = (change: PendingMemberChange) => (
+    <Button
+      type="button"
+      size="xs"
+      variant="ghost"
+      aria-label={
+        change.kind === "invite"
+          ? gt`Do not invite ${{ name: change.title }}`
+          : gt`Keep ${{ name: change.title }}`
+      }
+      disabled={saving}
+      onClick={() => toggle(change)}
+    >
+      <T>Undo</T>
+    </Button>
+  );
 
   return (
     <Dialog
       open
       onOpenChange={(open) => {
-        if (!open) props.onClose();
+        if (!open) close();
       }}
     >
       <DialogPopup className="sm:max-w-lg">
@@ -250,18 +295,23 @@ export function ChannelMembersDialog(props: {
         </DialogHeader>
         <DialogPanel>
           <ul className="flex flex-col gap-1">
-            {props.members.length === 0 ? (
+            {props.members.length === 0 && pendingInvites.length === 0 ? (
               <li className="py-2 text-sm text-muted-foreground">
                 <T>No agents yet.</T>
               </li>
             ) : null}
             {props.members.map((member) => {
               const key = channelMemberKey(member);
+              const removal = changeByKey.get(key);
               return (
                 <li key={key} className="flex items-center gap-2 rounded-md px-1 py-1">
                   <button
                     type="button"
-                    className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left text-sm hover:underline"
+                    disabled={saving}
+                    className={cn(
+                      "flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left text-sm hover:underline disabled:cursor-default",
+                      removal !== undefined && "text-muted-foreground line-through",
+                    )}
                     onClick={() => props.onOpenMember(member)}
                   >
                     <ThreadAvatar
@@ -273,14 +323,21 @@ export function ChannelMembersDialog(props: {
                       {member.title}
                     </span>
                   </button>
-                  {props.canEdit ? (
+                  {removal !== undefined ? (
+                    <>
+                      <span className="shrink-0 text-xs text-muted-foreground">
+                        <T>Will be removed</T>
+                      </span>
+                      {undoButton(removal)}
+                    </>
+                  ) : props.canEdit ? (
                     <Button
                       type="button"
                       size="icon-xs"
                       variant="ghost"
                       aria-label={gt`Remove ${{ name: member.title }}`}
-                      disabled={busyKey !== null}
-                      onClick={() => removeMember(member)}
+                      disabled={saving}
+                      onClick={() => toggle({ kind: "remove", member, title: member.title })}
                     >
                       <XIcon className="size-3.5" />
                     </Button>
@@ -288,14 +345,29 @@ export function ChannelMembersDialog(props: {
                 </li>
               );
             })}
+            {pendingInvites.map((change) => (
+              <li
+                key={channelMemberKey(change.member)}
+                className="flex items-center gap-2 rounded-md px-1 py-1 text-sm"
+              >
+                <ThreadAvatar threadId={change.member.threadId} size="message" />
+                <span dir="auto" className="min-w-0 flex-1 truncate">
+                  {change.title}
+                </span>
+                <span className="shrink-0 text-xs text-muted-foreground">
+                  <T>Will be invited</T>
+                </span>
+                {undoButton(change)}
+              </li>
+            ))}
           </ul>
-          {props.formerMembers.length > 0 ? (
+          {formerMembers.length > 0 ? (
             <div className="mt-4 flex flex-col gap-1">
               <span className="text-xs font-medium text-muted-foreground">
                 <T>Left the channel</T>
               </span>
               <ul className="flex flex-col gap-1">
-                {props.formerMembers.map((former) => (
+                {formerMembers.map((former) => (
                   <li
                     key={channelMemberKey(former)}
                     className="flex items-center gap-2 rounded-md px-1 py-1 text-sm text-muted-foreground"
@@ -309,8 +381,17 @@ export function ChannelMembersDialog(props: {
                         type="button"
                         size="xs"
                         variant="ghost"
-                        disabled={busyKey !== null}
-                        onClick={() => inviteThread(former.threadId, former.environmentId)}
+                        disabled={saving}
+                        onClick={() =>
+                          toggle({
+                            kind: "invite",
+                            member: {
+                              environmentId: former.environmentId,
+                              threadId: former.threadId,
+                            },
+                            title: former.title,
+                          })
+                        }
                       >
                         <T>Invite again</T>
                       </Button>
@@ -337,9 +418,15 @@ export function ChannelMembersDialog(props: {
                   <li key={thread.id}>
                     <button
                       type="button"
-                      disabled={busyKey !== null}
+                      disabled={saving}
                       className="flex w-full cursor-pointer items-center gap-2 rounded-md px-1 py-1.5 text-left text-sm hover:bg-accent disabled:cursor-default disabled:opacity-64"
-                      onClick={() => inviteThread(thread.id)}
+                      onClick={() =>
+                        toggle({
+                          kind: "invite",
+                          member: { environmentId, threadId: thread.id },
+                          title: thread.title,
+                        })
+                      }
                     >
                       <ThreadAvatar threadId={thread.id} size="message" />
                       <span dir="auto" className="min-w-0 flex-1 truncate">
@@ -359,16 +446,51 @@ export function ChannelMembersDialog(props: {
               </ul>
             </div>
           ) : null}
-          {error !== null ? (
-            <p role="alert" className="mt-3 text-sm text-destructive-foreground">
-              {error}
-            </p>
+          {errors.length > 0 ? (
+            <div
+              role="alert"
+              className="mt-3 flex flex-col gap-1 text-sm text-destructive-foreground"
+            >
+              {errors.map((error) => (
+                <p key={error}>{error}</p>
+              ))}
+            </div>
           ) : null}
         </DialogPanel>
         <DialogFooter>
-          <Button type="button" variant="outline" onClick={props.onClose}>
-            <T>Close</T>
-          </Button>
+          {props.canEdit ? (
+            <>
+              <Button type="button" variant="outline" disabled={saving} onClick={close}>
+                <T>Cancel</T>
+              </Button>
+              <Button
+                type="button"
+                disabled={saving || changes.length === 0}
+                onClick={() => void save()}
+              >
+                {saving ? (
+                  <>
+                    <Spinner aria-hidden />
+                    <T>Saving…</T>
+                  </>
+                ) : changes.length === 0 ? (
+                  <T>Save changes</T>
+                ) : (
+                  gt`${plural(
+                    { count: changes.length },
+                    {
+                      one: part`Save ${{ count: changes.length }} change`,
+                      other: part`Save ${{ count: changes.length }} changes`,
+                    },
+                  )}`
+                )}
+              </Button>
+            </>
+          ) : (
+            <Button type="button" variant="outline" onClick={props.onClose}>
+              <T>Close</T>
+            </Button>
+          )}
         </DialogFooter>
       </DialogPopup>
     </Dialog>
