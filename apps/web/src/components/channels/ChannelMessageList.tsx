@@ -61,6 +61,7 @@ import {
 } from "../../speech/readAloudHighlight";
 import { AssistantSelectionToolbar } from "../chat/AssistantSelectionToolbar";
 import { toastReadAloudError } from "../chat/ReadAloudButton";
+import { ScrollToEndButton } from "../chat/TimelineOverlays";
 import { formatChatTimestampTooltip, formatDayAwareTimestamp } from "../../timestampFormat";
 import ChatMarkdown from "../ChatMarkdown";
 import {
@@ -231,12 +232,17 @@ export function ChannelMessageList(props: {
       }),
     [rows, readAloudScope],
   );
+  const [atEnd, setAtEnd] = useState(true);
   const attachList = (list: LegendListRef | null) => {
     listRef.current = list;
     if (!list) return;
     const state = list.getState();
-    onAtEndChange(state.isAtEnd);
-    return state.listen("isAtEnd", onAtEndChange);
+    const report = (isAtEnd: boolean) => {
+      setAtEnd(isAtEnd);
+      onAtEndChange(isAtEnd);
+    };
+    report(state.isAtEnd);
+    return state.listen("isAtEnd", report);
   };
   if (rows.length === 0) {
     return (
@@ -410,6 +416,13 @@ export function ChannelMessageList(props: {
         ListFooterComponent={<div className="h-4" />}
         renderItem={({ item }) => renderRow(item)}
       />
+      {atEnd ? null : (
+        <ScrollToEndButton
+          summary={null}
+          bottom={4}
+          onScrollToEnd={() => void listRef.current?.scrollToEnd({ animated: true })}
+        />
+      )}
     </div>
   );
 }
