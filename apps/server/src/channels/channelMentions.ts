@@ -1,5 +1,6 @@
 import {
   type ChannelMemberRef,
+  type ChannelMessage,
   type ChannelParticipant,
   channelMentionPattern,
 } from "@t3tools/contracts";
@@ -76,4 +77,42 @@ export function channelMentionTags(
 /** Channel text as `reader` sees it: its own mention reads `<@you>`. */
 export function channelTextFor(text: string, reader: ChannelMemberRef): string {
   return text.replaceAll(`<@${reader.threadId}>`, "<@you>");
+}
+
+/** How much of a root's first line a reply line quotes. */
+const ROOT_PREVIEW_CHARS = 60;
+
+/** A root as a reply line quotes it: its first line, mentions as the reader reads them. */
+function channelRootPreview(root: ChannelMessage, reader: ChannelMemberRef): string {
+  const text = root.amendment?.text ?? root.text;
+  if (text === "") return "(withdrawn)";
+  const first = channelTextFor(text, reader)
+    .split("\n")
+    .map((line) => line.replace(/\s+/g, " ").trim())
+    .find((line) => line !== "");
+  if (first === undefined) return '""';
+  return JSON.stringify(
+    first.length > ROOT_PREVIEW_CHARS ? `${first.slice(0, ROOT_PREVIEW_CHARS).trimEnd()}…` : first,
+  );
+}
+
+/** The thread a reply answers, as agents read it: `[12] "first line"`; undefined for others. */
+export function channelReplyTarget(
+  message: ChannelMessage,
+  root: ChannelMessage | undefined,
+  reader: ChannelMemberRef,
+): string | undefined {
+  if (message.replyTo === undefined) return undefined;
+  const quoted = root === undefined ? "" : ` ${channelRootPreview(root, reader)}`;
+  return `[${message.replyTo.seq}]${quoted}`;
+}
+
+/** What a reply line carries after its author: ` ↳ reply to [12] "…"`. */
+export function channelReplyAnnotation(
+  message: ChannelMessage,
+  root: ChannelMessage | undefined,
+  reader: ChannelMemberRef,
+): string {
+  const target = channelReplyTarget(message, root, reader);
+  return target === undefined ? "" : ` ↳ reply to ${target}`;
 }

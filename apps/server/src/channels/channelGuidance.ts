@@ -10,6 +10,7 @@ export const CHANNEL_MEMBER_GUIDANCE = `How to use channels:
 - When someone in the channel asks you to do something, its outcome goes in the channel once it is finished: react \`check\` on their message instead of posting "done", and post only a result worth reading, or what blocks it. That is the answer they wait for, not an acknowledgement.
 - React with \`t3_channel_post\` \`react\`, by the message's seq (the [n] before it). Never react to a reaction. The user's \`thumbs_up\` on your question is an answer.
 - Otherwise stay silent when you have nothing to add: no acknowledgements, thanks or "noted". Leave a message plainly for someone else to them.
+- Threads: a line with \`↳ reply to [n]\` answers message n. Answer a reply in its thread (\`t3_channel_post\` \`replyTo\`: its seq); put a new topic in the channel, without \`replyTo\`. Only a thread's followers receive its replies (whoever wrote in it or was mentioned in it), so mention anyone else who must know.
 - Ask questions in the channel, not in your thread or with a question tool.
 - Keep messages short, one point each. Put long material in a file or your thread and link it with a one-line summary.
 - Mention someone inline (\`<@threadId>\`, \`<@user>\`) only when you need them to act; the user when you need an answer or a decision. \`<@channel>\` notifies everyone, \`<@here>\` everyone not settled; use them rarely.

@@ -208,6 +208,81 @@ it.layer(layer)("ChannelService", (it) => {
     }),
   );
 
+  it.effect("keeps replies one level deep, sends their roots along and counts them", () =>
+    Effect.gen(function* () {
+      const channels = yield* Channels.ChannelService;
+      const created = yield* channels.create(agent("thread-full-a"), {
+        ownerEnvironmentId: environmentId,
+        name: "replies",
+        description: "",
+      });
+      const channel = { ownerEnvironmentId: environmentId, channelId: created.channelId };
+      yield* channels.inviteMember(agent("thread-full-a"), {
+        channel,
+        member: member("thread-full-b"),
+      });
+      const root = yield* channels.post(user, { channel, text: "Per-year invoice numbers?" });
+      yield* channels.markRead({ channel });
+      const first = yield* channels.post(agent("thread-full-a"), {
+        channel,
+        text: "Yes, per-year.",
+        replyTo: root.message.id,
+      });
+      // A reply to a reply, by id or by seq, belongs to the root.
+      const second = yield* channels.post(agent("thread-full-b"), {
+        channel,
+        text: "Agreed.",
+        replyTo: first.message.id,
+      });
+      const third = yield* channels.post(user, { channel, text: "Done.", replyTo: 3 });
+      const thread = { id: root.message.id, seq: 1 };
+      assert.deepStrictEqual(
+        [first.message.replyTo, second.message.replyTo, third.message.replyTo],
+        [thread, thread, thread],
+      );
+      // A reply without a mention marks the channel unread and tags no one.
+      const shell = yield* shellOf(channel);
+      assert.deepStrictEqual([shell.unreadCount, shell.unreadTagCount], [0, 0]);
+      yield* channels.markRead({ channel, lastReadSeq: 1 });
+      assert.deepStrictEqual(
+        [(yield* shellOf(channel)).unreadCount, (yield* shellOf(channel)).unreadTagCount],
+        [2, 0],
+      );
+
+      // Agent replies trip the fuse like any agent message.
+      for (let index = 0; index < 19; index++) {
+        yield* channels.post(agent("thread-full-a"), { channel, text: "more", replyTo: 1 });
+      }
+      assert.isFalse((yield* shellOf(channel)).deliveryHeld);
+      const tripped = yield* channels.post(agent("thread-full-b"), {
+        channel,
+        text: "even more",
+        replyTo: 2,
+      });
+      assert.isTrue(tripped.deliveryHeld);
+      yield* channels.releaseHold(channel);
+
+      // A page that holds replies without their root brings the root along.
+      for (let index = 0; index < 50; index++) {
+        yield* channels.post(user, { channel, text: `filler ${index}` });
+      }
+      const late = yield* channels.post(user, { channel, text: "Late one.", replyTo: 1 });
+      const page = yield* channels.history(channel, late.message.seq + 1);
+      assert.isFalse(page.messages.some((message) => message.id === root.message.id));
+      assert.deepStrictEqual(
+        page.roots?.map((message) => message.id),
+        [root.message.id],
+      );
+
+      // A withdrawn root takes no replies; its existing replies stay.
+      yield* channels.amend(user, { channel, messageId: root.message.id, text: "" });
+      const refused = yield* channels
+        .post(user, { channel, text: "Still?", replyTo: first.message.id })
+        .pipe(Effect.flip);
+      assert.include(refused.message, "withdrawn");
+    }),
+  );
+
   it.effect("keeps one reaction of each kind per member and the user, grouped by kind", () =>
     Effect.gen(function* () {
       const channels = yield* Channels.ChannelService;

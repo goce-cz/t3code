@@ -226,6 +226,109 @@ it.layer(layer)("ChannelDeliveryReactor", (it) => {
     }),
   );
 
+  it.effect("a reply reaches only its thread's watchers; the others' markers pass over it", () =>
+    Effect.gen(function* () {
+      const { channels, channel, deliverAll, markerOf } = yield* setUp([
+        "rep-a",
+        "rep-b",
+        "rep-c",
+        "rep-d",
+      ]);
+      const root = yield* channels.post(agent("rep-a"), {
+        channel,
+        text: "Should invoice numbers stay per-year?\nThey reset in January. <@rep-b>",
+      });
+      yield* deliverAll;
+      sends.length = 0;
+      // rep-c settles, rep-d works: neither watches. rep-b (mentioned) settles, rep-a (author) works.
+      threadStates.set("rep-a", { runtimeMode: "full-access", working: true });
+      threadStates.set("rep-b", { runtimeMode: "full-access", working: false, settled: true });
+      threadStates.set("rep-c", { runtimeMode: "full-access", working: false, settled: true });
+      threadStates.set("rep-d", { runtimeMode: "full-access", working: false });
+      const reply = yield* channels.post(user, {
+        channel,
+        text: "Keep them per-year.",
+        replyTo: root.message.id,
+      });
+      yield* deliverAll;
+      // The settled watcher wakes; the working one is not steered; non-watchers get nothing.
+      const [toB] = sentTo("rep-b");
+      assert.include(
+        toB?.text ?? "",
+        `[${reply.message.seq}] the user ↳ reply to [${root.message.seq}] "Should invoice numbers stay per-year?": Keep them per-year.`,
+      );
+      assert.notInclude(toB?.text ?? "", "earlier context");
+      assert.strictEqual(sentTo("rep-a").length, 0);
+      assert.strictEqual(sentTo("rep-c").length, 0);
+      assert.strictEqual(sentTo("rep-d").length, 0);
+      // A non-watcher's marker moves past the reply it will never be sent.
+      assert.strictEqual(yield* markerOf("rep-c"), reply.message.seq);
+      assert.strictEqual(yield* markerOf("rep-d"), reply.message.seq);
+      assert.strictEqual(yield* markerOf("rep-a"), root.message.seq);
+
+      // When the author stops working, the reply arrives in its batch.
+      threadStates.set("rep-a", { runtimeMode: "full-access", working: false });
+      yield* deliverAll;
+      assert.include(sentTo("rep-a")[0]?.text ?? "", "↳ reply to [");
+      assert.strictEqual(yield* markerOf("rep-a"), reply.message.seq);
+
+      // A mention in a reply steers a working member and shows it the thread so far.
+      sends.length = 0;
+      threadStates.set("rep-d", { runtimeMode: "full-access", working: true });
+      const mention = yield* channels.post(agent("rep-b"), {
+        channel,
+        text: "<@rep-d> can you check the reset job?",
+        replyTo: reply.message.id,
+      });
+      yield* deliverAll;
+      const [toD] = sentTo("rep-d");
+      assert.strictEqual(toD?.mode, "auto");
+      const text = toD?.text ?? "";
+      assert.include(text, `You now follow the thread of [${root.message.seq}]`);
+      assert.include(text, "Should invoice numbers stay per-year?\n  They reset in January.");
+      assert.include(text, `[${reply.message.seq}] the user ↳ reply to`);
+      assert.include(text, `New:\n[${mention.message.seq}]`);
+      assert.isBelow(text.indexOf("Keep them per-year."), text.indexOf("New:"));
+      assert.strictEqual(sentTo("rep-c").length, 0);
+
+      // rep-d now watches: a later unmentioned reply reaches it once it stops working.
+      threadStates.set("rep-d", { runtimeMode: "full-access", working: false });
+      sends.length = 0;
+      yield* channels.post(user, { channel, text: "Thanks all.", replyTo: root.message.id });
+      yield* deliverAll;
+      assert.include(sentTo("rep-d")[0]?.text ?? "", "Thanks all.");
+      assert.notInclude(sentTo("rep-d")[0]?.text ?? "", "You now follow");
+      assert.strictEqual(sentTo("rep-c").length, 0);
+    }),
+  );
+
+  it.effect("a new watcher gets the most recent replies of a long thread and the count left", () =>
+    Effect.gen(function* () {
+      const { channels, channel, deliverAll } = yield* setUp(["long-a", "long-b"]);
+      const root = yield* channels.post(user, { channel, text: "Release checklist" });
+      for (let index = 1; index <= 13; index++) {
+        yield* channels.post(user, { channel, text: `item ${index}`, replyTo: root.message.id });
+      }
+      yield* deliverAll;
+      sends.length = 0;
+      yield* channels.post(user, {
+        channel,
+        text: "<@long-b> please own the last item",
+        replyTo: root.message.id,
+      });
+      yield* deliverAll;
+      const text = sentTo("long-b")[0]?.text ?? "";
+      assert.include(text, "the user: Release checklist");
+      assert.include(
+        text,
+        "(3 earlier replies left out; t3_channel_read with `thread: 1` shows them.)",
+      );
+      assert.notInclude(text, "item 3\n");
+      assert.include(text, "item 4\n");
+      assert.include(text, "item 13\n");
+    }),
+  );
+
   it.effect("a tag reaches a working member with the context before it; the rest waits", () =>
     Effect.gen(function* () {
       const { channels, channel, deliverAll, markerOf } = yield* setUp(["tag-a", "tag-b"]);

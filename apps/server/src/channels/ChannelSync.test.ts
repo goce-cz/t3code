@@ -696,6 +696,138 @@ const topologies = [
       }),
   );
 
+  /** Seq, the root's seq for a reply, and text of each message `environment` holds. */
+  const threadsOn = (environment: Environment, channel: ChannelRef) =>
+    environment.channels
+      .history(channel, Number.MAX_SAFE_INTEGER)
+      .pipe(
+        Effect.map((page) =>
+          page.messages.map((message) => [message.seq, message.replyTo?.seq ?? null, message.text]),
+        ),
+      );
+
+  /** `lead` and `bystander` on the owner, `worker` and `watcher` on the mirror, all idle. */
+  const repliesChannel = (
+    owner: Environment,
+    mirror: Environment,
+    link: { settle: Effect.Effect<number, ChannelError> },
+  ) =>
+    Effect.gen(function* () {
+      const lead = owner.thread("lead", { runtimeMode: "full-access", working: false });
+      const bystander = owner.thread("bystander", { runtimeMode: "full-access", working: false });
+      const worker = mirror.thread("worker", { runtimeMode: "full-access", working: false });
+      const idle = mirror.thread("idle", { runtimeMode: "full-access", working: false });
+      const created = yield* owner.channels.create(lead, {
+        ownerEnvironmentId: owner.environmentId,
+        name: "replies",
+        description: "",
+      });
+      const channel = { ownerEnvironmentId: owner.environmentId, channelId: created.channelId };
+      for (const member of [bystander, worker, idle]) {
+        yield* owner.channels.inviteMember(lead, {
+          channel,
+          member: { environmentId: member.environmentId, threadId: member.threadId },
+        });
+      }
+      yield* link.settle;
+      yield* owner.deliver;
+      yield* mirror.deliver;
+      return { lead, worker, channel };
+    });
+
+  it.effect.each(topologies)(
+    "replies from either side keep their thread and reach only its watchers when $name",
+    (topology) =>
+      Effect.gen(function* () {
+        const { owner, mirror, link } = yield* setUp(topology);
+        const { lead, worker, channel } = yield* repliesChannel(owner, mirror, link);
+        const root = yield* owner.channels.post(lead, {
+          channel,
+          text: "Per-year invoice numbers? <@worker>",
+        });
+        yield* link.settle;
+        yield* owner.deliver;
+        yield* mirror.deliver;
+        const sentBefore = (environment: Environment, threadId: string) =>
+          environment.sentTo(threadId).length;
+        const counts = () => [
+          sentBefore(owner, "lead"),
+          sentBefore(owner, "bystander"),
+          sentBefore(mirror, "worker"),
+          sentBefore(mirror, "idle"),
+        ];
+        const before = counts();
+
+        // Posted on the mirror by seq: it joins the thread on the owner too.
+        yield* mirror.channels.post(worker, { channel, text: "Yes, per-year.", replyTo: 1 });
+        yield* link.settle;
+        // The owner's reply to the mirror's reply attaches to the same root.
+        yield* owner.channels.post(lead, { channel, text: "Done.", replyTo: 2 });
+        yield* link.settle;
+        yield* owner.deliver;
+        yield* mirror.deliver;
+        const expected = [
+          [1, null, root.message.text],
+          [2, 1, "Yes, per-year."],
+          [3, 1, "Done."],
+        ];
+        assert.deepStrictEqual(yield* threadsOn(owner, channel), expected);
+        assert.deepStrictEqual(yield* threadsOn(mirror, channel), expected);
+        // Each environment delivers to its own watchers only.
+        assert.deepStrictEqual(
+          counts().map((count, index) => count - (before[index] ?? 0)),
+          [1, 0, 1, 0],
+        );
+        assert.include(owner.sentTo("lead").at(-1)?.text ?? "", "↳ reply to [1]");
+        assert.include(mirror.sentTo("worker").at(-1)?.text ?? "", "[3] ");
+      }),
+  );
+
+  /**
+   * What a build before replies (v0.1.17-channels.3) sends and reads: no `replyTo` on messages
+   * nor on post ops.
+   */
+  const withoutReplies = (envelope: ChannelSyncEnvelope): ChannelSyncEnvelope => ({
+    ...envelope,
+    owned: envelope.owned.map((owned) => ({
+      ...owned,
+      messages: owned.messages.map(({ replyTo: _replyTo, ...message }) => message),
+    })),
+    mirrored: envelope.mirrored.map((mirrored) => ({
+      ...mirrored,
+      ops: mirrored.ops.map((op) => {
+        if (isUnknownUnionMember(op) || op.kind !== "post") return op;
+        const { replyTo: _replyTo, ...plain } = op;
+        return plain;
+      }),
+    })),
+  });
+
+  it.effect.each(topologies)(
+    "a peer on a build without replies keeps them as plain messages when $name",
+    (topology) =>
+      Effect.gen(function* () {
+        const { owner, mirror, link } = yield* setUp(topology, "full-access", withoutReplies);
+        const { lead, worker, channel } = yield* repliesChannel(owner, mirror, link);
+        yield* owner.channels.post(lead, { channel, text: "Per-year?" });
+        yield* link.settle;
+        yield* mirror.channels.post(worker, { channel, text: "Yes.", replyTo: 1 });
+        yield* owner.channels.post(lead, { channel, text: "Agreed.", replyTo: 1 });
+        yield* link.settle;
+        const plain = [
+          [1, null, "Per-year?"],
+          [2, null, "Agreed."],
+          [3, null, "Yes."],
+        ];
+        // An older owner posts the mirror's reply plain; an older mirror shows the owner's plain.
+        assert.deepStrictEqual(yield* threadsOn(mirror, channel), plain);
+        assert.deepStrictEqual(
+          (yield* threadsOn(owner, channel)).map(([seq, , text]) => [seq, text]),
+          plain.map(([seq, , text]) => [seq, text]),
+        );
+      }),
+  );
+
   /** A channel on the owner with `lead` there and `worker` on the mirror, both delivered to. */
   const filesChannel = (
     owner: Environment,

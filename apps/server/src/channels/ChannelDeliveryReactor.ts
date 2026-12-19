@@ -5,6 +5,7 @@ import {
   type ChannelMessage,
   type ChannelParticipant,
   type ChatAttachment,
+  channelThreadWatched,
   CommandId,
   getProviderAttachmentLimitError,
   MessageId,
@@ -37,11 +38,14 @@ import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import { forkParked } from "../serverActivation.ts";
 import { CHANNEL_MEMBER_GUIDANCE } from "./channelGuidance.ts";
-import { channelTextFor } from "./channelMentions.ts";
+import { channelReplyAnnotation, channelTextFor } from "./channelMentions.ts";
 import * as Channels from "./ChannelService.ts";
 
 /** Keeps a delivery well under the provider's per-turn input limit; the rest waits a round. */
 const DELIVERY_TEXT_BUDGET = 60_000;
+/** What a new watcher is shown of a thread's earlier replies, like an invite's earlier messages. */
+const THREAD_CONTEXT_REPLIES = 10;
+const THREAD_CONTEXT_CHARS = 20_000;
 
 /**
  * Whether the member's thread is busy with work, as the sidebar's Working section shows it: a
@@ -122,10 +126,24 @@ function attachmentsLine(message: ChannelMessage, delivered: boolean): string | 
   return delivered ? `Attached (with this message): ${names}.` : `Attached: ${names}.`;
 }
 
+/**
+ * A thread as a member that starts watching it with a delivery is shown it first: the root unless
+ * this delivery brings it anyway, and the most recent earlier replies that fit.
+ */
+export interface ThreadContext {
+  readonly root: ChannelMessage | undefined;
+  readonly rootSeq: number;
+  readonly replies: ReadonlyArray<ChannelMessage>;
+  /** Earlier replies left out for the budget. */
+  readonly omitted: number;
+}
+
 export interface DeliveredChannel {
   readonly pending: Channels.PendingChannelDelivery;
   /** Messages by others to show, oldest first. */
   readonly messages: ReadonlyArray<ChannelMessage>;
+  /** By message id: the thread so far, shown before a reply that makes the member a watcher. */
+  readonly context?: ReadonlyMap<string, ThreadContext> | undefined;
   readonly throughSeq: number;
   readonly invite: boolean;
   /** Reactions by others on the member's own messages, oldest first. */
@@ -167,6 +185,15 @@ export function channelMembersLine(
   return `Members: the user, you, ${shown.join(", ")}${rest}.`;
 }
 
+/** The thread's root among `threads`, when this environment holds it. */
+const rootIn = (
+  threads: ReadonlyMap<string, ReadonlyArray<ChannelMessage>>,
+  message: ChannelMessage,
+) => {
+  const first = message.replyTo === undefined ? undefined : threads.get(message.replyTo.id)?.[0];
+  return first?.replyTo === undefined ? first : undefined;
+};
+
 /** The model-facing text of one delivery. */
 export function channelDeliveryText(
   member: ChannelMemberRef,
@@ -174,7 +201,7 @@ export function channelDeliveryText(
   truncated: boolean,
 ): string {
   const indent = (text: string) => text.replaceAll("\n", "\n  ");
-  const sections = channels.map(({ pending, messages, invite, reactions }) => {
+  const sections = channels.map(({ pending, messages, invite, reactions, context }) => {
     const lines = [
       `#${pending.name} (${pending.channel.channelId})`,
       channelMembersLine(member, pending.members),
@@ -190,7 +217,24 @@ export function channelDeliveryText(
             : `(amended) ${message.amendment.text}`;
       const attached = attachmentsLine(message, delivered);
       const body = attached === null ? text : text === "" ? attached : `${text}\n${attached}`;
-      return `[${message.seq}] ${nameOf(message.author, member, named)}: ${indent(channelTextFor(body, member))}`;
+      const reply = channelReplyAnnotation(message, rootIn(pending.threads, message), member);
+      return `[${message.seq}] ${nameOf(message.author, member, named)}${reply}: ${indent(channelTextFor(body, member))}`;
+    };
+    const delivered = (message: ChannelMessage) => {
+      const thread = context?.get(message.id);
+      if (thread === undefined) return [line(message, true)];
+      return [
+        `You now follow the thread of [${thread.rootSeq}]: only its followers receive its replies. The thread so far, as earlier context:`,
+        ...(thread.root === undefined ? [] : [line(thread.root, false)]),
+        ...(thread.omitted > 0
+          ? [
+              `(${thread.omitted} earlier ${thread.omitted === 1 ? "reply" : "replies"} left out; t3_channel_read with \`thread: ${thread.rootSeq}\` shows them.)`,
+            ]
+          : []),
+        ...thread.replies.map((reply) => line(reply, false)),
+        "New:",
+        line(message, true),
+      ];
     };
     if (invite && pending.invitedBy !== null) {
       const by = nameOf(pending.invitedBy, member, named);
@@ -214,7 +258,7 @@ export function channelDeliveryText(
         if (messages.length > 0) lines.push("Since you joined:");
       }
     }
-    lines.push(...messages.map((message) => line(message, true)));
+    lines.push(...messages.flatMap(delivered));
     lines.push(...reactions.map((reaction) => reactionLine(reaction, member, named)));
     return lines.join("\n");
   });
@@ -224,6 +268,46 @@ export function channelDeliveryText(
     ...(truncated ? ["More unread messages wait; read them with t3_channel_read."] : []),
     `Post with t3_channel_post; read a channel with t3_channel_read. End this turn without writing anything in your thread.\n${CHANNEL_MEMBER_GUIDANCE}`,
   ].join("\n\n");
+}
+
+/**
+ * What a member that starts watching a thread with `message` is shown of it before: the root unless
+ * this delivery brings it (posted after the marker), then the most recent earlier replies that fit.
+ */
+function threadContext(
+  thread: ReadonlyArray<ChannelMessage>,
+  message: ChannelMessage,
+  lastReadSeq: number,
+): { readonly context: ThreadContext | undefined; readonly chars: number } {
+  const first = thread[0];
+  const root =
+    first !== undefined && first.replyTo === undefined && first.seq <= lastReadSeq
+      ? first
+      : undefined;
+  const earlier = thread.filter(
+    (reply) =>
+      reply.replyTo !== undefined && reply.seq < message.seq && reply.amendment?.text !== "",
+  );
+  const sizeOf = (shown: ChannelMessage) => (shown.amendment?.text ?? shown.text).length + 200;
+  let chars = root === undefined ? 0 : sizeOf(root);
+  const replies: Array<ChannelMessage> = [];
+  for (const reply of earlier.toReversed()) {
+    if (replies.length >= THREAD_CONTEXT_REPLIES || chars + sizeOf(reply) > THREAD_CONTEXT_CHARS) {
+      break;
+    }
+    chars += sizeOf(reply);
+    replies.unshift(reply);
+  }
+  if (root === undefined && earlier.length === 0) return { context: undefined, chars: 0 };
+  return {
+    context: {
+      root,
+      rootSeq: message.replyTo?.seq ?? 0,
+      replies,
+      omitted: earlier.length - replies.length,
+    },
+    chars,
+  };
 }
 
 /**
@@ -262,58 +346,97 @@ function planChannelDelivery(
     }
     const reactions = state.working ? [] : entry.reactions;
     used += reactions.length * 200;
-    // A tag is delivered at once with the context before it; the rest waits until work ends.
+    const mine = (participant: ChannelParticipant | UnknownUnionMember) =>
+      isMember(participant, member);
     // A channel owned elsewhere leaves `<@here>` for this environment to resolve: it tags every
-    // member here that is not settled. A reaction that wakes the member brings the rest along.
+    // member here that is not settled.
     const hereTags = !settled && entry.channel.ownerEnvironmentId !== member.environmentId;
-    const lastTag =
+    const tagsMember = (message: ChannelMessage) =>
+      message.tags.some(mine) ||
+      (hereTags && !mine(message.author) && message.text.includes("<@here>"));
+    const threadOf = (message: ChannelMessage) =>
+      message.replyTo === undefined ? undefined : entry.threads.get(message.replyTo.id);
+    /** Whether the member watched the thread before `seq`: wrote in it or was tagged there. */
+    const watchedBefore = (thread: ReadonlyArray<ChannelMessage>, seq: number) => {
+      const before = thread.filter((message) => message.seq < seq);
+      return channelThreadWatched(before, mine) || before.some(tagsMember);
+    };
+    // A reply goes only to the thread's watchers; the others pass over it unsent.
+    const forMember = (message: ChannelMessage) => {
+      if (mine(message.author)) return false;
+      const thread = threadOf(message);
+      return thread === undefined || tagsMember(message) || watchedBefore(thread, message.seq);
+    };
+    // A tag is delivered at once with the context before it, and so is a watched reply when the
+    // member is not working (settled or not); the rest waits until work ends. A reaction that
+    // wakes the member brings the rest along.
+    const wakes = (message: ChannelMessage) =>
+      tagsMember(message) ||
+      (!state.working && message.replyTo !== undefined && forMember(message));
+    const lastWake =
       state.holding && reactions.length === 0
-        ? entry.messages.findLastIndex(
-            (message) =>
-              message.tags.some((tag) => isMember(tag, member)) ||
-              (hereTags && !isMember(message.author, member) && message.text.includes("<@here>")),
-          )
+        ? entry.messages.findLastIndex(wakes)
         : entry.messages.length - 1;
-    const candidates = entry.messages.slice(0, lastTag + 1);
-    if (candidates.length === 0 && !invite && reactions.length === 0) continue;
     const messages: Array<ChannelMessage> = [];
+    const context = new Map<string, ThreadContext>();
     let throughSeq = entry.lastReadSeq;
     let waiting = false;
-    for (const message of candidates) {
+    let index = 0;
+    for (; index < entry.messages.length; index++) {
+      const message = entry.messages[index]!;
+      // The member's own messages and replies it does not watch move its marker past them, even
+      // while the rest waits, so the marker never stalls on what it will never be sent.
+      if (!forMember(message)) {
+        throughSeq = message.seq;
+        continue;
+      }
+      if (index > lastWake) break;
       // Files on their way hold the message, and what follows it, for a short while.
       const filesDue = entry.awaitingFiles.get(message.id);
-      if (filesDue !== undefined && filesDue > state.nowMs && !isMember(message.author, member)) {
+      if (filesDue !== undefined && filesDue > state.nowMs) {
         waitUntil = Math.min(waitUntil ?? filesDue, filesDue);
         waiting = true;
         break;
       }
-      if (!isMember(message.author, member)) {
-        const size = (message.amendment?.text ?? message.text).length + 200;
-        const files = deliveredAttachments(message);
-        // A provider turn takes so many files; the rest wait for the next delivery.
-        const overLimits =
-          files.length > 0 &&
-          attached.length > 0 &&
-          getProviderAttachmentLimitError([...attached, ...files]) !== undefined;
-        if (
-          (used + size > DELIVERY_TEXT_BUDGET || overLimits) &&
-          (used > 0 || messages.length > 0)
-        ) {
-          truncated = true;
-          break;
-        }
-        used += size;
-        attached.push(...files);
-        messages.push(message);
+      const thread = threadOf(message);
+      const starts =
+        thread === undefined || watchedBefore(thread, message.seq)
+          ? undefined
+          : threadContext(thread, message, entry.lastReadSeq);
+      const size = (message.amendment?.text ?? message.text).length + 200 + (starts?.chars ?? 0);
+      const files = deliveredAttachments(message);
+      // A provider turn takes so many files; the rest wait for the next delivery.
+      const overLimits =
+        files.length > 0 &&
+        attached.length > 0 &&
+        getProviderAttachmentLimitError([...attached, ...files]) !== undefined;
+      if ((used + size > DELIVERY_TEXT_BUDGET || overLimits) && (used > 0 || messages.length > 0)) {
+        truncated = true;
+        break;
+      }
+      used += size;
+      attached.push(...files);
+      messages.push(message);
+      if (starts !== undefined && starts.context !== undefined) {
+        context.set(message.id, starts.context);
       }
       throughSeq = message.seq;
     }
-    if (!truncated && !waiting && entry.more && lastTag === entry.messages.length - 1) {
+    if (
+      messages.length === 0 &&
+      throughSeq === entry.lastReadSeq &&
+      !invite &&
+      reactions.length === 0
+    ) {
+      continue;
+    }
+    if (!truncated && !waiting && entry.more && index === entry.messages.length) {
       truncated = true;
     }
     channels.push({
       pending: entry,
       messages,
+      ...(context.size === 0 ? {} : { context }),
       throughSeq,
       invite,
       reactions,

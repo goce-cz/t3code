@@ -296,6 +296,76 @@ it.layer(layer)("channel toolkit", (it) => {
     }),
   );
 
+  it.effect("replies in a thread by seq and reads one thread with its replies", () =>
+    Effect.gen(function* () {
+      const created = yield* call(asThread(lead), "t3_channel_create", {
+        name: "threads",
+        description: "",
+      });
+      const channel = created.ok!.channelId as string;
+      yield* call(asThread(lead), "t3_channel_members", {
+        channel,
+        action: "invite",
+        threadId: peer,
+      });
+      yield* call(asThread(lead), "t3_channel_post", {
+        channel,
+        text: "Should invoice numbers stay per-year?\nThey reset in January.",
+      });
+      yield* call(asThread(peer), "t3_channel_post", { channel, text: "CI is green." });
+      const answered = yield* call(asThread(peer), "t3_channel_post", {
+        channel,
+        text: "Keep them per-year.",
+        replyTo: 1,
+      });
+      expect(answered.ok?.messageId).toBeDefined();
+      // A reply to a reply joins the same thread.
+      yield* call(asThread(lead), "t3_channel_post", { channel, text: "Agreed.", replyTo: 3 });
+      const amendReply = yield* call(asThread(lead), "t3_channel_post", {
+        channel,
+        text: "x",
+        amends: answered.ok!.messageId,
+        replyTo: 1,
+      });
+      expect(amendReply.error?.message).toContain("`replyTo` goes with the `text`");
+
+      const replyTo = '[1] "Should invoice numbers stay per-year?"';
+      expect((yield* call(asThread(peer), "t3_channel_read", { channel })).ok?.messages).toEqual([
+        expect.not.objectContaining({ replyTo: expect.anything() }),
+        expect.not.objectContaining({ replyTo: expect.anything() }),
+        expect.objectContaining({ seq: 3, replyTo }),
+        expect.objectContaining({ seq: 4, from: lead, replyTo }),
+      ]);
+      // One thread, by a reply's seq: its root and replies, and no marker moves.
+      const before = (yield* call(asThread(peer), "t3_channel_read", {})).ok?.channels[0];
+      const thread = yield* call(asThread(peer), "t3_channel_read", { channel, thread: 4 });
+      expect(
+        thread.ok?.messages.map((message: { seq: number; text: string }) => [
+          message.seq,
+          message.text,
+        ]),
+      ).toEqual([
+        [1, "Should invoice numbers stay per-year?\nThey reset in January."],
+        [3, "Keep them per-year."],
+        [4, "Agreed."],
+      ]);
+      expect((yield* call(asThread(peer), "t3_channel_read", {})).ok?.channels[0]).toEqual(before);
+
+      // A withdrawn root takes no replies.
+      yield* call(asThread(lead), "t3_channel_post", {
+        channel,
+        text: "",
+        amends: (yield* call(asThread(lead), "t3_channel_read", { channel })).ok?.messages[0].id,
+      });
+      const late = yield* call(asThread(peer), "t3_channel_post", {
+        channel,
+        text: "One more thing",
+        replyTo: 1,
+      });
+      expect(late.error?.message).toContain("withdrawn");
+    }),
+  );
+
   it.effect("refuses invites across permission levels and across link fences", () =>
     Effect.gen(function* () {
       const created = yield* call(asThread(lead), "t3_channel_create", {

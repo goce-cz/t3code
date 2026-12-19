@@ -47,11 +47,12 @@ const ChannelToolMessage = Schema.Struct({
   attachments: Schema.optional(Schema.Array(Schema.String)),
   /** The files are on another environment and never reach this thread. */
   attachmentsElsewhere: Schema.optional(Schema.Literal(true)),
+  /** A reply: its thread's root, as `[seq] "first line"`. */
+  replyTo: Schema.optional(Schema.String),
 });
 
 const CreateTool = Tool.make("t3_channel_create", {
-  description:
-    "Create a channel for one task. You and the user are members; members must run in your runtime mode.",
+  description: "Create a channel for one task, with you and the user as members.",
   parameters: Schema.Struct({
     name: TrimmedNonEmptyString.check(Schema.isMaxLength(80)),
     description: Schema.String.check(Schema.isMaxLength(500)).annotate({
@@ -75,10 +76,11 @@ const CreateTool = Tool.make("t3_channel_create", {
 // Readonly like send_to_user: it only talks, so plan mode may ask its questions here.
 const PostTool = Tool.make("t3_channel_post", {
   description:
-    "Post to a channel; its people see only posts, not your thread. Reply when a message is for you; never just acknowledge or thank. Short, one point; link long material. Mention inline to notify: `<@threadId>` a member, `<@user>` the user (an answer or decision), `<@channel>` everyone, `<@here>` everyone not settled, rarely. `amends`: your earlier message's id, e.g. a question no longer needing an answer; it notifies no one new. `react` (text optional): `check` on a message whose request you did, instead of posting done; `thumbs_down` for not me on a question to all; never on a reaction; `remove` undoes. `pin`: true pins this post, a seq pins that message; `unpin`: a seq. Pin only what must not get lost until resolved (a question for the user, a blocker, a decision); unpin once resolved; never status updates.",
+    "Post to a channel; its people see only posts, not your thread. Reply when a message is for you; never just acknowledge or thank. Short, one point; link long material. Mention inline to notify: `<@threadId>` a member, `<@user>` the user, `<@channel>` everyone, `<@here>` everyone not settled, rarely. `replyTo`: a seq, to answer in its thread (only its followers get it); not for new topics. `amends`: your earlier message's id, e.g. an answered question; notifies no one new. `react` (text optional): `check` on a message whose request you did, instead of posting done; `thumbs_down` for not me on a question to all; `remove` undoes. `pin`: true pins this post, a seq pins that message; `unpin`: a seq. Pin only what must stay open until resolved (a question for the user, a blocker); never status updates.",
   parameters: Schema.Struct({
     channel: ChannelId,
     text: Schema.optional(Schema.String.check(Schema.isMaxLength(100_000))),
+    replyTo: Schema.optional(NonNegativeInt),
     amends: Schema.optional(ChannelMessageId),
     react: Schema.optional(
       Schema.Struct({
@@ -107,10 +109,11 @@ const PostTool = Tool.make("t3_channel_post", {
 
 const ReadTool = Tool.make("t3_channel_read", {
   description:
-    "No `channel`: your channels and unread counts. With one: its pinned and newest messages; `unread` for those after your read marker; `before` (a seq) pages back.",
+    "No `channel`: your channels and unread counts. With one: its pinned and newest messages; `unread`: after your read marker; `thread` (a seq): that thread; `before` (a seq) pages back.",
   parameters: Schema.Struct({
     channel: Schema.optional(ChannelId),
     unread: Schema.optional(Schema.Boolean),
+    thread: Schema.optional(NonNegativeInt),
     before: Schema.optional(NonNegativeInt),
   }),
   success: Schema.Union([
@@ -160,14 +163,13 @@ const ReadTool = Tool.make("t3_channel_read", {
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const MembersTool = Tool.make("t3_channel_members", {
-  description:
-    "A channel's members: list, invite or remove a thread by `threadId`, or leave. Invitees must run in the channel's runtime mode.",
+  description: "A channel's members: list, invite or remove a thread by `threadId`, or leave.",
   parameters: Schema.Struct({
     channel: ChannelId,
     action: Schema.Literals(["list", "invite", "remove", "leave"]),
     threadId: Schema.optional(ThreadId),
     environment: Schema.optional(EnvironmentId).annotate({
-      description: "The thread's linked environment, if not yours.",
+      description: "Its linked environment, if not yours.",
     }),
   }),
   success: Schema.Union([

@@ -116,6 +116,13 @@ export type ChannelReaction = typeof ChannelReaction.Type;
 
 const ChannelReactions = ForwardCompatibleArray(ChannelReaction);
 
+/**
+ * The thread a reply belongs to: its root, a message that is not itself a reply. One level only,
+ * so a reply to a reply names the same root.
+ */
+export const ChannelReplyTo = Schema.Struct({ id: ChannelMessageId, seq: ChannelMessageSeq });
+export type ChannelReplyTo = typeof ChannelReplyTo.Type;
+
 const ChannelMessageAmendment = Schema.Struct({
   /** Empty withdraws the message. */
   text: Schema.String,
@@ -141,8 +148,22 @@ export const ChannelMessage = Schema.Struct({
    * message does not (yet): they are shown and delivered only once they arrived.
    */
   attachmentsElsewhere: Schema.optionalKey(EnvironmentId),
+  /** Set on a reply: the root of its thread. A build without replies shows it as a plain message. */
+  replyTo: Schema.optionalKey(ChannelReplyTo),
 });
 export type ChannelMessage = typeof ChannelMessage.Type;
+
+/**
+ * Whether `is` names a watcher of a thread, given as its root then its replies: an author of one
+ * of them, or anyone one of them tags. Watching is derived from the messages, so it follows their
+ * amendments; a withdrawn message tags no one.
+ */
+export function channelThreadWatched(
+  thread: ReadonlyArray<Pick<ChannelMessage, "author" | "tags">>,
+  is: (participant: ChannelMessage["author"]) => boolean,
+): boolean {
+  return thread.some((message) => is(message.author) || message.tags.some(is));
+}
 
 /**
  * A message pinned to its channel, so what still needs resolving does not scroll away. Pins belong
@@ -163,6 +184,8 @@ export const ChannelMessagesPage = Schema.Struct({
   messages: ForwardCompatibleArray(ChannelMessage),
   /** Pass as `before` to `channels.history` for older messages; null when there are none. */
   before: Schema.NullOr(ChannelMessageSeq),
+  /** The roots of replies in `messages` that are not in it themselves; absent when none. */
+  roots: Schema.optionalKey(ForwardCompatibleArray(ChannelMessage)),
 });
 export type ChannelMessagesPage = typeof ChannelMessagesPage.Type;
 
@@ -195,6 +218,8 @@ const ChannelSnapshot = Schema.Struct({
 const ChannelMessagePosted = Schema.Struct({
   type: Schema.Literal("message.posted"),
   message: ChannelMessage,
+  /** With a reply: its root as it is now, which a client may not hold. */
+  root: Schema.optionalKey(ChannelMessage),
 });
 const ChannelMessageAmended = Schema.Struct({
   type: Schema.Literal("message.amended"),
@@ -293,6 +318,8 @@ export const ChannelPostInput = Schema.Struct({
   attachments: Schema.optionalKey(ChannelAttachments),
   /** Pins the new message to the channel. */
   pin: Schema.optionalKey(Schema.Boolean),
+  /** Posts a reply in the thread of this message (its root, when it is itself a reply). */
+  replyTo: Schema.optionalKey(ChannelMessageId),
 });
 export type ChannelPostInput = typeof ChannelPostInput.Type;
 
@@ -386,6 +413,8 @@ const ChannelSyncMessage = Schema.Struct({
   attachments: Schema.optionalKey(ChannelAttachments),
   /** The environment that holds the attachments' bytes; the receiver pulls them from the sender. */
   attachmentsOn: Schema.optionalKey(EnvironmentId),
+  /** A build without replies ignores it and keeps the message as a plain one. */
+  replyTo: Schema.optionalKey(ChannelReplyTo),
 });
 
 const ChannelSyncMember = Schema.Struct({
@@ -462,6 +491,8 @@ const channelSyncOpMembers = [
     createdAt: IsoDateTime,
     /** Stored on the sending mirror; the owner pulls the bytes from it. */
     attachments: Schema.optionalKey(ChannelAttachments),
+    /** The thread's root; an owner without replies (or that cannot place it) posts it plain. */
+    replyTo: Schema.optionalKey(ChannelMessageId),
   }),
   op("amend", {
     messageId: ChannelMessageId,

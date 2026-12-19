@@ -160,7 +160,7 @@ describe("WebPushReactor", () => {
     }).pipe(Effect.provide(layer), Effect.scoped),
   );
 
-  it.live("pushes an agent's mention of the user, also in a muted channel", () =>
+  it.live("pushes an agent's mention of the user, in a thread too, also in a muted channel", () =>
     Effect.gen(function* () {
       const { channels, readNext } = yield* setup;
       const created = yield* channels.create(
@@ -178,8 +178,14 @@ describe("WebPushReactor", () => {
         { channel, member: { environmentId, threadId: THREAD_ID } },
       );
       const agent = { kind: "agent" as const, environmentId, threadId: THREAD_ID };
-      yield* channels.post(agent, { channel, text: "No mention here." });
-      yield* channels.post(agent, { channel, text: "<@user> which branch?" });
+      const plain = yield* channels.post(agent, { channel, text: "No mention here." });
+      // A reply, even in a thread the user started, notifies only by a mention.
+      yield* channels.post(agent, { channel, text: "Still none.", replyTo: plain.message.id });
+      yield* channels.post(agent, {
+        channel,
+        text: "<@user> which branch?",
+        replyTo: plain.message.id,
+      });
       assert.deepStrictEqual(yield* readNext, {
         title: "#release",
         body: "@you which branch?",

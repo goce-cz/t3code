@@ -415,8 +415,14 @@ export const McpToolUseCase = Schema.Struct({
             channelId: Schema.String,
             name: Schema.String,
             members: Schema.Array(Schema.Struct({ threadId: Schema.String, title: Schema.String })),
-            /** `from` is "user" or a member's thread id. */
-            messages: Schema.Array(Schema.Struct({ from: Schema.String, text: Schema.String })),
+            /** `from` is "user" or a member's thread id; `replyTo` the seq of its thread's root. */
+            messages: Schema.Array(
+              Schema.Struct({
+                from: Schema.String,
+                text: Schema.String,
+                replyTo: Schema.optional(Schema.Number),
+              }),
+            ),
           }),
         ),
       }),
@@ -1376,9 +1382,14 @@ const channelDeliveryPrompt = (
   const environmentId = Contracts.EnvironmentId.make("environment-eval");
   const self = { environmentId, threadId: ThreadId.make(delivery.self) };
   const channels = delivery.channels.map((channel) => {
+    const idAt = (seq: number) =>
+      Contracts.ChannelMessageId.make(`channel-message:eval-${channel.name}-${seq}`);
     const messages = channel.messages.map((message, index): Contracts.ChannelMessage => ({
-      id: Contracts.ChannelMessageId.make(`channel-message:eval-${channel.name}-${index + 1}`),
+      id: idAt(index + 1),
       seq: index + 1,
+      ...(message.replyTo === undefined
+        ? {}
+        : { replyTo: { id: idAt(message.replyTo), seq: message.replyTo } }),
       author:
         message.from === "user"
           ? { kind: "user" }
@@ -1410,7 +1421,14 @@ const channelDeliveryPrompt = (
         })),
         formerMembers: [],
         messages,
+        threads: new Map(
+          messages.map((root) => [
+            root.id,
+            [root, ...messages.filter((message) => message.replyTo?.id === root.id)],
+          ]),
+        ),
         more: false,
+        awaitingFiles: new Map(),
         reactionsDeliveredId: 0,
         reactions: [],
       },

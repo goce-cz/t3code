@@ -12,7 +12,7 @@ import {
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 
-import { channelTextFor } from "../../../channels/channelMentions.ts";
+import { channelReplyTarget, channelTextFor } from "../../../channels/channelMentions.ts";
 import { exchange } from "../../../channels/ChannelSync.ts";
 import * as Channels from "../../../channels/ChannelService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
@@ -81,29 +81,42 @@ const handleOf = (participant: ChannelMessage["author"]) =>
       ? USER_HANDLE
       : participant.threadId;
 
-const toolMessage = (reader: ChannelMemberRef) => (message: ChannelMessage) => ({
-  id: message.id,
-  seq: message.seq,
-  from: handleOf(message.author),
-  at: message.createdAt,
-  text: channelTextFor(message.amendment?.text ?? message.text, reader),
-  ...(message.amendment === undefined ? {} : { amendedFrom: channelTextFor(message.text, reader) }),
-  ...(message.reactions === undefined || message.reactions.length === 0
-    ? {}
-    : {
-        reactions: Object.fromEntries(
-          message.reactions.map((reaction) => [reaction.kind, reaction.by.map(handleOf)]),
-        ),
-      }),
-  ...(message.attachments === undefined || message.amendment?.text === ""
-    ? {}
-    : {
-        attachments: message.attachments.map((attachment) => attachment.name),
-        ...(message.attachmentsElsewhere === undefined
-          ? {}
-          : { attachmentsElsewhere: true as const }),
-      }),
-});
+/**
+ * A message as a read returns it. `roots` holds the messages a reply's root may be among, so the
+ * reply names it as deliveries do: `[12] "first line"`.
+ */
+const toolMessage =
+  (reader: ChannelMemberRef, roots: ReadonlyMap<string, ChannelMessage>) =>
+  (message: ChannelMessage) => ({
+    id: message.id,
+    seq: message.seq,
+    from: handleOf(message.author),
+    at: message.createdAt,
+    text: channelTextFor(message.amendment?.text ?? message.text, reader),
+    ...(message.amendment === undefined
+      ? {}
+      : { amendedFrom: channelTextFor(message.text, reader) }),
+    ...(message.reactions === undefined || message.reactions.length === 0
+      ? {}
+      : {
+          reactions: Object.fromEntries(
+            message.reactions.map((reaction) => [reaction.kind, reaction.by.map(handleOf)]),
+          ),
+        }),
+    ...(message.attachments === undefined || message.amendment?.text === ""
+      ? {}
+      : {
+          attachments: message.attachments.map((attachment) => attachment.name),
+          ...(message.attachmentsElsewhere === undefined
+            ? {}
+            : { attachmentsElsewhere: true as const }),
+        }),
+    ...(message.replyTo === undefined
+      ? {}
+      : {
+          replyTo: channelReplyTarget(message, roots.get(message.replyTo.id), reader),
+        }),
+  });
 
 /** A pin as a read lists it: the message's seq, author and first line. */
 const toolPin = (reader: ChannelMemberRef) => (pin: ChannelPin) => {
@@ -186,7 +199,12 @@ const handlers = {
     Effect.gen(function* () {
       const { actor, channel, channels } = yield* context(input.channel);
       if (channel === undefined) return yield* invalid("Pass `channel`.");
-      const { text, react, unpin } = input;
+      const { text, react, unpin, replyTo } = input;
+      if (replyTo !== undefined && (text === undefined || input.amends !== undefined)) {
+        return yield* invalid(
+          "`replyTo` goes with the `text` of a new post; an amended message stays where it is.",
+        );
+      }
       // `pin: true` pins the message this call posts or amends; a seq pins an existing one.
       const pinSeq = typeof input.pin === "number" ? input.pin : undefined;
       const pinThis = input.pin === true;
@@ -225,7 +243,7 @@ const handlers = {
         return { messageId: amended.id, ...postNote(text, false) };
       }
       const posted = yield* channels
-        .post(actor, { channel, text, pin: pinThis })
+        .post(actor, { channel, text, pin: pinThis, replyTo })
         .pipe(Effect.mapError(channelFailure));
       return {
         messageId: posted.message.id,
@@ -251,13 +269,15 @@ const handlers = {
             })),
         };
       }
-      const unread = input.unread === true;
+      const thread = input.thread;
+      const unread = input.unread === true && thread === undefined;
       const page = yield* channels
-        .memberRead(member, { channel, unread, before: input.before })
+        .memberRead(member, { channel, unread, before: input.before, thread })
         .pipe(Effect.mapError(channelFailure));
       const newest = page.messages.at(-1)?.seq;
-      // Read means the messages entered this thread's context.
-      if (newest !== undefined && newest > page.lastReadSeq) {
+      // Read means the messages entered this thread's context; one thread skips the messages
+      // between its replies, so it moves no marker.
+      if (thread === undefined && newest !== undefined && newest > page.lastReadSeq) {
         yield* channels
           .advanceReadMarker({ channel, member, lastReadSeq: newest })
           .pipe(Effect.mapError(channelFailure));
@@ -269,7 +289,14 @@ const handlers = {
         members: toolMembers(member, page.members),
         ...toolFormerMembers(page),
         ...(page.pins.length === 0 ? {} : { pinned: page.pins.map(toolPin(member)) }),
-        messages: page.messages.map(toolMessage(member)),
+        messages: page.messages.map(
+          toolMessage(
+            member,
+            new Map(
+              [...page.messages, ...(page.roots ?? [])].map((message) => [message.id, message]),
+            ),
+          ),
+        ),
         ...(page.before === null || unread ? {} : { older: page.before }),
         ...(unread && page.more ? { more: true } : {}),
       };
