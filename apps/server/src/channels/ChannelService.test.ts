@@ -157,57 +157,68 @@ it.layer(layer)("ChannelService", (it) => {
     }),
   );
 
-  it.effect("holds delivery after 20 agent messages in a row until the user releases it", () =>
-    Effect.gen(function* () {
-      const channels = yield* Channels.ChannelService;
-      const created = yield* channels.create(agent("thread-full-a"), {
-        ownerEnvironmentId: environmentId,
-        name: "storm",
-        description: "",
-      });
-      const channel = { ownerEnvironmentId: environmentId, channelId: created.channelId };
-      yield* channels.inviteMember(agent("thread-full-a"), {
-        channel,
-        member: member("thread-full-b"),
-      });
-      const postAs = (threadId: string, count: number) =>
-        Effect.forEach(Array.from({ length: count }), () =>
-          channels.post(agent(threadId), { channel, text: "reply" }),
+  it.effect(
+    "holds delivery after 20 agent messages in a row until the user posts or releases it",
+    () =>
+      Effect.gen(function* () {
+        const channels = yield* Channels.ChannelService;
+        const created = yield* channels.create(agent("thread-full-a"), {
+          ownerEnvironmentId: environmentId,
+          name: "storm",
+          description: "",
+        });
+        const channel = { ownerEnvironmentId: environmentId, channelId: created.channelId };
+        yield* channels.inviteMember(agent("thread-full-a"), {
+          channel,
+          member: member("thread-full-b"),
+        });
+        const postAs = (threadId: string, count: number) =>
+          Effect.forEach(Array.from({ length: count }), () =>
+            channels.post(agent(threadId), { channel, text: "reply" }),
+          );
+
+        const subscribed = yield* Deferred.make<void>();
+        const holdEvents = yield* channels.subscribeChannel(channel).pipe(
+          Stream.tap(() => Deferred.succeed(subscribed, undefined)),
+          Stream.filter((event) => event.type === "hold.changed"),
+          Stream.take(2),
+          Stream.runCollect,
+          Effect.forkChild,
         );
+        yield* Deferred.await(subscribed);
 
-      const subscribed = yield* Deferred.make<void>();
-      const holdEvents = yield* channels.subscribeChannel(channel).pipe(
-        Stream.tap(() => Deferred.succeed(subscribed, undefined)),
-        Stream.filter((event) => event.type === "hold.changed"),
-        Stream.take(2),
-        Stream.runCollect,
-        Effect.forkChild,
-      );
-      yield* Deferred.await(subscribed);
+        const beforeReset = yield* postAs("thread-full-a", 19);
+        assert.isFalse(beforeReset.at(-1)?.deliveryHeld);
+        yield* channels.post(user, { channel, text: "Keep it short." });
+        // An outside app posts as the user, but counts like an agent: it could loop with them.
+        yield* channels.post(user, { channel, text: "On it.", via: "Claude Code" });
+        const afterReset = yield* postAs("thread-full-b", 18);
+        assert.isFalse(afterReset.at(-1)?.deliveryHeld);
+        const [tripped] = yield* postAs("thread-full-a", 1);
+        assert.isTrue(tripped?.deliveryHeld);
+        const [stillPosted] = yield* postAs("thread-full-b", 1);
+        assert.isTrue(stillPosted?.deliveryHeld);
+        assert.isTrue((yield* shellOf(channel)).deliveryHeld);
 
-      const beforeReset = yield* postAs("thread-full-a", 19);
-      assert.isFalse(beforeReset.at(-1)?.deliveryHeld);
-      yield* channels.post(user, { channel, text: "Keep it short." });
-      // An outside app posts as the user, but counts like an agent: it could loop with them.
-      yield* channels.post(user, { channel, text: "On it.", via: "Claude Code" });
-      const afterReset = yield* postAs("thread-full-b", 18);
-      assert.isFalse(afterReset.at(-1)?.deliveryHeld);
-      const [tripped] = yield* postAs("thread-full-a", 1);
-      assert.isTrue(tripped?.deliveryHeld);
-      const [stillPosted] = yield* postAs("thread-full-b", 1);
-      assert.isTrue(stillPosted?.deliveryHeld);
-      assert.isTrue((yield* shellOf(channel)).deliveryHeld);
-
-      yield* channels.releaseHold(channel);
-      assert.isFalse((yield* shellOf(channel)).deliveryHeld);
-      assert.deepStrictEqual(
-        [...(yield* Fiber.join(holdEvents))],
-        [
-          { type: "hold.changed", deliveryHeld: true },
-          { type: "hold.changed", deliveryHeld: false },
-        ],
-      );
-    }),
+        // An outside app's post leaves the hold; a message the user types releases it.
+        const viaApp = yield* channels.post(user, { channel, text: "Noted.", via: "Claude Code" });
+        assert.isTrue(viaApp.deliveryHeld);
+        const typed = yield* channels.post(user, { channel, text: "Stop, the lead sums up." });
+        assert.isFalse(typed.deliveryHeld);
+        assert.isFalse((yield* shellOf(channel)).deliveryHeld);
+        assert.deepStrictEqual(
+          [...(yield* Fiber.join(holdEvents))],
+          [
+            { type: "hold.changed", deliveryHeld: true },
+            { type: "hold.changed", deliveryHeld: false },
+          ],
+        );
+        // The button releases a channel held again without a word from the user.
+        yield* postAs("thread-full-a", 20);
+        assert.isTrue((yield* shellOf(channel)).deliveryHeld);
+        yield* channels.releaseHold(channel);
+        assert.isFalse((yield* shellOf(channel)).deliveryHeld);
+      }),
   );
 
   it.effect("keeps replies one level deep, sends their roots along and counts them", () =>

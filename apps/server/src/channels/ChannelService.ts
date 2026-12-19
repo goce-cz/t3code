@@ -1546,7 +1546,9 @@ const makeWithFilename = Effect.fn("ChannelService.make")(function* (
     const typedByUser = actor.kind === "user" && via === undefined;
     const wasHeld = row.deliveryHeld === 1;
     const consecutive = typedByUser ? 0 : row.consecutiveAgentMessages + 1;
-    const deliveryHeld = wasHeld || consecutive >= FUSE_AGENT_MESSAGES;
+    // What the user types into a held channel is their answer to the hold: it releases the channel,
+    // and the held messages go out with it, the user's last.
+    const deliveryHeld = !typedByUser && (wasHeld || consecutive >= FUSE_AGENT_MESSAGES);
     yield* sql`
       UPDATE channels
       SET last_seq = ${seq}, latest_message_at = ${createdAt},

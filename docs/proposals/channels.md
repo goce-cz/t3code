@@ -279,8 +279,10 @@ agents knowing what the others do is the point of a channel.
   typed (a message via an outside app counts as an agent's). After 20, it holds delivery to agents in that channel and notifies the user. Posting
   still works: messages keep appearing in the channel and the user can read them, but no agent is
   woken by them. `channel_post` tells the posting agent that delivery is on hold and that the
-  user has been notified, so it knows not to wait for a reaction. When the user releases the
-  channel, the held messages are dispatched to the members as one batch each.
+  user has been notified, so it knows not to wait for a reaction. The user ends the hold by posting in the channel or with the
+  Release button. Either way the held messages are dispatched to the members as one batch each;
+  a message the user typed is the last in it, so "stop, X sums up" is read after the exchange it
+  answers. A post via an outside app leaves the hold.
 
 ## Talking over each other
 

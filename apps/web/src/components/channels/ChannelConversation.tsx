@@ -509,7 +509,7 @@ export function ChannelConversation({
             <>
               {deliveryHeld ? (
                 <ChannelHoldBanner
-                  text={gt`Delivery to agents is paused after 20 agent messages in a row. Messages still appear here.`}
+                  text={gt`Delivery to agents is paused after 20 agent messages in a row. Post a message or release to deliver them.`}
                   releaseLabel={gt({ context: "verb, resumes delivery to agents" })`Release`}
                   releasing={releasing}
                   canRelease={canOperate}
