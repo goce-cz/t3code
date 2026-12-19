@@ -33,7 +33,14 @@ import {
 import { serializeComposerFileLink } from "@t3tools/shared/composerTrigger";
 import { projectScriptCwd } from "@t3tools/shared/projectScripts";
 import { useGT, useMessages } from "gt-react";
-import { ArrowUpIcon, AtSignIcon, PauseCircleIcon, ReplyIcon, UserPlusIcon } from "lucide-react";
+import {
+  ArchiveIcon,
+  ArrowUpIcon,
+  AtSignIcon,
+  PauseCircleIcon,
+  ReplyIcon,
+  UserPlusIcon,
+} from "lucide-react";
 import {
   useEffect,
   useId,
@@ -952,35 +959,42 @@ function ChannelInviteBanner(props: {
   );
 }
 
-/** The bar that says agents are not woken until the user releases the channel. */
-export function ChannelHoldBanner(props: {
-  readonly onRelease: () => void;
-  readonly releasing: boolean;
-  readonly canRelease: boolean;
-  readonly releaseLabel: string;
+/**
+ * A bar above the composer that names the channel's state and the one action that ends it, such as
+ * releasing held delivery or unarchiving.
+ */
+export function ChannelStateBanner(props: {
+  readonly kind: "held" | "archived";
+  readonly onAction: () => void;
+  readonly busy: boolean;
+  readonly canAct: boolean;
+  readonly actionLabel: string;
   readonly text: string;
 }) {
   return (
     <ComposerBanner.Attachment>
-      <ComposerBanner.Root variant="warning" density="comfortable">
+      <ComposerBanner.Root
+        variant={props.kind === "held" ? "warning" : "default"}
+        density="comfortable"
+      >
         <ComposerBanner.Row>
           <ComposerBanner.Icon>
-            <PauseCircleIcon />
+            {props.kind === "held" ? <PauseCircleIcon /> : <ArchiveIcon />}
           </ComposerBanner.Icon>
           <ComposerBanner.Content>
             <span className="min-w-0">{props.text}</span>
           </ComposerBanner.Content>
-          {props.canRelease ? (
+          {props.canAct ? (
             <ComposerBanner.Actions>
               <Button
                 type="button"
                 size="xs"
                 variant="outline"
-                disabled={props.releasing}
-                onClick={props.onRelease}
+                disabled={props.busy}
+                onClick={props.onAction}
               >
-                {props.releasing ? <Spinner size="sm" aria-hidden /> : null}
-                {props.releaseLabel}
+                {props.busy ? <Spinner size="sm" aria-hidden /> : null}
+                {props.actionLabel}
               </Button>
             </ComposerBanner.Actions>
           ) : null}

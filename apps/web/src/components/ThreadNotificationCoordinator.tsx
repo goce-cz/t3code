@@ -638,7 +638,7 @@ export function startThreadNotifications(
       );
       if (previous === undefined) continue;
       for (const { shell, added } of newChannelTags(previous, shells)) {
-        if (channelKey(shell) !== opened) fresh.push({ shell, added });
+        if (!shell.archived && channelKey(shell) !== opened) fresh.push({ shell, added });
       }
     }
     for (const environmentId of channelTags.keys()) {

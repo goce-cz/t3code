@@ -14,7 +14,6 @@ import type {
   ChannelMessage,
   ChannelMessageId,
   ChannelReactionKind,
-  ContextMenuItem,
   EnvironmentId,
   ScopedThreadRef,
 } from "@t3tools/contracts";
@@ -28,6 +27,8 @@ import { isElectron } from "../../env";
 import { useClientSettings } from "../../hooks/useSettings";
 import { readLocalApi } from "../../localApi";
 import {
+  type ChannelDialog,
+  channelDialogRequestAtom,
   channelEnvironment,
   channelExpandedThreadsAtom,
   useListedChannel,
@@ -42,28 +43,16 @@ import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
-import { ChannelComposer, type ChannelComposerHandle, ChannelHoldBanner } from "./ChannelComposer";
+import { ChannelComposer, type ChannelComposerHandle, ChannelStateBanner } from "./ChannelComposer";
 import { ChannelInfoDialog, ChannelMembersDialog, ChannelTextDialog } from "./ChannelDialogs";
-import { clearChannelDraft, readChannelDraft, updateChannelDraft } from "./channelDraftStore";
+import { readChannelDraft, updateChannelDraft } from "./channelDraftStore";
+import { useChannelActions } from "./channelActions";
 import { channelImagePreviewKey } from "./ChannelMessageAttachments";
 import { ChannelMessageList, type ChannelMessageReveal } from "./ChannelMessageList";
 import { ChannelPinnedBar } from "./ChannelPinnedBar";
 import { openChannelMemberThread } from "./channelNavigation";
 import { channelReadAloudScope, useChannelReading } from "./channelReadAloud";
 import { ChannelPanelToggle, useChannelPanel } from "./ChannelPanelToggle";
-
-type ChannelMenuId =
-  | "members"
-  | "mute"
-  | "unmute"
-  | "rename"
-  | "description"
-  | "info"
-  | "archive"
-  | "unarchive"
-  | "delete";
-
-type ChannelDialog = "members" | "rename" | "description" | "info";
 
 function ChannelNotice(props: { readonly children: React.ReactNode }) {
   return (
@@ -100,15 +89,12 @@ export function ChannelConversation({
   const view = useAtomValue(channelEnvironment.view(environmentId, channelId));
   const environments = useAtomValue(environmentSummaries.environmentsAtom);
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
-  const confirmArchive = useClientSettings((settings) => settings.confirmThreadArchive);
   const canOperate = useAtomValue(channelEnvironment.post.permissionAtom(environmentId));
   const markRead = useAtomCommand(channelEnvironment.markRead, { reportFailure: false });
   const history = useAtomCommand(channelEnvironment.history, { reportFailure: false });
   const releaseHold = useAtomCommand(channelEnvironment.releaseHold, { reportFailure: false });
-  const setMuted = useAtomCommand(channelEnvironment.setMuted, { reportFailure: false });
-  const setArchived = useAtomCommand(channelEnvironment.setArchived, { reportFailure: false });
   const update = useAtomCommand(channelEnvironment.update, { reportFailure: false });
-  const remove = useAtomCommand(channelEnvironment.delete, { reportFailure: false });
+  const channelActions = useChannelActions();
   const react = useAtomCommand(channelEnvironment.react, { reportFailure: false });
   const pinMessage = useAtomCommand(channelEnvironment.pinMessage, { reportFailure: false });
   const [reveal, setReveal] = useState<ChannelMessageReveal | null>(null);
@@ -131,9 +117,22 @@ export function ChannelConversation({
   };
   const revealNonce = useRef(0);
   const composerRef = useRef<ChannelComposerHandle>(null);
-  const [dialog, setDialog] = useState<ChannelDialog | null>(null);
+  const [ownDialog, setOwnDialog] = useState<ChannelDialog | null>(null);
+  const dialogRequest = useAtomValue(channelDialogRequestAtom);
+  const dialog =
+    ownDialog ??
+    (placement.kind === "page" &&
+    dialogRequest?.environmentId === environmentId &&
+    dialogRequest.channelId === channelId
+      ? dialogRequest.dialog
+      : null);
+  const setDialog = (next: ChannelDialog | null) => {
+    setOwnDialog(next);
+    if (next === null && dialogRequest !== null) registry.set(channelDialogRequestAtom, null);
+  };
   const [atEnd, setAtEnd] = useState(true);
   const [releasing, setReleasing] = useState(false);
+  const [unarchiving, setUnarchiving] = useState(false);
   const sent = useRef({ seq: 0, at: 0 });
   const readAloudScope = channelReadAloudScope(environmentId, channelId);
   const reading = useChannelReading(readAloudScope);
@@ -237,116 +236,30 @@ export function ChannelConversation({
   // Members are the agents; the user is always in the channel too.
   const memberCount = (state === null ? channel.memberCount : members.length) + 1;
   const deliveryHeld = state?.deliveryHeld ?? channel.deliveryHeld;
+  const writable = canOperate && !channel.archived;
   const environmentLabel =
     environments.find((environment) => environment.environmentId === environmentId)
       ?.environmentLabel ?? environmentId;
-
-  const runMenu = async (action: ChannelMenuId) => {
-    const api = readLocalApi();
-    switch (action) {
-      case "members":
-      case "rename":
-      case "description":
-      case "info":
-        setDialog(action);
-        return;
-      case "mute":
-      case "unmute": {
-        const result = await setMuted({
-          environmentId,
-          input: { channel: ref, muted: action === "mute" },
-        });
-        if (result._tag === "Failure") failureToast(gt`Could not change notifications`, result);
-        return;
-      }
-      case "archive":
-      case "unarchive": {
-        if (action === "archive" && confirmArchive && api) {
-          const confirmed = await settlePromise(() =>
-            api.dialogs.confirm(gt`Archive channel "${{ name: channel.name }}"?`),
-          );
-          if (confirmed._tag === "Failure" || !confirmed.value) return;
-        }
-        const result = await setArchived({
-          environmentId,
-          input: { channel: ref, archived: action === "archive" },
-        });
-        if (result._tag === "Failure") {
-          failureToast(
-            action === "archive"
-              ? gt`Could not archive the channel`
-              : gt`Could not unarchive the channel`,
-            result,
-          );
-        }
-        return;
-      }
-      case "delete": {
-        // It deletes the messages for everyone, so it always asks, whatever the thread setting says.
-        if (!api) return;
-        const confirmed = await settlePromise(() =>
-          api.dialogs.confirm(
-            [
-              gt`Delete channel "${{ name: channel.name }}"?`,
-              gt`This permanently deletes its messages for everyone in it.`,
-            ].join("\n"),
-            { variant: "destructive" },
-          ),
-        );
-        if (confirmed._tag === "Failure" || !confirmed.value) return;
-        const result = await remove({ environmentId, input: { channel: ref } });
-        if (result._tag === "Failure") {
-          failureToast(gt`Could not delete the channel`, result);
-          return;
-        }
-        clearChannelDraft(environmentId, channelId);
-        if (placement.kind === "panel") placement.onClose();
-        else void navigate({ to: "/" });
-        return;
-      }
-    }
-  };
 
   const openMenu = (event: MouseEvent<HTMLButtonElement>) => {
     const api = readLocalApi();
     if (!api) return;
     const rect = event.currentTarget.getBoundingClientRect();
-    const items: ContextMenuItem<ChannelMenuId>[] = [
-      { id: "members", label: gt`Members…`, icon: "user-plus" },
-      {
-        id: channel.muted ? "unmute" : "mute",
-        label: channel.muted ? gt`Unmute channel` : gt`Mute channel`,
-        ...(channel.muted ? {} : { detail: gt`Mentions still notify` }),
-        icon: channel.muted ? "bell" : "bell-off",
-        disabled: !canOperate,
-      },
-      { id: "rename", label: gt`Rename channel`, icon: "pencil", disabled: !canOperate },
-      {
-        id: "description",
-        label: gt`Edit description`,
-        icon: "text-align-start",
-        disabled: !canOperate,
-      },
-      { id: "info", label: gt`Channel info`, icon: "settings" },
-      {
-        id: channel.archived ? "unarchive" : "archive",
-        label: channel.archived ? gt`Unarchive channel` : gt`Archive channel`,
-        icon: "archive",
-        separatorBefore: true,
-        disabled: !canOperate,
-      },
-      {
-        id: "delete",
-        label: gt`Delete channel`,
-        icon: "trash",
-        destructive: true,
-        disabled: !canOperate,
-      },
-    ];
     void settlePromise(() =>
-      api.contextMenu.show(items, { x: rect.left, y: rect.bottom + 4 }, contextMenuSourceOf(event)),
+      api.contextMenu.show(
+        channelActions.menuItems(channel),
+        { x: rect.left, y: rect.bottom + 4 },
+        contextMenuSourceOf(event),
+      ),
     ).then((clicked) => {
-      if (clicked._tag === "Success" && clicked.value !== null) void runMenu(clicked.value);
+      if (clicked._tag !== "Success" || clicked.value === null) return;
+      void channelActions.run(channel, clicked.value, {
+        openDialog: setDialog,
+        onDeleted: () => {
+          if (placement.kind === "panel") placement.onClose();
+          else void navigate({ to: "/" });
+        },
+      });
     });
   };
 
@@ -359,6 +272,12 @@ export function ChannelConversation({
     return (
       thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt`Could not save the change.`
     );
+  };
+
+  const unarchive = async () => {
+    setUnarchiving(true);
+    await channelActions.run(channel, "unarchive");
+    setUnarchiving(false);
   };
 
   const release = async () => {
@@ -547,7 +466,7 @@ export function ChannelConversation({
             formerMembers={state.formerMembers}
             timestampFormat={timestampFormat}
             deliveryHeld={deliveryHeld}
-            canReact={canOperate}
+            canReact={writable}
             onReact={onReact}
             pinnedIds={new Set(state.pins.map((pin) => pin.message.id))}
             onPin={onPin}
@@ -558,7 +477,7 @@ export function ChannelConversation({
             onAtEndChange={setAtEnd}
             onOpenMember={openMember}
             onCite={
-              canOperate
+              writable
                 ? (citation, anchor, message) =>
                     composerRef.current?.cite(citation, anchor, message) ?? false
                 : undefined
@@ -580,19 +499,35 @@ export function ChannelConversation({
           setReplyingTo(null);
           setExpanded(rootId, true);
         }}
-        blocked={canOperate ? null : gt`This connection cannot post in channels.`}
+        blocked={
+          !canOperate
+            ? gt`This connection cannot post in channels.`
+            : channel.archived
+              ? gt`This channel is archived.`
+              : null
+        }
         handleRef={composerRef}
         onOpenCitation={(messageId, seq) => void revealQuoted(seq, messageId)}
         banner={
-          deliveryHeld || reading ? (
+          channel.archived || deliveryHeld || reading ? (
             <>
-              {deliveryHeld ? (
-                <ChannelHoldBanner
+              {channel.archived ? (
+                <ChannelStateBanner
+                  kind="archived"
+                  text={gt`This channel is archived. Unarchive it to post again.`}
+                  actionLabel={gt`Unarchive`}
+                  busy={unarchiving}
+                  canAct={canOperate}
+                  onAction={() => void unarchive()}
+                />
+              ) : deliveryHeld ? (
+                <ChannelStateBanner
+                  kind="held"
                   text={gt`Delivery to agents is paused after 20 agent messages in a row. Post a message or release to deliver them.`}
-                  releaseLabel={gt({ context: "verb, resumes delivery to agents" })`Release`}
-                  releasing={releasing}
-                  canRelease={canOperate}
-                  onRelease={() => void release()}
+                  actionLabel={gt({ context: "verb, resumes delivery to agents" })`Release`}
+                  busy={releasing}
+                  canAct={canOperate}
+                  onAction={() => void release()}
                 />
               ) : null}
               <ReadAloudBar scope={readAloudScope} />
