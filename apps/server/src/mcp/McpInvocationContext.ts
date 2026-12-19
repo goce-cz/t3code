@@ -241,6 +241,13 @@ export const hiddenWithoutBackgroundWait = (): boolean => {
   );
 };
 
+/** `McpSchema.EnabledWhen` for tools threads and outside apps use, but not a linked environment. */
+export const hiddenFromLinkedClients = (): boolean => {
+  const fiber = Fiber.getCurrent();
+  const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
+  return scope?.client?.linked !== true;
+};
+
 /** `McpSchema.EnabledWhen` for tools only a client outside a thread drives, such as the CLI. */
 export const hiddenFromThreads = (): boolean => {
   const fiber = Fiber.getCurrent();

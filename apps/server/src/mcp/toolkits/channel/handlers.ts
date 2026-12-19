@@ -1,13 +1,16 @@
 import {
   type ChannelError,
   ChannelId,
+  isRuntimeModeAbove,
   type ChannelMember,
   type ChannelMemberRef,
   type ChannelMessage,
   type ChannelParticipant,
   type ChannelPin,
   type ChannelRef,
+  type ChannelShell,
   OrchestratorMcpFailure,
+  type RuntimeMode,
   UnknownUnionMember,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
@@ -42,16 +45,15 @@ const invalid = (message: string) =>
   new OrchestratorMcpFailure({ code: "invalid_request", message });
 
 /**
- * The calling thread as a channel member, and the channel it names. Channel ids are unique across
- * environments, so this server finds a channel it mirrors from a linked owner by id as well.
+ * The channel `channelId` names: its id, the bare uuid, or `#name` among `named`. Channel ids are
+ * unique across environments, so this server finds a channel it mirrors from a linked owner by id.
  */
-const context = Effect.fn("mcp.channelContext")(function* (channelId?: ChannelId) {
-  const scope = yield* McpInvocationContext.requireThreadScope(
-    yield* McpInvocationContext.McpInvocationContext,
-    "Channels",
-  );
-  const member = { environmentId: scope.environmentId, threadId: scope.thread.threadId };
-  const channels = yield* Channels.ChannelService;
+const channelNamed = Effect.fn("mcp.channelNamed")(function* (
+  environmentId: ChannelRef["ownerEnvironmentId"],
+  channelId: ChannelId | undefined,
+  named: Effect.Effect<ReadonlyArray<ChannelShell>, OrchestratorMcpFailure>,
+  notFound: (name: string, count: number) => string,
+) {
   // Agents name a channel the way its header shows it: the id, the bare uuid, or `#name`.
   let id: string | undefined = channelId;
   if (id !== undefined && !id.startsWith("channel:")) {
@@ -59,31 +61,82 @@ const context = Effect.fn("mcp.channelContext")(function* (channelId?: ChannelId
       id = `channel:${id}`;
     } else {
       const name = id.replace(/^#/, "").toLowerCase();
-      const named = (yield* channels
-        .memberChannels(member)
-        .pipe(Effect.mapError(channelFailure))).filter(
-        ({ shell }) => shell.name.toLowerCase() === name,
-      );
-      if (named.length !== 1) {
-        return yield* invalid(
-          named.length === 0
-            ? `You are in no channel named ${name}. A member can invite you; otherwise pass the id, \`channel:<uuid>\`.`
-            : `Several of your channels are named ${name}. Pass the id, \`channel:<uuid>\`.`,
-        );
-      }
-      id = named[0]!.shell.channelId;
+      const matches = (yield* named).filter((shell) => shell.name.toLowerCase() === name);
+      if (matches.length !== 1) return yield* invalid(notFound(name, matches.length));
+      id = matches[0]!.channelId;
     }
   }
-  const channel: ChannelRef | undefined =
-    id === undefined
-      ? undefined
-      : { ownerEnvironmentId: scope.environmentId, channelId: ChannelId.make(id) };
+  return id === undefined
+    ? undefined
+    : ({ ownerEnvironmentId: environmentId, channelId: ChannelId.make(id) } satisfies ChannelRef);
+});
+
+/** The calling thread as a channel member, and the channel it names. */
+const context = Effect.fn("mcp.channelContext")(function* (channelId?: ChannelId) {
+  const scope = yield* McpInvocationContext.requireThreadScope(
+    yield* McpInvocationContext.McpInvocationContext,
+    "Channels",
+  );
+  const member = { environmentId: scope.environmentId, threadId: scope.thread.threadId };
+  const channels = yield* Channels.ChannelService;
+  const channel = yield* channelNamed(
+    scope.environmentId,
+    channelId,
+    channels.memberChannels(member).pipe(
+      Effect.map((joined) => joined.map(({ shell }) => shell)),
+      Effect.mapError(channelFailure),
+    ),
+    (name, count) =>
+      count === 0
+        ? `You are in no channel named ${name}. A member can invite you; otherwise pass the id, \`channel:<uuid>\`.`
+        : `Several of your channels are named ${name}. Pass the id, \`channel:<uuid>\`.`,
+  );
   return {
     scope,
     member,
     actor: { kind: "agent", ...member } satisfies ChannelParticipant,
     channel,
     channels,
+    via: undefined,
+  };
+});
+
+/** An OAuth client's registered name, which a model calling the tool cannot choose. */
+const viaOf = (client: McpInvocationContext.McpClientCaller | undefined) => {
+  const name = client?.label.replace(/\s+/g, " ").trim() ?? "";
+  return name === "" || name === "MCP client" ? "an outside app" : name;
+};
+
+/**
+ * An outside client reads and posts as the user who approved it, in every channel here that is
+ * not archived. A linked environment takes part through sync instead.
+ */
+const appContext = Effect.fn("mcp.channelAppContext")(function* (channelId?: ChannelId) {
+  const scope = yield* McpInvocationContext.McpInvocationContext;
+  if (scope.client?.linked === true) {
+    return yield* new OrchestratorMcpFailure({
+      code: "capability_denied",
+      message: "A linked environment shares channels through t3_channel_sync.",
+    });
+  }
+  const channels = yield* Channels.ChannelService;
+  const open = channels.list().pipe(
+    Effect.map((shells) => shells.filter((shell) => !shell.archived)),
+    Effect.mapError(channelFailure),
+  );
+  const channel = yield* channelNamed(scope.environmentId, channelId, open, (name, count) =>
+    count === 0
+      ? `No channel is named ${name}. Read without \`channel\` to list them.`
+      : `Several channels are named ${name}. Pass the id, \`channel:<uuid>\`.`,
+  );
+  return {
+    scope,
+    member: undefined,
+    actor: { kind: "user" } satisfies ChannelParticipant,
+    channel,
+    channels,
+    open,
+    via: viaOf(scope.client),
   };
 });
 
@@ -111,7 +164,7 @@ const handleOf = (participant: ChannelMessage["author"]) =>
  * reply names it as deliveries do: `[12] "first line"`.
  */
 const toolMessage =
-  (reader: ChannelMemberRef, roots: ReadonlyMap<string, ChannelMessage>) =>
+  (reader: ChannelMemberRef | undefined, roots: ReadonlyMap<string, ChannelMessage>) =>
   (message: ChannelMessage) => ({
     id: message.id,
     seq: message.seq,
@@ -141,10 +194,11 @@ const toolMessage =
       : {
           replyTo: channelReplyTarget(message, roots.get(message.replyTo.id), reader),
         }),
+    ...(message.via === undefined ? {} : { via: message.via }),
   });
 
 /** A pin as a read lists it: the message's seq, author and first line. */
-const toolPin = (reader: ChannelMemberRef) => (pin: ChannelPin) => {
+const toolPin = (reader: ChannelMemberRef | undefined) => (pin: ChannelPin) => {
   const line = channelTextFor(pin.message.amendment?.text ?? pin.message.text, reader)
     .trim()
     .split("\n", 1)[0]!;
@@ -155,11 +209,11 @@ const toolPin = (reader: ChannelMemberRef) => (pin: ChannelPin) => {
   };
 };
 
-const toolMembers = (reader: ChannelMemberRef, members: ReadonlyArray<ChannelMember>) =>
+const toolMembers = (reader: ChannelMemberRef | undefined, members: ReadonlyArray<ChannelMember>) =>
   members.map(({ threadId, title }) => ({
     threadId,
     title,
-    ...(threadId === reader.threadId ? { you: true as const } : {}),
+    ...(threadId === reader?.threadId ? { you: true as const } : {}),
   }));
 
 /** Former members who wrote or reacted in `messages`, so their ids still have names. */
@@ -204,6 +258,49 @@ const postNote = (text: string, deliveryHeld: boolean, pending = false) => {
   return notes.length === 0 ? {} : { note: notes.join(" ") };
 };
 
+/** A read page as `t3_channel_read` returns it; `reader` is undefined for an outside app. */
+const toolPage = (
+  channel: ChannelRef,
+  reader: ChannelMemberRef | undefined,
+  page: Channels.MemberReadPage,
+  unread: boolean,
+) => ({
+  channelId: channel.channelId,
+  name: page.name,
+  description: page.description,
+  members: toolMembers(reader, page.members),
+  ...toolFormerMembers(page),
+  ...(page.pins.length === 0 ? {} : { pinned: page.pins.map(toolPin(reader)) }),
+  messages: page.messages.map(
+    toolMessage(
+      reader,
+      new Map([...page.messages, ...(page.roots ?? [])].map((message) => [message.id, message])),
+    ),
+  ),
+  ...(page.before === null || unread ? {} : { older: page.before }),
+  ...(unread && page.more ? { more: true } : {}),
+});
+
+/**
+ * An outside app's post reaches every agent in the channel, so like `t3_thread_send` it may not
+ * reach agents running in broader modes than the app was approved for.
+ */
+const assertChannelWithinLimits = Effect.fn("mcp.channelWithinLimits")(function* (
+  channels: Channels.ChannelService["Service"],
+  channel: ChannelRef,
+  runtimeMode: RuntimeMode,
+) {
+  const shell = (yield* channels.list().pipe(Effect.mapError(channelFailure))).find(
+    (candidate) => candidate.channelId === channel.channelId,
+  );
+  if (shell !== undefined && isRuntimeModeAbove(shell.permissionLevel, runtimeMode)) {
+    return yield* new OrchestratorMcpFailure({
+      code: "runtime_mode_escalation_denied",
+      message: `#${shell.name} is for ${shell.permissionLevel} threads, above this app's ${runtimeMode} access, so it cannot post there.`,
+    });
+  }
+});
+
 const handlers = {
   t3_channel_create: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
@@ -220,10 +317,21 @@ const handlers = {
       return { channelId: shell.channelId, name: shell.name };
     }),
   ),
-  t3_channel_post: McpToolAccess.actsAsCaller((input) =>
+  t3_channel_post: McpToolAccess.actsAsCallerOrClient((input, caller) =>
     Effect.gen(function* () {
-      const { actor, channel, channels } = yield* context(input.channel);
+      const outside = caller.scope.thread === undefined;
+      if (outside) {
+        if (input.react !== undefined || typeof input.pin === "number" || input.unpin !== undefined)
+          return yield* invalid(
+            "An outside app only posts and amends its own messages: pass `text`, with `replyTo`, `amends` or `pin: true`. Reactions and pinning other messages are not available to it.",
+          );
+        if (input.text === undefined) return yield* invalid("Pass `text`.");
+      }
+      const { actor, channel, channels, via } = outside
+        ? yield* appContext(input.channel)
+        : yield* context(input.channel);
       if (channel === undefined) return yield* invalid("Pass `channel`.");
+      if (outside) yield* assertChannelWithinLimits(channels, channel, caller.limits.runtimeMode);
       const { text, react, unpin, replyTo } = input;
       if (replyTo !== undefined && (text === undefined || input.amends !== undefined)) {
         return yield* invalid(
@@ -270,7 +378,7 @@ const handlers = {
       }
       if (input.amends !== undefined) {
         const amended = yield* channels
-          .amend(actor, { channel, messageId: input.amends, text })
+          .amend(actor, { channel, messageId: input.amends, text, via })
           .pipe(Effect.mapError(channelFailure));
         if (pinThis) {
           yield* channels
@@ -280,7 +388,7 @@ const handlers = {
         return { messageId: amended.id, ...postNote(text, false) };
       }
       const posted = yield* channels
-        .post(actor, { channel, text, pin: pinThis, replyTo })
+        .post(actor, { channel, text, pin: pinThis, replyTo, via })
         .pipe(Effect.mapError(channelFailure));
       return {
         messageId: posted.message.id,
@@ -288,8 +396,31 @@ const handlers = {
       };
     }),
   ),
-  t3_channel_read: McpToolAccess.readsAsCaller((input) =>
+  t3_channel_read: McpToolAccess.reads((input) =>
     Effect.gen(function* () {
+      if ((yield* McpInvocationContext.McpInvocationContext).thread === undefined) {
+        const { channel, channels, open } = yield* appContext(input.channel);
+        if (channel === undefined) {
+          return {
+            channels: (yield* open).map((shell) => ({
+              channelId: shell.channelId,
+              name: shell.name,
+              description: shell.description,
+              ...(shell.deliveryHeld ? { deliveryHeld: true } : {}),
+            })),
+          };
+        }
+        if (input.unread === true) {
+          return yield* invalid(
+            "`unread` follows a member's read marker, and an outside app has none. Read the newest messages, or page back with `before`.",
+          );
+        }
+        // Moves no read marker: the user has not seen what an app read for them.
+        const page = yield* channels
+          .memberRead(undefined, { channel, before: input.before, thread: input.thread })
+          .pipe(Effect.mapError(channelFailure));
+        return toolPage(channel, undefined, page, false);
+      }
       const { member, channel, channels } = yield* context(input.channel);
       if (channel === undefined) {
         const joined = yield* channels.memberChannels(member).pipe(Effect.mapError(channelFailure));
@@ -319,24 +450,7 @@ const handlers = {
           .advanceReadMarker({ channel, member, lastReadSeq: newest })
           .pipe(Effect.mapError(channelFailure));
       }
-      return {
-        channelId: channel.channelId,
-        name: page.name,
-        description: page.description,
-        members: toolMembers(member, page.members),
-        ...toolFormerMembers(page),
-        ...(page.pins.length === 0 ? {} : { pinned: page.pins.map(toolPin(member)) }),
-        messages: page.messages.map(
-          toolMessage(
-            member,
-            new Map(
-              [...page.messages, ...(page.roots ?? [])].map((message) => [message.id, message]),
-            ),
-          ),
-        ),
-        ...(page.before === null || unread ? {} : { older: page.before }),
-        ...(unread && page.more ? { more: true } : {}),
-      };
+      return toolPage(channel, member, page, unread);
     }),
   ),
   t3_channel_members: McpToolAccess.actsAsCaller((input) =>

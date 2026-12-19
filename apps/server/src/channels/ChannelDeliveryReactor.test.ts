@@ -373,6 +373,11 @@ it.layer(layer)("ChannelDeliveryReactor", (it) => {
         text: "one",
       });
       yield* second.channels.post(user, { channel: second.channel, text: "two" });
+      yield* second.channels.post(user, {
+        channel: second.channel,
+        text: "four",
+        via: "Claude Code",
+      });
       yield* first.channels.post(agent("batch-a"), {
         channel: first.channel,
         text: "three",
@@ -396,13 +401,13 @@ it.layer(layer)("ChannelDeliveryReactor", (it) => {
       assert.match(
         text,
         new RegExp(
-          `#room-batch-c \\(${second.channel.channelId}\\)\\nMembers: [^\\n]+\\n\\[1\\] the user: two\\n`,
+          `#room-batch-c \\(${second.channel.channelId}\\)\\nMembers: [^\\n]+\\n\\[1\\] the user: two\\n\\[2\\] the user \\(via Claude Code\\): four\\n`,
         ),
       );
       assert.include(text, "Reply in the channel if a message is for you");
       assert.deepStrictEqual(
         [yield* first.markerOf("batch-b"), yield* second.markerOf("batch-b")],
-        [2, 1],
+        [2, 2],
       );
     }),
   );

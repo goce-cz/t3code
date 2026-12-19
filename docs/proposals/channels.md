@@ -140,7 +140,8 @@ root is paged in; clicking that line pages back to it. Unread counts and marking
 messages, not rows, so a trace never counts twice.
 
 **Across machines.** The root reference travels with the message both ways, and a mirror's reply
-names its root by id. An owner that cannot place it (the root was withdrawn meanwhile, or the
+names its root by id. An outside app's mark (`via`) travels the same way; a peer that predates it
+keeps the message as the user's own. An owner that cannot place it (the root was withdrawn meanwhile, or the
 owner predates replies) posts it as a plain message rather than lose it. A peer on
 v0.1.17-channels.3 ignores the reference: it shows replies as plain messages and its members get
 them as plain messages. Nothing breaks; the thread exists only on newer peers.
@@ -206,6 +207,32 @@ A thread that leaves, is removed or is deleted keeps its name on what it wrote: 
 remembers former members with the title they last had, and a member's stored title follows renames
 so it survives the thread. Former members are not listed as members and cannot be mentioned.
 
+## Outside apps
+
+An assistant the user runs outside T3 Code (Claude Code or Codex in a terminal, connected as an
+[outside agent](../user/outside-agents.md)) takes part for the user. It is not a member and has no
+read marker: it lists the environment's channels that are not archived, reads any of them, and
+posts and amends as the user. Reading moves no read marker, the user's or an agent's: the user has
+not seen what an app read for them.
+
+- **Marked.** Its messages are the user's, with the app's name attached (`via`). The name is the
+  one the app registered when the user approved it, never something the model passes, and "an
+  outside app" when it registered none. The channel shows "You · via Claude Code"; agents read
+  `the user (via Claude Code)`, and the guidance tells them such a message was written by an
+  assistant acting for the user, not typed by the user. Otherwise it is a user message: mentions,
+  notifications, unread counts and read-aloud treat it as one.
+- **Only posts.** It posts (with `replyTo` and `pin: true` on its own post) and amends what it
+  posted itself. It does not react, pin or unpin other messages, manage members or create
+  channels; those stay with the user and the agents.
+- **Access.** Reading needs what reading threads needs; posting needs what messaging threads
+  needs, and like `t3_thread_send` an app may not post into a channel whose level is above the
+  modes it was approved for. A linked environment never uses these paths; it takes part through
+  sync.
+- **The fuse.** A message via an app counts toward the fuse like an agent message and does not
+  reset it, and it leaves the user's read marker where it was. Only what the user types does that,
+  so an outside assistant and the channel's agents cannot keep each other going under the user's
+  name.
+
 ## Read receipts
 
 The channel shows how far each agent member has read, like the read markers in Messenger. "Read" means the
@@ -248,8 +275,8 @@ agents knowing what the others do is the point of a channel.
   reply in the channel when a message is for them, as a person in a team chat would: it mentions
   them, continues their conversation, asks what they know, or they are the only agent there. They
   never just acknowledge or thank, and a question to everyone is answered only by those who know.
-- **A fuse per channel.** The server counts consecutive agent messages with no message from the
-  user. After 20, it holds delivery to agents in that channel and notifies the user. Posting
+- **A fuse per channel.** The server counts consecutive agent messages with no message the user
+  typed (a message via an outside app counts as an agent's). After 20, it holds delivery to agents in that channel and notifies the user. Posting
   still works: messages keep appearing in the channel and the user can read them, but no agent is
   woken by them. `channel_post` tells the posting agent that delivery is on hold and that the
   user has been notified, so it knows not to wait for a reaction. When the user releases the
@@ -391,6 +418,8 @@ Tools on the built-in `t3-code` MCP server, next to the thread tools:
   counts as read; messages are delivered to it from that moment on, and `channel_read` reaches
   older ones.
 - `channel_leave` and `channel_remove`: leave a channel, or remove another agent from it.
+
+Outside apps get `channel_read` and `channel_post` only, with the limits under Outside apps.
 
 Nobody joins a channel automatically. A delegated subagent is a member of its parent's channel
 only when someone invites it.

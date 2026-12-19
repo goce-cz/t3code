@@ -107,6 +107,16 @@ const nameOf = (
     : `${JSON.stringify(title)} <@${participant.threadId}>`;
 };
 
+/** A message's author as a delivery names it; an outside app's post reads `the user (via …)`. */
+const authorOf = (
+  message: ChannelMessage,
+  reader: ChannelMemberRef,
+  members: ReadonlyArray<Pick<ChannelMember, "threadId" | "title">>,
+) => {
+  const name = nameOf(message.author, reader, members);
+  return message.via === undefined ? name : `${name} (via ${message.via})`;
+};
+
 /** Attachments the message carries for a reader: none once withdrawn. */
 const attachmentsOf = (message: ChannelMessage): ReadonlyArray<ChatAttachment> =>
   message.amendment?.text === "" ? [] : (message.attachments ?? []);
@@ -218,7 +228,7 @@ export function channelDeliveryText(
       const attached = attachmentsLine(message, delivered);
       const body = attached === null ? text : text === "" ? attached : `${text}\n${attached}`;
       const reply = channelReplyAnnotation(message, rootIn(pending.threads, message), member);
-      return `[${message.seq}] ${nameOf(message.author, member, named)}${reply}: ${indent(channelTextFor(body, member))}`;
+      return `[${message.seq}] ${authorOf(message, member, named)}${reply}: ${indent(channelTextFor(body, member))}`;
     };
     const delivered = (message: ChannelMessage) => {
       const thread = context?.get(message.id);

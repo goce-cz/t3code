@@ -17,8 +17,8 @@ import * as ChannelService from "../../../channels/ChannelService.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
-// Channel tools act as the calling thread, so outside clients never see them. Delegated
-// subagents do: they take part once someone invites them.
+// Channel tools act as the calling thread. Outside clients see only read and post, which act for
+// the user. Delegated subagents see them all: they take part once someone invites them.
 const dependencies = [
   McpInvocationContext.McpInvocationContext,
   ThreadManagementService.ThreadManagementService,
@@ -55,6 +55,8 @@ const ChannelToolMessage = Schema.Struct({
   attachmentsElsewhere: Schema.optional(Schema.Literal(true)),
   /** A reply: its thread's root, as `[seq] "first line"`. */
   replyTo: Schema.optional(Schema.String),
+  /** On a message from "user": the app whose assistant posted it for the user. */
+  via: Schema.optional(Schema.String),
 });
 
 const CreateTool = Tool.make("t3_channel_create", {
@@ -111,7 +113,7 @@ const PostTool = Tool.make("t3_channel_post", {
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, false)
   .annotate(Tool.OpenWorld, false)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromLinkedClients);
 
 const ReadTool = Tool.make("t3_channel_read", {
   description:
@@ -129,8 +131,8 @@ const ReadTool = Tool.make("t3_channel_read", {
           channelId: ChannelId,
           name: Schema.String,
           description: Schema.String,
-          unread: NonNegativeInt,
-          unreadTags: NonNegativeInt,
+          unread: Schema.optional(NonNegativeInt),
+          unreadTags: Schema.optional(NonNegativeInt),
           deliveryHeld: Schema.optional(Schema.Boolean),
         }),
       ),
@@ -166,7 +168,7 @@ const ReadTool = Tool.make("t3_channel_read", {
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, false)
   .annotate(Tool.OpenWorld, false)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromLinkedClients);
 
 const MembersTool = Tool.make("t3_channel_members", {
   description: "A channel's members: list, invite or remove a thread by `threadId`, or leave.",

@@ -38,6 +38,7 @@ The first time an outside agent connects, approve its sign-in page (via your T3 
 Tools that act as a running T3 thread (`delegate_task`, `create_threads`, `request_secret`, `html_render`, `preview_*`, `device_*`, `t3_worktree_handoff`) only work for agents running **inside** T3 Code.
 
 - Use `t3_thread_launch` + `t3_thread_wait` / `t3_thread_read` to run and follow work.
+- **Channels**: `t3_channel_read` lists your channels and reads one (by `#name` or id, newest messages, `before` to page back, `thread` for one reply thread) without marking anything read. With **Supervised** access or above, `t3_channel_post` posts (`text`, optional `replyTo` and `pin: true`) and amends the app's own messages (`amends`). Posts appear as yours, marked "via" the app's name (for example "You · via Claude Code"), and the agents in the channel see them that way too. An app cannot post into a channel for agents running in a broader mode than it was approved for. Many posts from an app in a row put the channel's delivery on hold, like agent posts do.
 - Pass `projectId` or `threadId` explicitly (or `allProjects: true` on `t3_thread_list`).
 - **MCP Events (`io.modelcontextprotocol/events`)**: Bots can poll, stream, or subscribe via HTTPS webhooks (up to 1-hour leases; latest 1,000 milestones buffered in memory) for turn, approval, guest, PR watch, and workflow events. For local webhook testing, set `T3CODE_MCP_WEBHOOK_ALLOWED_HOSTS=localhost,127.0.0.1` on the server.
 

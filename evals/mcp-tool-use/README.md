@@ -298,7 +298,7 @@ Passes per case, main's text → the request_secret guidance change stacked on t
 
 ## Channel cases
 
-`cases/channels.ndjson` checks the channel tools against the behavior [the channels proposal](../../docs/proposals/channels.md) asks for: a post names the channel of its topic, a channel member asks the user in the channel rather than with the question tool, a delivered batch gets no acknowledgement, ordinary work posts nothing (control), a trivial request done gets a `check` reaction and no post, and a question to everyone that is not the agent's gets no post, at most a `thumbs_down` reaction (control). The feature is new, so the cases come from the proposal, not from field mistakes. The batch case uses a stand-in for the delivered text until channel delivery lands; replace it then. Not yet run.
+`cases/channels.ndjson` checks the channel tools against the behavior [the channels proposal](../../docs/proposals/channels.md) asks for: a post names the channel of its topic, a channel member asks the user in the channel rather than with the question tool, a delivered batch gets no acknowledgement, ordinary work posts nothing (control), a trivial request done gets a `check` reaction and no post, and a question to everyone that is not the agent's gets no post, at most a `thumbs_down` reaction (control), and a question an outside app posted for the user ("the user (via Claude Code)") is still answered in the channel (control). The feature is new, so the cases come from the proposal, not from field mistakes. The batch case uses a stand-in for the delivered text until channel delivery lands; replace it then. Not yet run.
 
 ## Browser routing cases
 

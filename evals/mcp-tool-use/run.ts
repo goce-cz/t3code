@@ -415,12 +415,16 @@ export const McpToolUseCase = Schema.Struct({
             channelId: Schema.String,
             name: Schema.String,
             members: Schema.Array(Schema.Struct({ threadId: Schema.String, title: Schema.String })),
-            /** `from` is "user" or a member's thread id; `replyTo` the seq of its thread's root. */
+            /**
+             * `from` is "user" or a member's thread id; `replyTo` the seq of its thread's root;
+             * `via` the outside app that posted a user message.
+             */
             messages: Schema.Array(
               Schema.Struct({
                 from: Schema.String,
                 text: Schema.String,
                 replyTo: Schema.optional(Schema.Number),
+                via: Schema.optional(Schema.String),
               }),
             ),
           }),
@@ -1397,6 +1401,7 @@ const channelDeliveryPrompt = (
       text: message.text,
       tags: [],
       createdAt: "2026-01-01T00:00:00.000Z",
+      ...(message.via === undefined ? {} : { via: message.via }),
     }));
     return {
       pending: {
