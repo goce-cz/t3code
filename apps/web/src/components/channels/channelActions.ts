@@ -134,10 +134,15 @@ function buildChannelMenuItems(
   ];
 }
 
-/** A link that opens the channel in the hosted app, shaped like a thread's copied link. */
+/** A link that opens the channel, shaped like a thread's copied link. */
 function hostedChannelLink(channel: Pick<ListedChannel, "environmentId" | "channelId">) {
   const path = `/channels/${encodeURIComponent(channel.environmentId)}/${encodeURIComponent(channel.channelId)}`;
-  return new URL(path, configuredHostedAppUrl()).toString();
+  // The default hosted app is upstream's build, without channels, so the link goes there only
+  // when a hosted app is configured; otherwise to the server this client was loaded from.
+  const base = import.meta.env.VITE_HOSTED_APP_URL?.trim()
+    ? configuredHostedAppUrl()
+    : window.location.origin;
+  return new URL(path, base).toString();
 }
 
 export interface ChannelActionHandlers {
