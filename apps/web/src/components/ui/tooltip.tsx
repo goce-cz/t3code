@@ -8,7 +8,9 @@ import {
   type ComponentProps,
   type RefObject,
 } from "react";
+import { flushSync } from "react-dom";
 
+import { startTooltipLongPress } from "~/lib/tooltipLongPress";
 import { cn } from "~/lib/utils";
 import { useNativeTitlebarHeight } from "~/lib/windowControlsOverlay";
 import { usePortalContainer } from "./portal-container";
@@ -71,38 +73,82 @@ function TooltipScrollDismissArea({
   );
 }
 
+interface TooltipLongPress {
+  readonly disabled: boolean;
+  /** The handle that opens this tooltip for a trigger id. */
+  prepare(): { open(triggerId: string): void; close(): void };
+}
+const TooltipLongPressContext = createContext<TooltipLongPress | null>(null);
+
 function Tooltip<Payload>(props: TooltipPrimitive.Root.Props<Payload>) {
   const tracker = useTooltipScrollTracker();
   const localActionsRef = useRef<TooltipPrimitive.Root.Actions | null>(null);
   const actionsRef = props.actionsRef ?? localActionsRef;
+  // Only a handle opens a tooltip imperatively. Few are ever long-pressed, so it comes with the first touch.
+  const [touchHandle, setTouchHandle] = useState<TooltipPrimitive.Handle<Payload> | null>(null);
+  const handle = props.handle ?? touchHandle ?? undefined;
+  const longPress: TooltipLongPress = {
+    disabled: props.disabled === true,
+    prepare: () => {
+      if (handle) return handle;
+      const created = TooltipPrimitive.createHandle<Payload>();
+      setTouchHandle(created);
+      return created;
+    },
+  };
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- releases this tooltip from the scroll tracker on unmount
   useEffect(() => () => tracker?.release(actionsRef), [actionsRef, tracker]);
 
-  if (!tracker) return <TooltipPrimitive.Root {...props} />;
   return (
-    <TooltipHoverContext value={actionsRef}>
-      <TooltipPrimitive.Root
-        {...props}
-        actionsRef={actionsRef}
-        onOpenChange={(open, details) => {
-          props.onOpenChange?.(open, details);
-          if (!open && !details.isCanceled) tracker.release(actionsRef);
-        }}
-      />
-    </TooltipHoverContext>
+    <TooltipLongPressContext value={longPress}>
+      {tracker ? (
+        <TooltipHoverContext value={actionsRef}>
+          <TooltipPrimitive.Root
+            {...props}
+            handle={handle}
+            actionsRef={actionsRef}
+            onOpenChange={(open, details) => {
+              props.onOpenChange?.(open, details);
+              if (!open && !details.isCanceled) tracker.release(actionsRef);
+            }}
+          />
+        </TooltipHoverContext>
+      ) : (
+        <TooltipPrimitive.Root {...props} handle={handle} />
+      )}
+    </TooltipLongPressContext>
   );
 }
 
 function TooltipTrigger(props: TooltipPrimitive.Trigger.Props) {
   const tracker = useTooltipScrollTracker();
   const actionsRef = use(TooltipHoverContext);
+  const longPress = use(TooltipLongPressContext);
+  const onPointerDown: TooltipPrimitive.Trigger.Props["onPointerDown"] = (event) => {
+    props.onPointerDown?.(event);
+    if (event.pointerType !== "touch" || !longPress || longPress.disabled) return;
+    const trigger = event.currentTarget;
+    // The root must hold the handle before the press can open it; this is the first touch's only cost.
+    const handle = flushSync(() => longPress.prepare());
+    startTooltipLongPress(event.nativeEvent, trigger, {
+      open: () => handle.open(trigger.id),
+      close: () => handle.close(),
+    });
+  };
   if (!tracker || !actionsRef) {
-    return <TooltipPrimitive.Trigger data-slot="tooltip-trigger" {...props} />;
+    return (
+      <TooltipPrimitive.Trigger
+        data-slot="tooltip-trigger"
+        {...props}
+        onPointerDown={onPointerDown}
+      />
+    );
   }
   return (
     <TooltipPrimitive.Trigger
       data-slot="tooltip-trigger"
       {...props}
+      onPointerDown={onPointerDown}
       onMouseEnter={(event) => {
         props.onMouseEnter?.(event);
         // Base UI also cancels delayed hover opens through this action.

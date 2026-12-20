@@ -6,11 +6,14 @@ import { render } from "../../../test/render";
 import { SharedTooltipProvider, SharedTooltipTrigger } from "./shared-tooltip";
 import { Tooltip, TooltipPopup, TooltipScrollDismissArea, TooltipTrigger } from "./tooltip";
 
-function TimelineAction({ shared }: { shared: boolean }) {
+function TimelineAction({ shared, onClick }: { shared: boolean; onClick?: () => void }) {
   if (shared) {
     return (
       <SharedTooltipProvider>
-        <SharedTooltipTrigger label="Description" render={<button type="button" />}>
+        <SharedTooltipTrigger
+          label="Description"
+          render={<button type="button" onClick={onClick} />}
+        >
           Timeline action
         </SharedTooltipTrigger>
       </SharedTooltipProvider>
@@ -18,11 +21,52 @@ function TimelineAction({ shared }: { shared: boolean }) {
   }
   return (
     <Tooltip>
-      <TooltipTrigger>Timeline action</TooltipTrigger>
+      <TooltipTrigger onClick={onClick}>Timeline action</TooltipTrigger>
       <TooltipPopup>Description</TooltipPopup>
     </Tooltip>
   );
 }
+
+it.each([{ shared: false }, { shared: true }])(
+  "a long touch press shows the tooltip without activating the trigger (shared: $shared)",
+  async ({ shared }) => {
+    const onClick = vi.fn();
+    await using screen = await render(
+      <div className="p-20">
+        <TimelineAction shared={shared} onClick={onClick} />
+      </div>,
+    );
+    const trigger = screen.getByRole("button", { name: "Timeline action" }).element();
+    const touch = (type: "pointerdown" | "pointerup") =>
+      trigger.dispatchEvent(
+        new PointerEvent(type, {
+          pointerType: "touch",
+          pointerId: 7,
+          isPrimary: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    const tooltip = page.getByText("Description");
+
+    touch("pointerdown");
+    // Android raises the context menu once the press is long; the tooltip replaces the browser's.
+    const menu = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
+    expect(trigger.dispatchEvent(menu)).toBe(false);
+    await expect.element(tooltip).toBeVisible();
+    touch("pointerup");
+    (trigger as HTMLElement).click();
+    expect(onClick).not.toHaveBeenCalled();
+    await expect.element(tooltip).toBeVisible();
+
+    // The next tap closes it and is a tap.
+    touch("pointerdown");
+    touch("pointerup");
+    (trigger as HTMLElement).click();
+    expect(onClick).toHaveBeenCalledTimes(1);
+    await expect.element(tooltip).not.toBeInTheDocument();
+  },
+);
 
 it("allows pointer selection in a path tooltip opened by a direct trigger", async () => {
   const path = "/tmp/reports/quarterly-summary.png";

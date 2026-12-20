@@ -15,6 +15,7 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 
+import { startTooltipLongPress } from "~/lib/tooltipLongPress";
 import { cn } from "~/lib/utils";
 import {
   trackSafePolygon,
@@ -476,7 +477,7 @@ export function useSharedTooltip(
   );
   if (!api) return null;
   return {
-    // Touch never opens it, as Base UI's mouseOnly trigger; taps also send compatibility mouse events.
+    // Touch opens it only by a long press (onPointerDown); taps also send compatibility mouse events.
     onPointerEnter: (event) => {
       if (event.pointerType === "touch") return;
       const trigger = event.currentTarget;
@@ -508,7 +509,18 @@ export function useSharedTooltip(
       }
     },
     onBlur: (event) => api.blur(event.currentTarget, event.relatedTarget),
-    onPointerDown: (event) => api.dismiss(event.currentTarget),
+    onPointerDown: (event) => {
+      const trigger = event.currentTarget;
+      api.dismiss(trigger);
+      if (!enabled) return;
+      startTooltipLongPress(event.nativeEvent, trigger, {
+        open: () => {
+          anchorRef.current = trigger;
+          api.show(trigger, content, true);
+        },
+        close: () => api.dismiss(trigger),
+      });
+    },
   };
 }
 
