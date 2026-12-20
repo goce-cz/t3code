@@ -2987,6 +2987,9 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
   if (platform === "mac") {
     const path = yield* Path.Path;
     const repoRoot = yield* RepoRoot;
+    const localSignIdentity = Option.getOrUndefined(
+      yield* Config.String("T3CODE_MAC_LOCAL_SIGN_IDENTITY").pipe(Config.option),
+    );
     buildConfig.mac = {
       target: target === "dmg" ? [target, "zip"] : [target],
       icon: "icon.icns",
@@ -3035,6 +3038,10 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
         },
       ],
       ...(signed ? { sign: path.join(repoRoot, "scripts/sign-macos.ts") } : {}),
+      // Ad-hoc is only the placeholder that makes electron-builder call the hook.
+      ...(!signed && localSignIdentity
+        ? { identity: "-", sign: path.join(repoRoot, "scripts/sign-macos-local.ts") }
+        : {}),
       ...(macPasskeySigning
         ? {
             entitlements: macPasskeySigning.entitlementsPath,
