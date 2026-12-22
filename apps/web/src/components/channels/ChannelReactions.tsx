@@ -32,15 +32,12 @@ import {
 import { Button } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
-// Lucide has no shrug, so that one is the emoji, greyed to sit among the line icons.
+// Lucide has no shrug, so that one is the emoji in its own colours.
 function ShrugGlyph(props: { readonly className?: string | undefined }) {
   return (
     <span
       aria-hidden
-      className={cn(
-        "inline-flex items-center justify-center leading-none grayscale",
-        props.className,
-      )}
+      className={cn("inline-flex items-center justify-center leading-none", props.className)}
     >
       🤷
     </span>
@@ -56,6 +53,15 @@ const REACTION_ICONS: Record<
   thumbs_down: ThumbsDownIcon,
   shrug: ShrugGlyph,
   question: CircleQuestionMarkIcon,
+};
+
+// Check takes the surrounding text colour; the shrug emoji brings its own.
+const REACTION_COLORS: Record<ChannelReactionKind, string> = {
+  thumbs_up: "text-success",
+  check: "",
+  thumbs_down: "text-destructive",
+  shrug: "",
+  question: "text-info",
 };
 
 // The bar offers the two used most; every kind is in the message's menu.
@@ -146,7 +152,7 @@ export function ChannelReactionPills(props: {
               />
             }
           >
-            <Icon className="size-3.5 text-xs" />
+            <Icon className={cn("size-3.5 text-xs", REACTION_COLORS[reaction.kind])} />
             {reaction.by.length}
           </SharedTooltipTrigger>
         );
@@ -241,7 +247,7 @@ export function ChannelReactionPicker(props: {
               />
             }
           >
-            <Icon className="text-xs" />
+            <Icon className={cn("text-xs", REACTION_COLORS[kind])} />
           </SharedTooltipTrigger>
         );
       })}
