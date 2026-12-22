@@ -774,7 +774,8 @@ function ChannelMessageRow(props: {
   const togglePin = () => props.onPin(message, !props.pinned);
   const react = (kind: ChannelReactionKind, mine: boolean) => props.onReact(message, kind, mine);
   // Hover reveals the picker; touch screens and narrow windows get this menu instead.
-  const openActions = (event: MouseEvent<HTMLButtonElement>) => {
+  // The hover bar has its own reaction picker, so its menu leaves the reactions out.
+  const openActions = (event: MouseEvent<HTMLButtonElement>, withReactions = true) => {
     const api = readLocalApi();
     if (!api) return;
     const rect = event.currentTarget.getBoundingClientRect();
@@ -791,7 +792,7 @@ function ChannelMessageRow(props: {
             },
           ]
         : []),
-      ...(props.canReact ? ChannelReactionKind.literals : []).map((kind) => ({
+      ...(props.canReact && withReactions ? ChannelReactionKind.literals : []).map((kind) => ({
         id: kind,
         label: gt`${select(
           { kind },
@@ -1055,7 +1056,9 @@ function ChannelMessageRow(props: {
               onReply={props.onReply}
               copyText={copyText}
               readAloud={readAloud}
-              onMore={props.canReact || props.onEdit || props.onWithdraw ? openActions : undefined}
+              onMore={
+                props.onEdit || props.onWithdraw ? (event) => openActions(event, false) : undefined
+              }
             />
             <button
               ref={actionsRef}
@@ -1063,7 +1066,7 @@ function ChannelMessageRow(props: {
               aria-label={gt`Message actions`}
               aria-haspopup="menu"
               className="absolute end-1 top-1 hidden size-7 cursor-pointer items-center justify-center rounded-md text-muted-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring max-sm:flex pointer-coarse:flex"
-              onClick={openActions}
+              onClick={(event) => openActions(event)}
             >
               <EllipsisIcon aria-hidden className="size-4" />
             </button>

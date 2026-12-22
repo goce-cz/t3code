@@ -9,7 +9,7 @@ import {
   type ChannelReaction,
 } from "@t3tools/contracts";
 import { select, useGT, useMessages } from "gt-react";
-import { useRef, type ComponentType, type MouseEvent } from "react";
+import { useRef, useState, type ComponentType, type MouseEvent } from "react";
 import {
   CheckIcon,
   CircleQuestionMarkIcon,
@@ -18,6 +18,7 @@ import {
   PinIcon,
   PinOffIcon,
   ReplyIcon,
+  SmilePlusIcon,
   ThumbsDownIcon,
   ThumbsUpIcon,
   Volume2Icon,
@@ -30,6 +31,7 @@ import {
   showAnchoredCopyErrorToast,
 } from "../ui/anchoredCopyToast";
 import { Button } from "../ui/button";
+import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 // Lucide has no shrug, so that one is the emoji in its own colours.
@@ -63,9 +65,6 @@ const REACTION_COLORS: Record<ChannelReactionKind, string> = {
   shrug: "",
   question: "text-info",
 };
-
-// The bar offers the two used most; every kind is in the message's menu.
-const QUICK_REACTIONS: ReadonlyArray<ChannelReactionKind> = ["thumbs_up", "check"];
 
 export type ChannelReactionToggle = (kind: ChannelReactionKind, mine: boolean) => void;
 
@@ -162,7 +161,7 @@ export function ChannelReactionPills(props: {
 }
 
 /**
- * Reply, the quick reactions, pin or unpin, copy and read aloud, offered while the pointer is over a
+ * Reply, a picker with the reactions, pin or unpin, copy and read aloud, offered while the pointer is over a
  * message or focus is inside it. Touch screens and narrow windows get the message's actions button
  * instead.
  */
@@ -183,10 +182,11 @@ export function ChannelReactionPicker(props: {
     | { readonly label: string; readonly reading: boolean; readonly toggle: () => Promise<void> }
     | null
     | undefined;
-  /** Opens the message's full menu, which holds the other reactions; absent where it adds nothing. */
+  /** Opens the message's full menu; absent where the bar already holds every action. */
   readonly onMore?: ((event: MouseEvent<HTMLButtonElement>) => void) | undefined;
 }) {
   const { onToggle, readAloud } = props;
+  const [reacting, setReacting] = useState(false);
   const gt = useGT();
   const replyLabel = gt({ context: "verb, answers a channel message in its thread" })`Reply`;
   const pinLabel = props.pinned ? gt`Unpin from channel` : gt`Pin to channel`;
@@ -195,7 +195,11 @@ export function ChannelReactionPicker(props: {
     <div
       role="toolbar"
       aria-label={gt`React to this message`}
-      className="absolute end-2 top-1 z-10 flex gap-0.5 rounded-md border bg-popover p-0.5 opacity-0 shadow-xs transition-opacity group-hover/message:opacity-100 focus-within:opacity-100 max-sm:hidden pointer-coarse:hidden"
+      className={cn(
+        "absolute end-2 top-1 z-10 flex gap-0.5 rounded-md border bg-popover p-0.5 opacity-0 shadow-xs transition-opacity group-hover/message:opacity-100 focus-within:opacity-100 max-sm:hidden pointer-coarse:hidden",
+        // The picker is portalled out of the message, so the bar must not fade under it.
+        reacting && "opacity-100",
+      )}
     >
       {props.onReply === undefined ? null : (
         <SharedTooltipTrigger
@@ -214,43 +218,71 @@ export function ChannelReactionPicker(props: {
           <ReplyIcon aria-hidden />
         </SharedTooltipTrigger>
       )}
-      {QUICK_REACTIONS.map((kind) => {
-        if (onToggle === undefined) return null;
-        const Icon = REACTION_ICONS[kind];
-        const mine = props.reactions.some(
-          (reaction) => reaction.kind === kind && reactionByUser(reaction),
-        );
-        const label = gt`${select(
-          { kind },
-          {
-            thumbs_up: "Thumbs up",
-            check: "Check mark",
-            thumbs_down: "Thumbs down",
-            shrug: "Shrug",
-            question: "Question mark",
-            other: "React",
-          },
-        )}`;
-        return (
+      {onToggle === undefined ? null : (
+        <Popover open={reacting} onOpenChange={setReacting}>
           <SharedTooltipTrigger
-            key={kind}
-            label={label}
+            label={gt`Add a reaction`}
             side="top"
             render={
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-micro"
-                aria-label={label}
-                aria-pressed={mine}
-                onClick={() => onToggle(kind, mine)}
+              <PopoverTrigger
+                render={
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-micro"
+                    aria-label={gt`Add a reaction`}
+                  />
+                }
               />
             }
           >
-            <Icon className={cn("text-xs", REACTION_COLORS[kind])} />
+            <SmilePlusIcon aria-hidden />
           </SharedTooltipTrigger>
-        );
-      })}
+          <PopoverPopup align="end" side="top" padding="compact">
+            <div className="flex items-center gap-0.5">
+              {ChannelReactionKind.literals.map((kind) => {
+                const Icon = REACTION_ICONS[kind];
+                const mine = props.reactions.some(
+                  (reaction) => reaction.kind === kind && reactionByUser(reaction),
+                );
+                const label = gt`${select(
+                  { kind },
+                  {
+                    thumbs_up: "Thumbs up",
+                    check: "Check mark",
+                    thumbs_down: "Thumbs down",
+                    shrug: "Shrug",
+                    question: "Question mark",
+                    other: "React",
+                  },
+                )}`;
+                return (
+                  <SharedTooltipTrigger
+                    key={kind}
+                    label={label}
+                    side="top"
+                    render={
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-sm"
+                        aria-label={label}
+                        aria-pressed={mine}
+                        onClick={() => {
+                          setReacting(false);
+                          onToggle(kind, mine);
+                        }}
+                      />
+                    }
+                  >
+                    <Icon className={cn("text-base", REACTION_COLORS[kind])} />
+                  </SharedTooltipTrigger>
+                );
+              })}
+            </div>
+          </PopoverPopup>
+        </Popover>
+      )}
       {props.onTogglePin === undefined ? null : (
         <SharedTooltipTrigger
           label={pinLabel}
