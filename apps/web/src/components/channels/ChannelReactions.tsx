@@ -9,9 +9,10 @@ import {
   type ChannelReaction,
 } from "@t3tools/contracts";
 import { select, useGT, useMessages } from "gt-react";
-import { useRef, type MouseEvent } from "react";
+import { useRef, type ComponentType, type MouseEvent } from "react";
 import {
   CheckIcon,
+  CircleQuestionMarkIcon,
   CopyIcon,
   EllipsisIcon,
   PinIcon,
@@ -20,7 +21,6 @@ import {
   ThumbsDownIcon,
   ThumbsUpIcon,
   Volume2Icon,
-  type LucideIcon,
 } from "lucide-react";
 
 import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
@@ -32,11 +32,34 @@ import {
 import { Button } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
-const REACTION_ICONS: Record<ChannelReactionKind, LucideIcon> = {
+// Lucide has no shrug, so that one is the emoji, greyed to sit among the line icons.
+function ShrugGlyph(props: { readonly className?: string | undefined }) {
+  return (
+    <span
+      aria-hidden
+      className={cn(
+        "inline-flex items-center justify-center leading-none grayscale",
+        props.className,
+      )}
+    >
+      🤷
+    </span>
+  );
+}
+
+const REACTION_ICONS: Record<
+  ChannelReactionKind,
+  ComponentType<{ readonly className?: string | undefined }>
+> = {
   thumbs_up: ThumbsUpIcon,
   check: CheckIcon,
   thumbs_down: ThumbsDownIcon,
+  shrug: ShrugGlyph,
+  question: CircleQuestionMarkIcon,
 };
+
+// The bar offers the two used most; every kind is in the message's menu.
+const QUICK_REACTIONS: ReadonlyArray<ChannelReactionKind> = ["thumbs_up", "check"];
 
 export type ChannelReactionToggle = (kind: ChannelReactionKind, mine: boolean) => void;
 
@@ -96,6 +119,8 @@ export function ChannelReactionPills(props: {
             thumbs_up: "thumbs up",
             check: "a check mark",
             thumbs_down: "thumbs down",
+            shrug: "a shrug",
+            question: "a question mark",
             other: "a reaction",
           },
         )}`;
@@ -121,7 +146,7 @@ export function ChannelReactionPills(props: {
               />
             }
           >
-            <Icon aria-hidden className="size-3.5" />
+            <Icon className="size-3.5 text-xs" />
             {reaction.by.length}
           </SharedTooltipTrigger>
         );
@@ -131,7 +156,7 @@ export function ChannelReactionPills(props: {
 }
 
 /**
- * Reply, the three reactions, pin or unpin, copy and read aloud, offered while the pointer is over a
+ * Reply, the quick reactions, pin or unpin, copy and read aloud, offered while the pointer is over a
  * message or focus is inside it. Touch screens and narrow windows get the message's actions button
  * instead.
  */
@@ -152,7 +177,7 @@ export function ChannelReactionPicker(props: {
     | { readonly label: string; readonly reading: boolean; readonly toggle: () => Promise<void> }
     | null
     | undefined;
-  /** Opens the message's full menu; absent where the bar already holds every action. */
+  /** Opens the message's full menu, which holds the other reactions; absent where it adds nothing. */
   readonly onMore?: ((event: MouseEvent<HTMLButtonElement>) => void) | undefined;
 }) {
   const { onToggle, readAloud } = props;
@@ -183,7 +208,7 @@ export function ChannelReactionPicker(props: {
           <ReplyIcon aria-hidden />
         </SharedTooltipTrigger>
       )}
-      {ChannelReactionKind.literals.map((kind) => {
+      {QUICK_REACTIONS.map((kind) => {
         if (onToggle === undefined) return null;
         const Icon = REACTION_ICONS[kind];
         const mine = props.reactions.some(
@@ -195,6 +220,8 @@ export function ChannelReactionPicker(props: {
             thumbs_up: "Thumbs up",
             check: "Check mark",
             thumbs_down: "Thumbs down",
+            shrug: "Shrug",
+            question: "Question mark",
             other: "React",
           },
         )}`;
@@ -214,7 +241,7 @@ export function ChannelReactionPicker(props: {
               />
             }
           >
-            <Icon aria-hidden />
+            <Icon className="text-xs" />
           </SharedTooltipTrigger>
         );
       })}

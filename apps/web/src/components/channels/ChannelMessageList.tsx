@@ -799,6 +799,8 @@ function ChannelMessageRow(props: {
             thumbs_up: "Thumbs up",
             check: "Check mark",
             thumbs_down: "Thumbs down",
+            shrug: "Shrug",
+            question: "Question mark",
             other: "React",
           },
         )}`,
@@ -1053,7 +1055,7 @@ function ChannelMessageRow(props: {
               onReply={props.onReply}
               copyText={copyText}
               readAloud={readAloud}
-              onMore={props.onEdit || props.onWithdraw ? openActions : undefined}
+              onMore={props.canReact || props.onEdit || props.onWithdraw ? openActions : undefined}
             />
             <button
               ref={actionsRef}

@@ -97,7 +97,13 @@ export type ChannelFormerMember = typeof ChannelFormerMember.Type;
  * A reaction on a message. Clients map the keys to symbols; a key this build does not know is
  * dropped where reactions arrive in lists, so a later kind does not break an older client.
  */
-export const ChannelReactionKind = Schema.Literals(["thumbs_up", "check", "thumbs_down"]);
+export const ChannelReactionKind = Schema.Literals([
+  "thumbs_up",
+  "check",
+  "thumbs_down",
+  "shrug",
+  "question",
+]);
 export type ChannelReactionKind = typeof ChannelReactionKind.Type;
 
 /** Whether the reaction reached the message's author; absent where this environment cannot tell. */

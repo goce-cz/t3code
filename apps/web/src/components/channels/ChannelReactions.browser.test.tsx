@@ -67,11 +67,13 @@ it("shows a pill per kind with who reacted, and toggles the user's own", async (
 
   await userEvent.click(mine);
   await userEvent.click(checked);
-  await userEvent.click(screen.getByRole("button", { name: "Thumbs down" }));
+  await userEvent.click(screen.getByRole("button", { name: "Check mark", exact: true }));
+  // The bar holds only the quick reactions; the rest are in the message's menu.
+  await expect.element(screen.getByRole("button", { name: "Thumbs down" })).not.toBeInTheDocument();
   expect(onToggle.mock.calls).toEqual([
     ["thumbs_up", true],
     ["check", true],
-    ["thumbs_down", false],
+    ["check", true],
   ]);
 });
 
