@@ -4,9 +4,9 @@ import {
   serializeAssistantCitation,
   withAssistantCitationComment,
 } from "@t3tools/shared/assistantCitations";
-import { createRef, useState, type ReactNode } from "react";
+import { createRef, StrictMode, useState, type ReactNode } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { userEvent } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
@@ -396,6 +396,33 @@ describe("citation comment voice persistence across thread switches", () => {
       </>
     );
   }
+
+  it("starts dictating, once, when the selection was cited with dictation", async () => {
+    using source = setup();
+    chooseAudioDestination({
+      kind: "environment",
+      environmentId: EnvironmentId.make("environment"),
+    });
+    // The web root's StrictMode replays the mount, and its cleanup cancels a recording.
+    await using _screen = await render(
+      <StrictMode>
+        <SharedTooltipProvider>
+          <AssistantCitationChip
+            citation={citation}
+            commentEditor={{
+              open: true,
+              sourceAnchor: { ...source.sourceAnchor, dictate: true },
+              onOpenChange: () => {},
+              onSave: () => true,
+            }}
+          />
+        </SharedTooltipProvider>
+      </StrictMode>,
+    );
+    await expect.element(page.getByRole("button", { name: "Stop voice input" })).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(page.getByRole("button", { name: "Start voice input" })).toBeVisible();
+  });
 
   it("preserves an in-flight citation comment transcript on thread A after switching to thread B", async () => {
     using source = setup();

@@ -121,7 +121,7 @@ it("cites a selection from a message and shows a sent quote that leads to its so
   const onOpenQuote = vi.fn();
   const quoting = message(
     5,
-    `${formatChannelQuote({ seq: 3, author: { kind: "user" }, name: "the user", text: "The smoke tests pass." })}\n\nGood news.`,
+    `${formatChannelQuote({ seq: 3, author: { kind: "user" }, name: "the user", text: "The smoke tests pass." })}\n\nGood news, see [the report](https://example.com/report).`,
   );
   await using screen = await render(
     <SharedTooltipProvider>
@@ -139,4 +139,43 @@ it("cites a selection from a message and shows a sent quote that leads to its so
     expect.anything(),
     expect.objectContaining({ seq: 3 }),
   );
+
+  // Option held as the mouse lets go cites without the button; Command also asks for dictation.
+  const citeButton = page.getByRole("button", { name: "Cite selection in composer" });
+  onCite.mockClear();
+  const staging = screen.getByText("The smoke tests pass on staging.");
+  await userEvent.keyboard("{Alt>}");
+  await userEvent.dragAndDrop(staging, staging, {
+    sourcePosition: { x: 1, y: 8 },
+    targetPosition: { x: 120, y: 8 },
+  });
+  await userEvent.keyboard("{/Alt}");
+  await vi.waitFor(() => expect(onCite).toHaveBeenCalledOnce());
+  expect(onCite).toHaveBeenCalledWith(
+    expect.objectContaining({ messageId: "message-3" }),
+    expect.not.objectContaining({ dictate: true }),
+    expect.anything(),
+  );
+  await expect.element(citeButton).not.toBeInTheDocument();
+
+  onCite.mockClear();
+  const link = screen.getByRole("link", { name: "the report" }).element() as HTMLAnchorElement;
+  // Chromium drops the click that ends a selection inside a link; others send it, as here without href.
+  link.removeAttribute("href");
+  const clicks: number[] = [];
+  link.addEventListener("click", (event) => clicks.push(event.detail));
+  // On the last word, clear of the link's icon.
+  const { width, height } = link.getBoundingClientRect();
+  await userEvent.dblClick(link, {
+    modifiers: ["ControlOrMeta"],
+    position: { x: width - 8, y: height / 2 },
+  });
+  await vi.waitFor(() => expect(onCite).toHaveBeenCalledOnce());
+  expect(onCite).toHaveBeenCalledWith(
+    expect.objectContaining({ text: "report" }),
+    expect.objectContaining({ dictate: true }),
+    expect.objectContaining({ seq: 5 }),
+  );
+  // The first click selects nothing, so it stays the link's; the one that selected does not.
+  expect(clicks).toEqual([1]);
 });

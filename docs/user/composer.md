@@ -75,7 +75,7 @@ Mobile keeps local copies of draft attachments so you can preview them and queue
 
 ## Quote an assistant response
 
-- **Web and desktop**: Select text in an assistant message, an HTML preview in the chat or an expanded proposed plan and click **Cite** in the toolbar next to the selection. Click the pencil on the chip to add or edit a comment; click the chip to jump back to the source.
+- **Web and desktop**: Select text in an assistant message, an HTML preview in the chat or an expanded proposed plan and click **Cite** in the toolbar next to the selection. Click the pencil on the chip to add or edit a comment; click the chip to jump back to the source. Hold Option (Alt on Windows and Linux) while you select message text to cite it and start a comment right away, or Command (Ctrl) to also start dictating it; this works in channels too.
 - **Channels (web and desktop)**: Select text in any channel message and click **Cite**. The quote is sent as part of your message, attributed to its author, with your comment after it; click the author on a sent quote to jump to the original message. Mentions inside a quote do not notify anyone again.
 - **Mobile**: Long-press an assistant response or proposed plan, select text, and tap **Cite**. In an HTML preview in the chat, select text and tap the **Cite** button that appears. Tap a quote chip to edit its comment, remove it, or jump to the source.
 

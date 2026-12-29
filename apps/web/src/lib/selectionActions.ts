@@ -1,5 +1,7 @@
 export const SELECTION_MULTI_CLICK_INTERVAL_MS = 500;
 const SELECTION_SCROLL_SETTLE_MS = 150;
+// A click can move this far, and still releases over whatever was selected before it.
+const SELECTION_DRAG_MIN_PX = 3;
 const SELECTION_TOOLBAR_GAP = 6;
 const SELECTION_TOOLBAR_MARGIN = 8;
 // Where the cursor lands inside the toolbar: on its first action, past the border and padding.
@@ -119,8 +121,11 @@ export function observeSelectionActions({
    * interval. The action must then sit clear of the spot where a following click lands.
    */
   immediateMultiClick?: boolean;
-  /** `release` is where a single-click mouse or pen drag let go; null for every other selection. */
-  onSelection: (release: SelectionPoint | null) => void;
+  /**
+   * `release` is where a single-click mouse or pen drag let go; null for every other selection.
+   * `mouseUp` ended the mouse or pen drag or multi-click that made the selection, if one did.
+   */
+  onSelection: (release: SelectionPoint | null, mouseUp: MouseEvent | null) => void;
   onDismiss: (reason: "interaction" | "cancel") => void;
 }) {
   const document = element.ownerDocument;
@@ -134,6 +139,8 @@ export function observeSelectionActions({
   let timer: number | null = null;
   let frame: number | null = null;
   let touch = false;
+  let pressedAt: SelectionPoint = { x: 0, y: 0 };
+  let pendingMouseUp: MouseEvent | null = null;
 
   const isActionTarget = (target: EventTarget | null) =>
     target !== null && (getActionElement?.()?.contains(target as Node) ?? false);
@@ -142,6 +149,7 @@ export function observeSelectionActions({
     if (timer !== null) view.clearTimeout(timer);
     if (frame !== null) view.cancelAnimationFrame(frame);
     timer = frame = null;
+    pendingMouseUp = null;
   };
   const cancel = () => {
     cancelPending();
@@ -157,15 +165,21 @@ export function observeSelectionActions({
     cancel();
     onDismiss("interaction");
   };
-  const schedule = (delay: number, point: SelectionPoint | null = null) => {
+  const schedule = (
+    delay: number,
+    point: SelectionPoint | null = null,
+    mouseUp: MouseEvent | null = null,
+  ) => {
     restorable = true;
     release = point;
     cancelPending();
+    pendingMouseUp = mouseUp;
     timer = view.setTimeout(() => {
       timer = null;
       frame = view.requestAnimationFrame(() => {
         frame = null;
-        onSelection(point);
+        pendingMouseUp = null;
+        onSelection(point, mouseUp);
       });
     }, delay);
   };
@@ -191,6 +205,7 @@ export function observeSelectionActions({
     gestureActive = event.button === 0 && !event.defaultPrevented;
     dismissed = !gestureActive;
     touch = event.pointerType === "touch";
+    pressedAt = { x: event.clientX, y: event.clientY };
   };
   const onPointerUp = (event: PointerEvent) => {
     // Preventing pointerdown (for example on a toolbar) can suppress mouseup.
@@ -202,15 +217,22 @@ export function observeSelectionActions({
     if (!gestureActive) return;
     gestureActive = false;
     if (event.detail >= 2) {
-      schedule(immediateMultiClick ? 0 : SELECTION_MULTI_CLICK_INTERVAL_MS);
+      // With a modifier the selection may be acted on at once, so wait for a possible third click.
+      const immediate = immediateMultiClick && !(event.altKey || event.ctrlKey || event.metaKey);
+      schedule(immediate ? 0 : SELECTION_MULTI_CLICK_INTERVAL_MS, null, touch ? null : event);
     } else {
       // Under a finger the actions would be hidden.
-      schedule(0, touch ? null : { x: event.clientX, y: event.clientY });
+      const point = { x: event.clientX, y: event.clientY };
+      const dragged =
+        Math.hypot(point.x - pressedAt.x, point.y - pressedAt.y) > SELECTION_DRAG_MIN_PX;
+      schedule(0, touch ? null : point, dragged && !touch ? event : null);
     }
   };
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.currentTarget === document && event.composedPath().includes(element)) return;
     if (isActionTarget(event.target) && event.key !== "Escape") return;
+    // A modifier still held from the gesture repeats its keydown on Windows and Linux.
+    if (pendingMouseUp && ["Alt", "Control", "Meta"].includes(event.key)) return;
     if (event.key === "Escape") {
       if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
       if (getActionElement?.()) {
@@ -255,12 +277,14 @@ export function observeSelectionActions({
   };
   const onScroll = (event: Event) => {
     if (!scrollMovesSelection(event.target as Node)) return;
+    const mouseUp = pendingMouseUp;
     cancelPending();
     release = null;
     // Autoscroll during a drag must not cancel that gesture's eventual release.
     if (!pointerDown) {
-      if (restoreAfterScroll && !dismissed && restorable) schedule(SELECTION_SCROLL_SETTLE_MS);
-      else dismissed = true;
+      if (restoreAfterScroll && !dismissed && restorable) {
+        schedule(SELECTION_SCROLL_SETTLE_MS, null, mouseUp);
+      } else dismissed = true;
     }
     onDismiss("cancel");
   };
@@ -282,6 +306,10 @@ export function observeSelectionActions({
   return {
     get pending() {
       return timer !== null || frame !== null;
+    },
+    /** The mouseup whose selection is about to be reported; its click is dispatched before that. */
+    get pendingMouseUp() {
+      return pendingMouseUp;
     },
     cancel,
     selectionChanged() {

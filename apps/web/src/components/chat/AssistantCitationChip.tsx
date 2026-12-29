@@ -552,6 +552,7 @@ export function AssistantCitationChip({
                 inputRef={commentInputRef}
                 editorRef={editorRef}
                 speechTarget={commentEditor.speechTarget}
+                dictateOnOpen={sourceAnchor?.dictate ?? false}
                 onVoiceSetupOpenChange={setVoiceSetupOpen}
                 onDraftChange={(comment) => {
                   draftCommentRef.current = comment;

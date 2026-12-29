@@ -25,6 +25,8 @@ export type AssistantCitationSourceAnchor = {
   viewport: HTMLElement;
   /** Where Cite was clicked, relative to `source`. */
   clickedAt?: { x: number; y: number };
+  /** Starts dictating the comment as soon as its editor opens. */
+  dictate?: boolean;
 };
 
 /** Undefined for the full-screen preview, which is outside the timeline and closes on Cite. */
@@ -43,6 +45,14 @@ export function frameCitationSourceAnchor(
   return { source, viewport, range: { frame, getBoundingClientRect } };
 }
 
+export function withCitePoint<Anchor extends AssistantCitationSourceAnchor>(
+  anchor: Anchor,
+  point: { x: number; y: number },
+): Anchor {
+  const source = anchor.source.getBoundingClientRect();
+  return { ...anchor, clickedAt: { x: point.x - source.left, y: point.y - source.top } };
+}
+
 /** Keyboard activation reports detail 0. Keep the editor clear of a tapping finger. */
 export function withCiteClick(
   anchor: AssistantCitationSourceAnchor,
@@ -54,11 +64,7 @@ export function withCiteClick(
   ) {
     return anchor;
   }
-  const source = anchor.source.getBoundingClientRect();
-  return {
-    ...anchor,
-    clickedAt: { x: event.clientX - source.left, y: event.clientY - source.top },
-  };
+  return withCitePoint(anchor, { x: event.clientX, y: event.clientY });
 }
 
 export function findAssistantCitationSourceAnchor(

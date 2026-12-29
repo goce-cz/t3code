@@ -6,7 +6,7 @@ import {
 import { MessageId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
-  type MouseEvent,
+  type MouseEvent as ReactMouseEvent,
   use,
   useEffect,
   useEffectEvent,
@@ -19,6 +19,7 @@ import { resolveShortcutCommand, type ShortcutMatchContext } from "~/keybindings
 import {
   captureAssistantTextSelection,
   withCiteClick,
+  withCitePoint,
   type AssistantCitationSourceAnchor,
 } from "~/lib/assistantTextSelection";
 import { isEditableFocused } from "~/lib/editableFocus";
@@ -31,10 +32,28 @@ import {
   type SelectionPoint,
 } from "~/lib/selectionActions";
 import { useOwnerWindow } from "~/lib/ownerWindow";
+import { isMacPlatform } from "~/lib/utils";
 import { primaryServerKeybindingsAtom } from "~/state/server";
 import { AssistantSelectionMenu } from "./AssistantSelectionMenu";
 import { usePortalContainer } from "../ui/portal-container";
 import { BackgroundThreadContext, HiddenThreadContext } from "./backgroundThread";
+
+type CapturedSelection = {
+  citation: AssistantCitation;
+  placement: Pick<
+    Parameters<typeof resolveSelectionToolbarPosition>[0],
+    "bounds" | "selection" | "anchorLeft" | "release"
+  >;
+  sourceAnchor: AssistantCitationSourceAnchor & { range: Range };
+};
+
+/** Option (Alt) held as a selection is released cites it; Command (Ctrl) also starts dictation. */
+function releaseCiteAction(event: MouseEvent): "comment" | "dictate" | null {
+  if (isMacPlatform(navigator.platform) ? event.metaKey : event.ctrlKey) return "dictate";
+  return event.altKey ? "comment" : null;
+}
+
+const isTooLongToCite = (text: string) => text.length > ASSISTANT_CITATION_MAX_TEXT_LENGTH;
 
 export function AssistantSelectionToolbar({
   viewport,
@@ -58,14 +77,7 @@ export function AssistantSelectionToolbar({
     readonly read: (messageId: MessageId, node: Node, offset: number) => void;
   };
 }) {
-  const [selection, setSelection] = useState<{
-    citation: AssistantCitation;
-    placement: Pick<
-      Parameters<typeof resolveSelectionToolbarPosition>[0],
-      "bounds" | "selection" | "anchorLeft" | "release"
-    >;
-    sourceAnchor: AssistantCitationSourceAnchor & { range: Range };
-  } | null>(null);
+  const [selection, setSelection] = useState<CapturedSelection | null>(null);
   const toolbarRef = useRef<HTMLDivElement>(null);
   const citeButtonRef = useRef<HTMLButtonElement>(null);
   const actionsRef = useRef<ReturnType<typeof observeSelectionActions> | null>(null);
@@ -112,6 +124,37 @@ export function AssistantSelectionToolbar({
     action.focus({ preventScroll: true });
   });
 
+  const cite = (citation: AssistantCitation, anchor: AssistantCitationSourceAnchor) => {
+    if (isTooLongToCite(citation.text) || !onCite?.(citation, anchor)) return false;
+    view.getSelection()?.removeAllRanges();
+    actionsRef.current?.cancel();
+    setSelection(null);
+    return true;
+  };
+  const citeOnRelease = useEffectEvent((captured: CapturedSelection, mouseUp: MouseEvent) => {
+    const action = releaseCiteAction(mouseUp);
+    if (!action) return false;
+    const { bounds, release } = captured.placement;
+    // A drag can let go outside the timeline, where the editor could not sit at the pointer.
+    const inBounds =
+      release &&
+      release.x > bounds.left &&
+      release.x < bounds.right &&
+      release.y > bounds.top &&
+      release.y < bounds.bottom;
+    const anchor = inBounds ? withCitePoint(captured.sourceAnchor, release) : captured.sourceAnchor;
+    return cite(captured.citation, action === "dictate" ? { ...anchor, dictate: true } : anchor);
+  });
+  // A drag or double-click inside one link ends in a click on it, which would open or download it.
+  const blockCitedLinkClick = useEffectEvent((event: MouseEvent) => {
+    const mouseUp = actionsRef.current?.pendingMouseUp;
+    if (!viewport || !onCite || !mouseUp || !releaseCiteAction(mouseUp)) return;
+    const captured = captureAssistantTextSelection(viewport, view.getSelection());
+    if (!captured || isTooLongToCite(captured.selector.text)) return;
+    event.preventDefault();
+    event.stopPropagation();
+  });
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- measures the toolbar DOM node and places it beside the selection before paint; its size follows the actions shown
   useLayoutEffect(() => {
     const toolbar = toolbarRef.current;
@@ -140,7 +183,7 @@ export function AssistantSelectionToolbar({
   useEffect(() => {
     if (!viewport) return;
     const clear = () => setSelection(null);
-    const update = (release: SelectionPoint | null) => {
+    const update = (release: SelectionPoint | null, mouseUp: MouseEvent | null) => {
       const nativeSelection = view.getSelection();
       const captured = captureAssistantTextSelection(viewport, nativeSelection);
       const messageId = captured?.source.dataset.assistantCitationSource;
@@ -181,7 +224,7 @@ export function AssistantSelectionToolbar({
         clear();
         return;
       }
-      setSelection({
+      const next: CapturedSelection = {
         sourceAnchor: { source: captured.source, range: captured.range, viewport },
         citation: {
           version: 1,
@@ -196,7 +239,8 @@ export function AssistantSelectionToolbar({
           anchorLeft: captured.source.getBoundingClientRect().left,
           release,
         },
-      });
+      };
+      if (!mouseUp || !citeOnRelease(next, mouseUp)) setSelection(next);
     };
     const actions = observeSelectionActions({
       element: viewport,
@@ -210,27 +254,24 @@ export function AssistantSelectionToolbar({
     // Cite belongs to whichever visible timeline owns the selection; Tab stays foreground-only.
     if (!hiddenThread) view.document.addEventListener("keydown", handleKeyDown, true);
     view.document.addEventListener("selectionchange", actions.selectionChanged);
+    viewport.addEventListener("click", blockCitedLinkClick, true);
     return () => {
       view.document.removeEventListener("keydown", handleKeyDown, true);
       view.document.removeEventListener("selectionchange", actions.selectionChanged);
+      viewport.removeEventListener("click", blockCitedLinkClick, true);
       actions.dispose();
       actionsRef.current = null;
     };
   }, [hiddenThread, threadRef, view, viewport]);
 
   if (!selection) return null;
-  const tooLong = selection.citation.text.length > ASSISTANT_CITATION_MAX_TEXT_LENGTH;
+  const tooLong = isTooLongToCite(selection.citation.text);
   const dismiss = () => {
     actionsRef.current?.cancel();
     setSelection(null);
   };
-  const cite = (event: MouseEvent<HTMLButtonElement>) => {
-    if (tooLong || !onCite?.(selection.citation, withCiteClick(selection.sourceAnchor, event)))
-      return false;
-    view.getSelection()?.removeAllRanges();
-    dismiss();
-    return true;
-  };
+  const citeOnClick = (event: ReactMouseEvent<HTMLButtonElement>) =>
+    cite(selection.citation, withCiteClick(selection.sourceAnchor, event));
   const askInSideChat = () => {
     if (tooLong || !onAskInSideChat?.(selection.citation)) return;
     view.getSelection()?.removeAllRanges();
@@ -250,7 +291,7 @@ export function AssistantSelectionToolbar({
       ref={toolbarRef}
       citeButtonRef={citeButtonRef}
       tooLong={tooLong}
-      onCite={onCite && cite}
+      onCite={onCite && citeOnClick}
       onAskInSideChat={onAskInSideChat && askInSideChat}
       onRead={readable ? read : undefined}
       dismiss={dismiss}

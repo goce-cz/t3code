@@ -30,6 +30,9 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { assistantCitationCommentChanged } from "./assistantCitationCommentDismissal";
 import { ComposerDictationLevel } from "./ComposerSpeechButton";
 
+// As with a mic press, dictation that cannot start this soon does not start later by surprise.
+const DICTATE_ON_OPEN_WINDOW_MS = 5_000;
+
 /** Lets the popover settle the editor's draft when the popover itself is dismissed. */
 export type AssistantCitationCommentEditorHandle = {
   /** False when nothing is being dictated; otherwise `settle` gets the comment once it is transcribed. */
@@ -50,6 +53,7 @@ export function AssistantCitationCommentEditor({
   citation,
   inputRef,
   speechTarget,
+  dictateOnOpen = false,
   onSubmit,
   onSubmitAndSend,
   onCancel,
@@ -60,6 +64,8 @@ export function AssistantCitationCommentEditor({
   citation: AssistantCitation;
   inputRef?: RefObject<HTMLTextAreaElement | null>;
   speechTarget?: AssistantCitationSpeechTarget | undefined;
+  /** Starts dictation once, as the mic control would, if voice input is available. */
+  dictateOnOpen?: boolean;
   onSubmit: (comment: string) => boolean;
   onSubmitAndSend?: (comment: string) => boolean;
   onCancel: () => void;
@@ -106,6 +112,22 @@ export function AssistantCitationCommentEditor({
     textareaRef,
     onTextChange: updateComment,
   });
+  const dictationPendingRef = useRef(dictateOnOpen);
+  const { available: speechAvailable, start: startSpeech } = speech;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- starts the requested dictation once the mount's speech status probe reports voice input available
+  useEffect(() => {
+    if (!dictationPendingRef.current) return;
+    // The timer lets StrictMode's mount replay, which cancels a recording, pass first.
+    const timer = window.setTimeout(
+      () => {
+        if (!dictationPendingRef.current) return;
+        dictationPendingRef.current = false;
+        if (speechAvailable) void startSpeech();
+      },
+      speechAvailable ? 0 : DICTATE_ON_OPEN_WINDOW_MS,
+    );
+    return () => window.clearTimeout(timer);
+  }, [speechAvailable, startSpeech]);
   const setupOpen = speech.setup.open;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the citation popover open while the voice setup dialog owns focus
   useEffect(() => {
@@ -190,6 +212,7 @@ export function AssistantCitationCommentEditor({
           // Only user input ends the question; dictation focuses the field programmatically when it lands.
           onChange={(event) => {
             setConfirmingDiscard(false);
+            dictationPendingRef.current = false;
             updateComment(event.currentTarget.value);
           }}
           onPointerDown={() => flushSync(() => setConfirmingDiscard(false))}

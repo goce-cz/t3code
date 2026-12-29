@@ -2035,4 +2035,11 @@ it("the Cite shortcut quotes HTML preview text when the last input in the chat w
   await expect.element(page.getByTestId("composer-editor")).toHaveTextContent("Revenue");
   // regression: #67468
   await expect.element(page.getByPlaceholder("Add an optional comment...")).toBeVisible();
+
+  // Option held while selecting reply text cites it and opens the comment without the button.
+  await userEvent.keyboard("{Escape}");
+  await expect.element(page.getByPlaceholder("Add an optional comment...")).not.toBeInTheDocument();
+  await userEvent.tripleClick(page.getByText("ran the tests"), { modifiers: ["Alt"] });
+  await expect.element(page.getByPlaceholder("Add an optional comment...")).toHaveFocus();
+  await expect.element(page.getByTestId("composer-editor")).toHaveTextContent("ran the tests");
 });
