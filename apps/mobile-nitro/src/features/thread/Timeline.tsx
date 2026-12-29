@@ -495,7 +495,7 @@ export function isAutomationMessage(
   return (
     message.role === "user" &&
     !isThreadMoveMessage(message) &&
-    resolveUserMessagePresentation(message).attribution === "automation"
+    ["automation", "channel"].includes(resolveUserMessagePresentation(message).attribution ?? "")
   );
 }
 
@@ -689,7 +689,12 @@ const AutomationMessage = memo(function AutomationMessage(props: {
   const markdown = text.length > 0 ? userMessageMarkdown(body.text, shown) : null;
   const attachments = message.attachments ?? [];
   const inlineAttachmentIds = inlineReferencedAttachmentIds(message);
-  const summary = (taskTitle ?? text.split(/\r?\n/, 1)[0] ?? "").normalize("NFC");
+  const channelNames = presentation.channelNames;
+  const summary = (
+    channelNames !== undefined
+      ? channelNames.map((name) => `#${name}`).join(", ")
+      : (taskTitle ?? text.split(/\r?\n/, 1)[0] ?? "")
+  ).normalize("NFC");
   const hasBody =
     text.length > 0 || attachments.length > 0 || citations.length > 0 || body.quotes.length > 0;
   const rowId = automationRowId(message.id);
@@ -705,7 +710,11 @@ const AutomationMessage = memo(function AutomationMessage(props: {
           style={styles.userBubble}
         >
           <Pressable onPress={() => toggleRow(rowId)} layout={AUTOMATION_HEADER_LAYOUT}>
-            <Icon name="calendar.badge.clock" size={14} color={theme.userBubbleForegroundMuted} />
+            <Icon
+              name={channelNames !== undefined ? "text.bubble" : "calendar.badge.clock"}
+              size={14}
+              color={theme.userBubbleForegroundMuted}
+            />
             <Text
               fontSize={14}
               fontWeight="medium"
@@ -714,7 +723,7 @@ const AutomationMessage = memo(function AutomationMessage(props: {
               iosRenderer="label"
               layout={NO_SHRINK}
             >
-              {m(msg("Automation"))}
+              {channelNames !== undefined ? m(msg("Channel messages")) : m(msg("Automation"))}
             </Text>
             {summary.length > 0 ? (
               <Text

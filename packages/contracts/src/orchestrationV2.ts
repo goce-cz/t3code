@@ -18,6 +18,7 @@ import {
   CheckpointId,
   CheckpointRef,
   CheckpointScopeId,
+  ChannelId,
   CommandId,
   ContextHandoffId,
   ContextTransferId,
@@ -169,6 +170,23 @@ export const OrchestrationV2LinkedSender = Schema.Struct({
   receiverLabel: Schema.optional(Schema.String),
 });
 export type OrchestrationV2LinkedSender = typeof OrchestrationV2LinkedSender.Type;
+
+/**
+ * Channel messages T3 Code delivered into a member's thread: per channel, the last message seq the
+ * delivery covers. The text holds the messages; this marks the message as a channel delivery.
+ */
+export const OrchestrationV2ChannelDelivery = Schema.Struct({
+  channels: Schema.Array(
+    Schema.Struct({
+      ownerEnvironmentId: EnvironmentId,
+      channelId: ChannelId,
+      throughSeq: NonNegativeInt,
+      /** The last reaction on the member's own messages the delivery covers, when it had any. */
+      reactionsThrough: Schema.optionalKey(NonNegativeInt),
+    }),
+  ),
+});
+export type OrchestrationV2ChannelDelivery = typeof OrchestrationV2ChannelDelivery.Type;
 
 /**
  * A thread that something came from or is about. `environmentId` is absent for a thread in this
@@ -800,20 +818,23 @@ export function withMessageSenderNote(
     readonly scheduledTaskId?: ScheduledTaskId | undefined;
     readonly senderThreadId?: ThreadId | undefined;
     readonly linkedSender?: OrchestrationV2LinkedSender | undefined;
+    readonly channelDelivery?: OrchestrationV2ChannelDelivery | undefined;
   },
   text: string,
 ): string {
   const agent = message.createdBy === "agent";
   const note =
-    agent && message.linkedSender !== undefined
-      ? `[T3 Code: the agent in T3 thread ${JSON.stringify(message.linkedSender.threadId)} on linked environment ${JSON.stringify(message.linkedSender.environmentId)} sent this message, not the user. You are running on ${message.linkedSender.receiverLabel === undefined ? "the machine it was sent to" : JSON.stringify(message.linkedSender.receiverLabel)}, not on that environment.]`
-      : agent && message.senderThreadId !== undefined
-        ? `[T3 Code: the agent in T3 thread ${JSON.stringify(message.senderThreadId)} sent this message, not the user.]`
-        : message.scheduledTaskId !== undefined
-          ? `[T3 Code: scheduled task ${JSON.stringify(message.scheduledTaskId)} sent this prompt, not the user typing in this chat.]`
-          : agent && message.creationSource === "mcp"
-            ? "[T3 Code: this message came through T3 Code's tools, not from the user typing in this chat.]"
-            : undefined;
+    agent && message.channelDelivery !== undefined
+      ? "[T3 Code: channel messages from other members, delivered by T3 Code, not typed by the user in this chat.]"
+      : agent && message.linkedSender !== undefined
+        ? `[T3 Code: the agent in T3 thread ${JSON.stringify(message.linkedSender.threadId)} on linked environment ${JSON.stringify(message.linkedSender.environmentId)} sent this message, not the user. You are running on ${message.linkedSender.receiverLabel === undefined ? "the machine it was sent to" : JSON.stringify(message.linkedSender.receiverLabel)}, not on that environment.]`
+        : agent && message.senderThreadId !== undefined
+          ? `[T3 Code: the agent in T3 thread ${JSON.stringify(message.senderThreadId)} sent this message, not the user.]`
+          : message.scheduledTaskId !== undefined
+            ? `[T3 Code: scheduled task ${JSON.stringify(message.scheduledTaskId)} sent this prompt, not the user typing in this chat.]`
+            : agent && message.creationSource === "mcp"
+              ? "[T3 Code: this message came through T3 Code's tools, not from the user typing in this chat.]"
+              : undefined;
   if (note === undefined || LEADING_COMMAND.test(text)) return text;
   return text === "" ? note : `${note}\n\n${text}`;
 }
@@ -1855,6 +1876,7 @@ export const OrchestrationV2ConversationMessage = Schema.Struct({
       taskIds: Schema.Array(NodeId),
     }),
   ),
+  channelDelivery: Schema.optional(OrchestrationV2ChannelDelivery),
   /** The fresh scheduled session whose question this message answers, which it continues. */
   askingProviderThreadId: Schema.optional(ProviderThreadId),
 });
@@ -2321,6 +2343,7 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
       senderThreadId: Schema.optional(ThreadId),
       linkedSender: Schema.optional(OrchestrationV2LinkedSender),
       idleCompaction: Schema.optional(OrchestrationV2IdleCompaction),
+      channelDelivery: OrchestrationV2ConversationMessage.fields.channelDelivery,
       workflowScript: OrchestrationV2ConversationMessage.fields.workflowScript,
       freshContext: OrchestrationV2Run.fields.freshContext,
       inputIntent: OrchestrationV2UserMessageInputIntent,
@@ -4071,6 +4094,8 @@ export const OrchestrationV2Command = Schema.Union([
         taskIds: Schema.Array(NodeId),
       }),
     ),
+    /** Server-only: channel messages delivered to a member. Never restarts the running turn. */
+    channelDelivery: Schema.optional(OrchestrationV2ChannelDelivery),
     dispatchMode: Schema.Union([
       Schema.Struct({
         type: Schema.Literal("defer_start"),

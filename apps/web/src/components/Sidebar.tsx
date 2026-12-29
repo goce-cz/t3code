@@ -35,6 +35,7 @@ import {
   effectiveSnoozed,
   threadWokeAt,
 } from "@t3tools/client-runtime/state/thread-settled";
+import { channelKey } from "@t3tools/client-runtime/state/channels";
 import {
   asLaunchingThread,
   createInboxReturnTracker,
@@ -119,6 +120,12 @@ import { readLocalApi } from "../localApi";
 import { configuredHostedAppUrl } from "../hostedPairing";
 import { useSidebarPendingFileDropStore } from "../sidebarPendingFileDropStore";
 import { SidebarFolderDrop } from "./sidebar/SidebarFolderDrop";
+import {
+  SidebarChannelsSection,
+  useOpenSidebarChannel,
+  useSidebarChannelSearch,
+} from "./sidebar/SidebarChannelsSection";
+import { SidebarThreadsSectionHeader } from "./sidebar/SidebarThreadsSectionHeader";
 import {
   pickableProjectGroups,
   projectDisplayNamesByKey,
@@ -422,6 +429,7 @@ const REVEAL_ROW_CLASS_NAME =
 const SETTLED_SHELF_EXPANDED_KEY = "t3code:sidebar:settled-expanded";
 const SNOOZED_SHELF_EXPANDED_KEY = "t3code:sidebar:snoozed-expanded";
 const WORKING_SHELF_EXPANDED_KEY = "t3code:sidebar:working-expanded";
+const THREAD_LIST_EXPANDED_KEY = "t3code:sidebar:threads-expanded";
 
 const inboxReturns = createInboxReturnTracker();
 const sortSettled = createMemoizedSettledThreadSorter<EnvironmentThreadShell>();
@@ -1251,6 +1259,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const isSearchingThreads = threadSearchQuery.trim().length > 0;
   const showRecentSearches = searchFocused && !isSearchingThreads && recentSearches.length > 0;
   const showThreadList = !isSearchingThreads && !showRecentSearches;
+  const [threadListExpanded, setThreadListExpanded] = useLocalStorage(
+    THREAD_LIST_EXPANDED_KEY,
+    true,
+    Schema.Boolean,
+  );
   const allThreads = useQuietThreadShells(isSearchingThreads);
   const threads =
     excludedEnvironmentIds.size === 0
@@ -1673,11 +1686,18 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       return match ? [[key, match] as const] : [];
     }),
   );
+  // Channel results sit above the thread results, and the keys walk both.
+  const channelSearchResults = useSidebarChannelSearch(threadSearchQuery);
+  const openSidebarChannel = useOpenSidebarChannel();
+  const channelResultCount = showRecentSearches ? 0 : channelSearchResults.length;
   const searchResultKeys = showRecentSearches
     ? recentSearches
-    : threadSearchResults.map((thread) =>
-        scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
-      );
+    : [
+        ...channelSearchResults.map((channel) => `channel:${channelKey(channel)}`),
+        ...threadSearchResults.map((thread) =>
+          scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
+        ),
+      ];
 
   // Reads the highlight without following it, so a move does not render the sidebar.
   const missingSearchHighlightKey = useStore(searchHighlight, ({ key }) =>
@@ -1843,7 +1863,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         changeThreadSearch(recentSearches[activeIndex]!);
         return;
       }
-      const result = threadSearchResults[activeIndex];
+      const channel = channelSearchResults[activeIndex];
+      if (channel) {
+        useSearchQueryHistoryStore.getState().remember(threadSearchQuery);
+        openSidebarChannel(channel);
+        return;
+      }
+      const result = threadSearchResults[activeIndex - channelResultCount];
       if (result) selectThreadSearchResult(result);
     }
   };
@@ -2535,6 +2561,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   // Subscribe to draft content only when an otherwise empty sidebar could toggle its empty state.
   const canShowEmptyState =
     showThreadList &&
+    threadListExpanded &&
     draftIds.length === 0 &&
     !hasProjectFolders &&
     pinnedThreads.length + activeThreads.length + workingThreads.length + snoozedThreads.length ===
@@ -3929,6 +3956,20 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         }
       >
         <SidebarGroup className="flex-1" role="presentation">
+          {showThreadList ? (
+            <>
+              <SidebarChannelsSection />
+              <SidebarThreadsSectionHeader
+                expanded={threadListExpanded}
+                onToggle={() => setThreadListExpanded(!threadListExpanded)}
+                threads={
+                  threadListExpanded
+                    ? EMPTY_THREADS
+                    : [...pinnedThreads, ...activeThreads, ...workingThreads]
+                }
+              />
+            </>
+          ) : null}
           {showRecentSearches ? (
             <>
               <SidebarRecentSearches
@@ -3962,6 +4003,17 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             </>
           ) : null}
           {isSearchingThreads ? (
+            <SidebarChannelsSection
+              search={{
+                results: channelSearchResults,
+                resultKeys: searchResultKeys,
+                highlight: searchHighlight,
+                lostHighlightKey: lostSearchHighlightKey,
+                onHighlight: highlightHoveredSearchResult,
+              }}
+            />
+          ) : null}
+          {isSearchingThreads ? (
             threadSearchResults.length > 0 ? (
               <DndContext
                 sensors={dndSensors}
@@ -3973,6 +4025,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 <SidebarThreadSearchResults
                   listRef={searchResultsListRef}
                   results={threadSearchResults}
+                  indexOffset={channelResultCount}
                   resultKeys={searchResultKeys}
                   highlight={searchHighlight}
                   lostHighlightKey={lostSearchHighlightKey}
@@ -3993,7 +4046,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   onFileDropThreads={handleFileDrop}
                 />
               </DndContext>
-            ) : (
+            ) : channelResultCount > 0 && !threadSearch.isPending && !threadSearch.failed ? null : (
               <p
                 role="status"
                 className="px-2 py-6 text-center text-xs text-sidebar-muted-foreground"
@@ -4060,7 +4113,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               )}
             </div>
           ) : null}
-          {showThreadList ? (
+          {showThreadList && threadListExpanded ? (
             <DndContext
               sensors={dndSensors}
               autoScroll={rowsAtRest ? false : SIDEBAR_AUTO_SCROLL}

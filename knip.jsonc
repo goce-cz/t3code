@@ -48,6 +48,7 @@
         "scenarios/*.ts",
         "setup-worktree.ts",
         "sign-macos.ts",
+        "sign-macos-local.ts",
         "prepare-server-compile-cache.cjs",
         "smoke-desktop-app.ts",
         "verify-windows-desktop-artifact.ts",
@@ -113,10 +114,12 @@
     "apps/web": {
       // Worktree setup (scripts/setup-worktree.ts) runs this directly, and evidence
       // fixtures run under node.
+      // The browser loads public/sw.js by URL when web push is turned on.
       "entry": [
         "src/epubPreviewMain.tsx!",
         "src/components/wrapped/mobileWrappedEntry.tsx!",
         "src/components/wrapped/mobileWrappedUtilsShim.ts!",
+        "public/sw.js!",
         "scripts/warm-dep-cache.ts",
         "test/fixtures/**/*.mjs",
       ],

@@ -9,6 +9,8 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import { useGT } from "gt-react";
 import { PencilIcon, QuoteIcon } from "lucide-react";
 import {
+  createContext,
+  use,
   useEffect,
   useId,
   useRef,
@@ -39,6 +41,14 @@ import { resolveAssistantCitationCommentDismissal } from "./assistantCitationCom
 import { observeAssistantCitationCommentSource } from "./AssistantCitationSource";
 import { composerFloatingLayerProps } from "./composerEventScope";
 import { textDirection } from "~/textDirection";
+
+/**
+ * Opens a composer chip's source where the composer is not a thread's, such as a channel's, in
+ * place of the thread route.
+ */
+export const CitationSourceOpenerContext = createContext<
+  ((citation: AssistantCitation) => void) | null
+>(null);
 
 function useCitationSourceLinkProps(citation: AssistantCitation) {
   const navigate = useNavigate();
@@ -241,6 +251,7 @@ export function AssistantCitationChip({
   const gt = useGT();
   const view = useOwnerWindow();
   const sourceLinkProps = useCitationSourceLinkProps(citation);
+  const openSource = use(CitationSourceOpenerContext);
   const commentInputRef = useRef<HTMLTextAreaElement>(null);
   const commentPopupRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -379,16 +390,35 @@ export function AssistantCitationChip({
       }
     : pencil;
   const label = assistantCitationLabel(citation);
-  const composerSourceLink = (
-    <Link
-      {...sourceLinkProps}
-      className="inline-flex min-w-0 items-center gap-[0.2em] self-baseline text-inherit no-underline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-current rounded-sm"
-      aria-label={gt`View cited assistant text: ${{ label }}`}
-    >
+  const sourceClassName =
+    "inline-flex min-w-0 items-center gap-[0.2em] self-baseline text-inherit no-underline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-current rounded-sm";
+  const sourceContent = (
+    <>
       <QuoteIcon aria-hidden="true" />
       <ContextChipLabel className="max-w-[16em]" dir={textDirection(label)}>
         {label}
       </ContextChipLabel>
+    </>
+  );
+  const composerSourceLink = openSource ? (
+    <a
+      href="#"
+      className={sourceClassName}
+      aria-label={gt`View cited message: ${{ label }}`}
+      onClick={(event) => {
+        event.preventDefault();
+        openSource(citation);
+      }}
+    >
+      {sourceContent}
+    </a>
+  ) : (
+    <Link
+      {...sourceLinkProps}
+      className={sourceClassName}
+      aria-label={gt`View cited assistant text: ${{ label }}`}
+    >
+      {sourceContent}
     </Link>
   );
   return (

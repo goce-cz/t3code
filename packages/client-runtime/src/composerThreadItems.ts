@@ -80,13 +80,15 @@ export function matchComposerThreadItems(
     query: string;
     /** Recency is measured against this time. */
     now: number;
+    /** With no query, offer the most recently updated threads instead of nothing. */
+    recentWhenEmpty?: boolean;
     /** This client's own opens, which rank like the palette's. */
     threadOpens: ThreadOpenLedger;
   },
   resolve: M = mSource,
 ): ComposerThreadItem[] {
   const query = foldSearchQuery(input.query);
-  if (query.length === 0) return [];
+  if (query.length === 0 && input.recentWhenEmpty !== true) return [];
   // Closing an unused side chat deletes it, so only one with a message is offered.
   const isOwnSideChat = (shell: ComposerThreadCandidate) =>
     shell.lineage.sideChat === true &&
@@ -108,26 +110,28 @@ export function matchComposerThreadItems(
       ...options,
       picks: false,
     });
-  return rankSearchItems(candidates, score)
-    .slice(0, COMPOSER_THREAD_RESULT_LIMIT)
-    .map(({ item: shell }) => {
-      const machine =
-        shell.environmentId === input.environmentId
-          ? undefined
-          : input.linkedEnvironments.get(shell.environmentId);
-      return {
-        id: `thread:${shell.environmentId}:${shell.id}`,
-        type: "thread",
-        thread: { environmentId: shell.environmentId, threadId: shell.id },
-        label: shell.title,
-        description: isOwnSideChat(shell)
-          ? resolve(msg("Side chat"))
-          : machine === undefined
-            ? resolve(msg({ context: "noun, search result type" })`Thread`)
-            : resolve(msg`Thread on ${{ machine }}`),
-        matchedByTypo: score(shell, { typos: false }) === null,
-      };
-    });
+  const matched =
+    query.length === 0
+      ? [...candidates].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      : rankSearchItems(candidates, score).map(({ item }) => item);
+  return matched.slice(0, COMPOSER_THREAD_RESULT_LIMIT).map((shell) => {
+    const machine =
+      shell.environmentId === input.environmentId
+        ? undefined
+        : input.linkedEnvironments.get(shell.environmentId);
+    return {
+      id: `thread:${shell.environmentId}:${shell.id}`,
+      type: "thread",
+      thread: { environmentId: shell.environmentId, threadId: shell.id },
+      label: shell.title,
+      description: isOwnSideChat(shell)
+        ? resolve(msg("Side chat"))
+        : machine === undefined
+          ? resolve(msg({ context: "noun, search result type" })`Thread`)
+          : resolve(msg`Thread on ${{ machine }}`),
+      matchedByTypo: query.length > 0 && score(shell, { typos: false }) === null,
+    };
+  });
 }
 
 export interface ComposerEnvironmentCandidate {

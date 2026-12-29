@@ -35,6 +35,7 @@ import type { servicePreflightCommand } from "./cli/servicePreflight.ts";
 import type { speechWorkerCommand } from "./cli/speechWorker.ts";
 import type { sshHelperCommand } from "./cli/sshHelper.ts";
 import type { themeCommand } from "./cli/theme.ts";
+import type { channelCommand } from "./cli/channel.ts";
 import type { threadCommand } from "./cli/thread.ts";
 import type { traceCommand } from "./cli/trace.ts";
 import type { triageCommand } from "./cli/triage.ts";
@@ -132,6 +133,7 @@ type LoadedCliSubcommand =
   | typeof browserCommand
   | typeof projectCommand
   | typeof threadCommand
+  | typeof channelCommand
   | typeof feedbackCommand
   | typeof usageCommand
   | typeof workflowCommand
@@ -234,6 +236,11 @@ function makeSubcommandEntries(
       name: "thread",
       description: "Start, message, and read threads on the running server.",
       load: () => import("./cli/thread.ts").then((m) => m.threadCommand),
+    },
+    {
+      name: "channel",
+      description: "Read channels and post to them on the running server.",
+      load: () => import("./cli/channel.ts").then((m) => m.channelCommand),
     },
     {
       name: "usage",

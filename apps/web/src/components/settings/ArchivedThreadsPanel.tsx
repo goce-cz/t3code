@@ -24,6 +24,8 @@ import { useSettingsScope } from "./SettingsScopeContext";
 import { useThreadActions } from "../../hooks/useThreadActions";
 import { readLocalApi } from "../../localApi";
 import { useArchivedThreadSnapshots } from "../../lib/archivedThreadsState";
+import { type ListedChannel, useListedChannels } from "../../state/channels";
+import { ArchivedChannelsSection } from "./ArchivedChannelsSection";
 import { RelativeTime } from "../RelativeTime";
 import { Button } from "../ui/button";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/input-group";
@@ -105,6 +107,7 @@ export function ArchivedThreadsPanel() {
   const m = useMessages();
   const { scope, groups: projectGroups, environments } = useSettingsScope();
   const { unarchiveThread, confirmAndDeleteThread } = useThreadActions();
+  const listedChannels = useListedChannels();
   const pendingActionsRef = useRef(new Set<string>());
   const searchInputRef = useRef<HTMLInputElement>(null);
   const [searchQuery, setSearchQuery] = useState("");
@@ -261,6 +264,38 @@ export function ArchivedThreadsPanel() {
     return filtered;
   })();
 
+  // Channels belong to no project, so a project's scope leaves them out.
+  const archivedChannels =
+    scope.kind === "project" || scope.kind === "checkout"
+      ? []
+      : listedChannels
+          .filter(
+            (channel) => channel.archived && scope.environmentIds.includes(channel.environmentId),
+          )
+          .sort((a, b) => a.name.localeCompare(b.name) || a.channelId.localeCompare(b.channelId));
+  const channelEnvironmentLabelOf =
+    hasMultipleEnvironments ||
+    new Set(archivedChannels.map((channel) => channel.environmentId)).size > 1
+      ? (channel: ListedChannel) => {
+          const environment = environments.find(
+            (candidate) => candidate.environmentId === channel.environmentId,
+          );
+          if (!environment) return channel.environmentId;
+          const { primary, secondary } = settingsScopeEnvironmentLabels(environment, environments);
+          return secondary ? `${primary} (${secondary})` : primary;
+        }
+      : null;
+  const channelQuery = searchQuery.trim().replace(/^#+/, "").toLocaleLowerCase();
+  const matchingChannels = channelQuery
+    ? archivedChannels.filter(
+        (channel) =>
+          channel.name.toLocaleLowerCase().includes(channelQuery) ||
+          channel.description.toLocaleLowerCase().includes(channelQuery) ||
+          (channelEnvironmentLabelOf?.(channel).toLocaleLowerCase().includes(channelQuery) ??
+            false),
+      )
+    : archivedChannels;
+
   type ArchivedThread = (typeof archivedGroups)[number]["threads"][number];
 
   const clearSearch = () => {
@@ -386,7 +421,11 @@ export function ArchivedThreadsPanel() {
     );
   };
 
-  const empty = archivedGroups.length === 0 && !isLoadingArchive && !archiveError;
+  const empty =
+    archivedGroups.length === 0 &&
+    archivedChannels.length === 0 &&
+    !isLoadingArchive &&
+    !archiveError;
   return (
     <SettingsPageContainer className={empty ? "min-h-full" : ""}>
       {empty ? (
@@ -416,7 +455,7 @@ export function ArchivedThreadsPanel() {
             </PageEmptyTiles>
           </PageEmptyState>
         </SettingsSection>
-      ) : archivedGroups.length === 0 ? (
+      ) : archivedGroups.length === 0 && archivedChannels.length === 0 ? (
         <SettingsSection
           id={isLoadingArchive ? undefined : searchableSetting("archive").id}
           title={searchableSetting("archive").title}
@@ -486,7 +525,7 @@ export function ArchivedThreadsPanel() {
               ) : null}
             </InputGroup>
           </SettingsSearchTarget>
-          {filteredGroups.length === 0 ? (
+          {filteredGroups.length === 0 && matchingChannels.length === 0 ? (
             <div role="status">
               <PageEmptyState
                 icon={<SearchIcon />}
@@ -516,6 +555,12 @@ export function ArchivedThreadsPanel() {
               </SettingsSection>
             ))
           )}
+          {matchingChannels.length > 0 ? (
+            <ArchivedChannelsSection
+              channels={matchingChannels}
+              environmentLabelOf={channelEnvironmentLabelOf}
+            />
+          ) : null}
         </>
       )}
     </SettingsPageContainer>

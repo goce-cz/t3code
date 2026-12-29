@@ -624,6 +624,7 @@ export function filterCommandPaletteGroups(
     projectSearchItems: ReadonlyArray<CommandPaletteActionItem>;
     settingsSearchItems?: ReadonlyArray<CommandPaletteActionItem>;
     threadSearchItems: ReadonlyArray<CommandPaletteActionItem>;
+    channelSearchItems?: ReadonlyArray<CommandPaletteActionItem>;
     /** Threads whose messages match, best first; threads already listed are skipped. */
     threadMessageItems?: ReadonlyArray<CommandPaletteActionItem>;
     /** The value of the message item that leads; see `leadFor`. */
@@ -681,6 +682,13 @@ export function filterCommandPaletteGroups(
         value: "threads-search",
         label: resolve(msg("Threads")),
         items: input.threadSearchItems,
+      });
+    }
+    if (input.channelSearchItems && input.channelSearchItems.length > 0) {
+      searchableGroups.push({
+        value: "channels-search",
+        label: resolve(msg("Channels")),
+        items: input.channelSearchItems,
       });
     }
     if (input.projectSearchItems.length > 0) {

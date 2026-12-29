@@ -4,6 +4,7 @@ import {
   scopeThreadRef,
 } from "@t3tools/client-runtime/environment";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { ChannelId, EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ClientSettings } from "@t3tools/contracts/settings";
 import { createBrowserHistory, createHashHistory } from "@tanstack/react-router";
 import * as Schema from "effect/Schema";
@@ -27,6 +28,7 @@ import { resolveWindowTitleThreadStatus } from "./components/Sidebar.logic";
 import { startSshPasswordPromptQueue } from "./components/desktop/SshPasswordPromptDialog";
 import { startKeybindingsUpdateToasts } from "./components/KeybindingsUpdateToast";
 import { startThreadNotifications } from "./components/ThreadNotificationCoordinator";
+import { startWebPush } from "./webPush";
 import { startGitHubStarPromptSync } from "./components/GitHubStarPrompt";
 import { startAgentOpenedPreviews } from "./components/preview/agentOpenedPreviews";
 import { startMainAppLocationTracking } from "./components/sidebar/mainAppLocation";
@@ -68,6 +70,7 @@ import { startProviderAuthDelivery } from "./providerAuthDelivery";
 import { getRouter, type AppRouter } from "./router";
 import { useThreadPopoutStore } from "./threadPopoutStore";
 import { appAtomRegistry } from "./rpc/atomRegistry";
+import { listedChannelAtom } from "./state/channels";
 import { environmentProjects } from "./state/projects";
 import { primaryRelayTracingAllowedAtom, primaryServerConfigAtom } from "./state/server";
 import { environmentShell } from "./state/shell";
@@ -156,13 +159,27 @@ function readOpenThreadRef(router: AppRouter): ScopedThreadRef | null {
   return resolveActiveThreadRouteRef(target, draft);
 }
 
+function readOpenChannel(
+  router: AppRouter,
+): { readonly environmentId: EnvironmentId; readonly channelId: ChannelId } | null {
+  const match = router.state.matches.at(-1);
+  if (match?.routeId !== "/_chat/channels/$environmentId/$channelId") return null;
+  const params = match.params as { readonly environmentId: string; readonly channelId: string };
+  return {
+    environmentId: params.environmentId as EnvironmentId,
+    channelId: params.channelId as ChannelId,
+  };
+}
+
 /**
- * Names the open thread and its project in the window title, or the app when none is open.
- * Screen readers read it on Alt+Tab, so it can lead with the thread and what it's doing.
+ * Names the open thread and its project, or the open channel, in the window title, or the app when
+ * neither is open. Screen readers read it on Alt+Tab, so it can lead with the thread and what it's
+ * doing.
  */
 function startDocumentTitle(router: AppRouter): void {
   const readOnGuestPage = () => router.state.matches.some((match) => match.routeId === "/guest");
   let openThreadRef = readOpenThreadRef(router);
+  let openChannel = readOpenChannel(router);
   let onGuestPage = readOnGuestPage();
   const write = async () => {
     if (!isClientSettingsHydrated() || getClientSettings().broadcastMode) {
@@ -176,6 +193,11 @@ function startDocumentTitle(router: AppRouter): void {
       openThreadRef === null
         ? null
         : appAtomRegistry.get(environmentThreadShells.quietThreadShellAtom(openThreadRef));
+    const channel =
+      thread === null && openChannel !== null
+        ? appAtomRegistry.get(listedChannelAtom(openChannel.environmentId, openChannel.channelId))
+            .channel
+        : null;
     const project =
       thread === null
         ? null
@@ -193,7 +215,7 @@ function startDocumentTitle(router: AppRouter): void {
           appAtomRegistry.get(primaryServerConfigAtom)?.environment.serverVersion ?? null,
       }),
       projectTitle: project ? (scratchProjectDefaultLabel(project, m) ?? project.title) : null,
-      threadTitle: thread?.title ?? null,
+      threadTitle: thread?.title ?? (channel === null ? null : `#${channel.name}`),
       ...(getClientSettings().screenReaderWindowTitle && {
         screenReader: {
           threadStatus: thread === null ? null : resolveWindowTitleThreadStatus(thread, m),
@@ -209,24 +231,33 @@ function startDocumentTitle(router: AppRouter): void {
   const watchOpenThread = () => {
     unsubscribeOpenThread();
     unsubscribeOpenThread =
-      openThreadRef === null
-        ? () => {}
-        : appAtomRegistry.subscribe(
+      openThreadRef !== null
+        ? appAtomRegistry.subscribe(
             environmentThreadShells.quietThreadShellAtom(openThreadRef),
             write,
-          );
+          )
+        : openChannel !== null
+          ? appAtomRegistry.subscribe(
+              listedChannelAtom(openChannel.environmentId, openChannel.channelId),
+              write,
+            )
+          : () => {};
   };
   // The draft store changes on every keystroke; only a new open thread matters here.
   const updateOpenThread = () => {
     const next = readOpenThreadRef(router);
+    const nextChannel = readOpenChannel(router);
     const nextOnGuestPage = readOnGuestPage();
     if (
       nextOnGuestPage === onGuestPage &&
-      (next && scopedThreadKey(next)) === (openThreadRef && scopedThreadKey(openThreadRef))
+      (next && scopedThreadKey(next)) === (openThreadRef && scopedThreadKey(openThreadRef)) &&
+      nextChannel?.environmentId === openChannel?.environmentId &&
+      nextChannel?.channelId === openChannel?.channelId
     ) {
       return;
     }
     openThreadRef = next;
+    openChannel = nextChannel;
     onGuestPage = nextOnGuestPage;
     watchOpenThread();
     write();
@@ -322,6 +353,7 @@ export function startAppServices(): AppRouter {
   void whenLocaleReady().then(() => startDocumentTitle(router));
   startKeybindingsUpdateToasts();
   startThreadNotifications(appAtomRegistry, router);
+  startWebPush(appAtomRegistry, router);
   startHostEnvironmentLookup();
   appAtomRegistry.subscribe(primaryRelayTracingAllowedAtom, setServerRelayTelemetry, {
     immediate: true,

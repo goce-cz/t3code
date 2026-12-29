@@ -1348,6 +1348,17 @@ describe("sidebar thread card layout", () => {
       heights: [82, 82, 82, 82, 82],
     },
     {
+      // Without the avatar, the status keeps the time's place.
+      name: "avatar hidden",
+      layout: {
+        top: ["projectIcon", "projectName", "spacer", "time"],
+        middle: ["title"],
+        bottom: ["environment", "spacer", "terminals", "pullRequest", "issues", "agents"],
+        hidden: ["branch", "avatar"],
+      },
+      heights: [82, 82, 82, 82, 82],
+    },
+    {
       // A time that ends the top line sits in the status slot, even after agents fold into it.
       name: "title on top, agents folding into its line",
       layout: {
@@ -1564,7 +1575,29 @@ describe("sidebar thread card layout", () => {
         const inlineTime = card.querySelector(":scope > div:first-child > .tabular-nums");
         expect(inlineTime, `${state}: time outside the status slot`).toBeNull();
       }
-      if (state === "working") {
+      const resolved = resolveSidebarRowLayout(layout);
+      const lineOf = (id: string) =>
+        (["top", "middle", "bottom"] as const).find((line) =>
+          resolved[line].some((token) => token.id === id),
+        );
+      const avatarLine = lineOf("avatar");
+      if (state === "working" && avatarLine !== undefined) {
+        // A shown avatar carries the status as its badge, on whichever line holds the avatar.
+        const lines = [...card.children];
+        const badge = card.querySelector('[role="img"][aria-label="Working"]');
+        expect(badge, "working: status badge").not.toBeNull();
+        expect(card.textContent, "working: no status label beside the badge").not.toContain(
+          "Working",
+        );
+        // A layout that never placed the avatar puts it before the title.
+        expect(avatarLine, "working: avatar beside the title").toBe(lineOf("title"));
+        const titleNode = screen.getByText(thread(state).title, { exact: true }).first().element();
+        expect(
+          lines.findIndex((line) => line.contains(badge)),
+          "working: line holding the badge",
+        ).toBe(lines.findIndex((line) => line.contains(titleNode)));
+      }
+      if (state === "working" && avatarLine === undefined) {
         // The status takes the time's place: on its line, or the top line when the time is hidden.
         const timeLine =
           (["middle", "bottom"] as const).find(
@@ -1583,7 +1616,6 @@ describe("sidebar thread card layout", () => {
         );
       }
       // The environment shows wherever the layout places it, as on main, even with one machine.
-      const resolved = resolveSidebarRowLayout(layout);
       const placesEnvironment = (["top", "middle", "bottom"] as const).some((line) =>
         resolved[line].some((token) => token.id === "environment"),
       );
@@ -1765,6 +1797,72 @@ describe("sidebar thread group collapse", () => {
     await userEvent.click(heading("snoozed"));
     await expect.element(heading("snoozed")).toHaveAttribute("aria-expanded", "true");
     expect(heading("active").getAttribute("aria-expanded")).toBe("true");
+  });
+});
+
+describe("sidebar thread list collapse", () => {
+  it("folds every thread away and shows the most urgent status on its heading", async () => {
+    using stack = new DisposableStack();
+    const key = "t3code:sidebar:threads-expanded";
+    const previous = window.localStorage.getItem(key);
+    stack.defer(() =>
+      previous === null
+        ? window.localStorage.removeItem(key)
+        : window.localStorage.setItem(key, previous),
+    );
+    window.localStorage.removeItem(key);
+
+    const proj = project("t3code");
+    vi.mocked(useProjects).mockReturnValue([proj]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([
+      makeThreadFixture({
+        environmentId: proj.environmentId,
+        id: ThreadId.make("quiet"),
+        projectId: proj.id,
+        title: "Quiet thread",
+      }),
+      makeThreadFixture({
+        environmentId: proj.environmentId,
+        id: ThreadId.make("asking"),
+        projectId: proj.id,
+        title: "Asking thread",
+        hasPendingApprovals: true,
+      }),
+    ]);
+    vi.mocked(useServerConfigEnvironmentIds).mockReturnValue(new Set([proj.environmentId]));
+    vi.mocked(useThreadRouteTarget).mockReturnValue(null);
+    vi.mocked(useHandleNewThread).mockReturnValue({
+      activeDraftThread: null,
+      activeThread: null,
+      defaultProjectRef: { environmentId: proj.environmentId, projectId: proj.id },
+      defaultProjectFallbackReady: true,
+      handleNewThread: vi.fn().mockResolvedValue(null),
+      routeDraftId: null,
+      routeThreadRef: null,
+    });
+
+    await using screen = await render(
+      <SidebarProvider>
+        <div className="flex w-64 min-w-0 flex-col overflow-hidden">
+          <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+        </div>
+      </SidebarProvider>,
+    );
+
+    const toggle = screen.getByTestId("sidebar-threads-toggle");
+    await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
+    await expect.element(toggle).toHaveTextContent("Threads");
+    await expect.element(screen.getByText("Asking thread")).toBeVisible();
+
+    await userEvent.click(toggle);
+    await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
+    await expect.element(screen.getByText("Asking thread")).not.toBeInTheDocument();
+    await expect.element(toggle).toHaveAccessibleName("Threads Approval");
+    expect(window.localStorage.getItem(key)).toBe("false");
+
+    await userEvent.click(toggle);
+    await expect.element(screen.getByText("Asking thread")).toBeVisible();
+    await expect.element(toggle).toHaveAccessibleName("Threads");
   });
 });
 

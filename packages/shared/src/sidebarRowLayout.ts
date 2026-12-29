@@ -16,6 +16,8 @@ const SIDEBAR_ROW_ITEM_IDS = [
   "subagents",
   "time",
   "spacer",
+  // The thread's avatar with its status as a badge; web only.
+  "avatar",
 ] as const;
 export type SidebarRowItemId = (typeof SIDEBAR_ROW_ITEM_IDS)[number];
 export type SidebarRowItemForm = "wide" | "compact" | "truncate" | "wrap";
@@ -48,7 +50,7 @@ export type DefaultStoredSidebarRowLayout = Readonly<
 // it. Running subagents is new; it only shows while a thread runs some.
 export const DEFAULT_STORED_SIDEBAR_ROW_LAYOUT: DefaultStoredSidebarRowLayout = {
   top: ["projectIcon", "projectName", "spacer", "time"],
-  middle: ["title"],
+  middle: ["avatar", "title"],
   bottom: [
     "environment:wide",
     "spacer",
@@ -63,6 +65,9 @@ export const DEFAULT_STORED_SIDEBAR_ROW_LAYOUT: DefaultStoredSidebarRowLayout = 
 
 // Every client receives the layout in server settings, so it stays small.
 const MAX_SPACERS = 6;
+
+// Added after agents learned to place every item; a layout without them keeps them in their place.
+const OPTIONAL_ITEM_IDS: ReadonlyArray<SidebarRowItemId> = ["avatar"];
 
 /**
  * Why an agent's layout cannot be set, or null when it can. Unlike the clients' tolerant reading,
@@ -106,7 +111,9 @@ export function sidebarRowLayoutProblem(layout: StoredSidebarRowLayout): string 
       placed.add(id);
     }
   }
-  const missing = SIDEBAR_ROW_ITEM_IDS.filter((id) => id !== "spacer" && !placed.has(id));
+  const missing = SIDEBAR_ROW_ITEM_IDS.filter(
+    (id) => id !== "spacer" && !OPTIONAL_ITEM_IDS.includes(id) && !placed.has(id),
+  );
   return missing.length > 0
     ? `Place every item. Missing: ${missing.join(", ")}. Put ones to hide in "hidden".`
     : null;
@@ -120,6 +127,7 @@ export const SIDEBAR_ROW_LAYOUT_GUIDE = [
   'Forms: write "id:form". environment and branch take wide (icon and name) or compact (icon only). title takes truncate (one line) or wrap.',
   '`keep: ["middle", "bottom"]` gives every row the same height. Without it, a line with nothing to show for a thread folds away.',
   "`agents` is the provider's logo. `time` shows how long ago a thread was active, or its status such as Working.",
+  "`avatar` is the thread's avatar, as channels show it, with its status as a badge; while it shows, the status leaves `time`. Mobile does not show it.",
   "Each client applies a set once; a later change in that client's Settings wins. `{}` sets the stock layout.",
   "A set replaces the rows on every client, including an arrangement the user made in Settings, which no tool can read. If they arranged rows themselves, or want one device only, set nothing: send them to Settings → Appearance (mobile: Settings → Thread rows).",
 ].join("\n");

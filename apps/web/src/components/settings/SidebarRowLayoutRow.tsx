@@ -19,6 +19,7 @@ import {
   PlusIcon,
   ShuffleIcon,
   CpuIcon,
+  CircleUserRoundIcon,
   SquareDashedIcon,
   TerminalIcon,
   TypeIcon,
@@ -860,6 +861,7 @@ const ITEM_ICONS: Record<Exclude<SidebarRowItemId, "spacer">, typeof TypeIcon> =
   issues: IssueGlyph.issue,
   agents: CpuIcon,
   time: ClockIcon,
+  avatar: CircleUserRoundIcon,
 };
 
 function ItemFace(props: { token: SidebarRowToken }) {

@@ -151,10 +151,15 @@ import * as ProcessRunner from "./processRunner.ts";
 import * as GitManager from "./git/GitManager.ts";
 import * as EnvironmentTheme from "./environmentTheme.ts";
 import * as HomeWidgets from "./homeWidgets.ts";
+import * as ChannelDeliveryReactor from "./channels/ChannelDeliveryReactor.ts";
+import * as ChannelSync from "./channels/ChannelSync.ts";
+import * as Channels from "./channels/ChannelService.ts";
 import * as Keybindings from "./keybindings.ts";
 import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
 import * as ServerOwnership from "./serverOwnership.ts";
 import * as AgentAwarenessRelay from "./relay/AgentAwarenessRelay.ts";
+import * as WebPushReactor from "./webPush/WebPushReactor.ts";
+import * as WebPushService from "./webPush/WebPushService.ts";
 import { hasCloudPublicConfig } from "./cloud/publicConfig.ts";
 import * as ServerSettings from "./serverSettings.ts";
 import * as ManagedLimits from "./policy/managedLimits.ts";
@@ -867,6 +872,16 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   layerProviderInstallationRefresh,
   ProviderInstallation.layer,
   ReplayMarkers.layer,
+  Layer.effectDiscard(
+    Effect.gen(function* () {
+      yield* (yield* ChannelDeliveryReactor.make).start();
+      yield* (yield* WebPushReactor.WebPushReactor).start();
+    }),
+  ).pipe(
+    Layer.provide(WebPushReactor.layer),
+    Layer.provideMerge(Channels.layer),
+    Layer.provideMerge(WebPushService.layer),
+  ),
   Layer.effectDiscard(ProjectSettingsOverrideSweep.sweep),
   Layer.effectDiscard(
     Effect.gen(function* () {
@@ -1090,6 +1105,8 @@ const layerMakeRoutes = Layer.mergeAll(
   Layer.effectDiscard(
     RemoteDelegation.RemoteDelegation.pipe(Effect.flatMap((remote) => remote.start())),
   ),
+  // Shares channels with linked environments over the links this environment holds.
+  Layer.effectDiscard(ChannelSync.followLinks),
   // Runs moves that waited for a turn to end, and settles any a restart cut short.
   Layer.effectDiscard(
     ThreadHandoff.ThreadHandoff.pipe(Effect.flatMap((handoff) => handoff.start_())),

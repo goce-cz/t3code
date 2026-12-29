@@ -466,9 +466,9 @@ export function resolveDirectPairingUrl(endpointUrl: string, credential: string)
 export function resolveHostedPairingUrl(
   endpointUrl: string,
   credential: string,
-  hostedAppUrl: string,
+  hostedAppUrl: string | null,
 ): string | null {
-  if (new URL(endpointUrl).protocol !== "https:") {
+  if (hostedAppUrl === null || new URL(endpointUrl).protocol !== "https:") {
     return null;
   }
   const url = new URL("/pair", hostedAppUrl);
@@ -479,7 +479,7 @@ export function resolveHostedPairingUrl(
 export function resolveAdvertisedEndpointPairingUrl(
   endpoint: AdvertisedEndpoint,
   credential: string,
-  hostedAppUrl: string,
+  hostedAppUrl: string | null,
 ): string {
   if (endpoint.compatibility.hostedHttpsApp === "compatible") {
     return (
@@ -555,7 +555,8 @@ export function pairingShareOptions(
   input: {
     readonly endpoints: ReadonlyArray<AdvertisedEndpoint>;
     readonly credential: string;
-    readonly hostedAppUrl: string;
+    /** Null when no hosted app may be offered; every link then points at the environment itself. */
+    readonly hostedAppUrl: string | null;
   },
   resolve: M = mSource,
 ): ReadonlyArray<PairingShareOption> {

@@ -24,7 +24,7 @@ export const createSearchHighlight = () =>
 
 export type SearchHighlight = ReturnType<typeof createSearchHighlight>;
 
-/** The first thread result stands in for a missing highlight; recent searches have none. */
+/** The first result stands in for a missing highlight; recent searches have none. */
 export const activeSearchResultIndex = (
   keys: ReadonlyArray<string>,
   key: string | null,
@@ -102,6 +102,8 @@ export function SidebarThreadSearchResults({
 }: {
   listRef: RefObject<HTMLUListElement | null>;
   results: ReadonlyArray<EnvironmentThreadShell>;
+  /** How many channel results come before these in `resultKeys`. */
+  indexOffset: number;
   resultKeys: ReadonlyArray<string>;
   highlight: SearchHighlight;
   /** A highlight that left the results, which scrolls into view if it comes back. */
@@ -134,7 +136,8 @@ export function SidebarThreadSearchResults({
       aria-label={gt`Thread search results`}
       className="flex flex-col gap-px"
     >
-      {props.results.map((thread, index) => {
+      {props.results.map((thread, threadIndex) => {
+        const index = props.indexOffset + threadIndex;
         const threadKey = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
         const projectKey = `${thread.environmentId}:${thread.projectId}`;
         const isHighlighted = activeIndex === index;

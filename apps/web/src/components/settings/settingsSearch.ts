@@ -911,7 +911,16 @@ const SETTINGS_ROWS = [
     id: "thread-notifications",
     title: msg("Thread notifications"),
     to: "/settings/general",
-    searchTerms: [msg("notification sound alert completion input approval desktop")],
+    searchTerms: [
+      msg("notification sound alert completion input approval desktop channel mention"),
+    ],
+  },
+  {
+    id: "web-push-notifications",
+    title: msg("Notifications on this device"),
+    to: "/settings/general",
+    searchTerms: [msg("push notification phone pwa home screen background closed mention")],
+    primaryEnvironmentOnly: true,
   },
   {
     id: "notifications-only-when-needed",
@@ -930,7 +939,9 @@ const SETTINGS_ROWS = [
     id: "in-app-notifications",
     title: msg("In-app notifications"),
     to: "/settings/general",
-    searchTerms: [msg("notification toast popup completion input approval failure")],
+    searchTerms: [
+      msg("notification toast popup completion input approval failure channel mention"),
+    ],
   },
   {
     id: "telemetry",
@@ -1823,7 +1834,7 @@ const SETTINGS_ROWS = [
     id: "archive",
     title: msg("Archived threads"),
     to: "/settings/archived",
-    searchTerms: [msg("restore reopen deleted history projects")],
+    searchTerms: [msg("restore reopen deleted history projects channels")],
   },
 ] as const satisfies ReadonlyArray<SettingsSearchItem>;
 

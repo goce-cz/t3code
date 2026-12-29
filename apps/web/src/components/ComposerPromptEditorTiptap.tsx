@@ -227,6 +227,8 @@ export interface ComposerPromptEditorProps {
   cursor: number;
   richTextEnabled?: boolean;
   literalText?: boolean;
+  /** False where `@word` names no file, so it stays text; a markdown file link still becomes a chip. */
+  fileMentions?: boolean;
   contextRecords: ComposerDraftContextRecords;
   buildContextClipboardFragment?:
     | ((contextIds: ReadonlyArray<string>) => string | null)
@@ -1408,6 +1410,7 @@ function ComposerPromptEditorTiptapInner(
     cursor,
     richTextEnabled,
     literalText = false,
+    fileMentions = true,
     contextRecords,
     buildContextClipboardFragment,
     importContextFragment,
@@ -1665,7 +1668,7 @@ function ComposerPromptEditorTiptapInner(
     const tokens = literalText ? [] : collectComposerPromptInlineTokens(`${text}\n`);
     const isChip = (token: (typeof tokens)[number] | undefined) =>
       token?.type === "secret" ||
-      token?.type === "mention" ||
+      (token?.type === "mention" && (fileMentions || !token.source.startsWith("@"))) ||
       (token?.type === "skill" && skillLabelFor(token.value) !== null) ||
       (token?.type === "model" && isKnownModel(token.instanceId, token.model));
     const lastToken = tokens.at(-1);
@@ -1690,7 +1693,7 @@ function ComposerPromptEditorTiptapInner(
       const nested = ["listItem", "taskItem", "blockquote"].some((name) =>
         hasAncestor($paste, name),
       );
-      const options = { styling: richText, literalText, literalLength, isKnownModel };
+      const options = { styling: richText, literalText, literalLength, isKnownModel, fileMentions };
       const pastedList =
         !onNewLine &&
         $paste.parentOffset === 0 &&
@@ -1710,7 +1713,14 @@ function ComposerPromptEditorTiptapInner(
       insertMarkdownParagraphs(
         text,
         skillLabelFor,
-        { styling: richText, blocks: !nested, literalText, literalLength, isKnownModel },
+        {
+          styling: richText,
+          blocks: !nested,
+          literalText,
+          literalLength,
+          isKnownModel,
+          fileMentions,
+        },
         (content) => {
           editorInstance
             .chain()
@@ -2449,6 +2459,7 @@ function ComposerPromptEditorTiptapInner(
                 styling: richText,
                 literalText,
                 isKnownModel,
+                fileMentions,
               }),
             ),
             plugins: editor.state.plugins,
@@ -2468,6 +2479,7 @@ function ComposerPromptEditorTiptapInner(
                 styling: richText,
                 literalText,
                 isKnownModel,
+                fileMentions,
               }),
             ),
             plugins: editor.state.plugins,
@@ -2477,7 +2489,12 @@ function ComposerPromptEditorTiptapInner(
     } else if (previousSnapshot.value !== value) {
       saveCitationDraft(editor, previousSnapshot.value, draftKey);
       editor.commands.setContent(
-        buildDocJson(value, skillLabelFor, { styling: richText, literalText, isKnownModel }),
+        buildDocJson(value, skillLabelFor, {
+          styling: richText,
+          literalText,
+          isKnownModel,
+          fileMentions,
+        }),
         {
           emitUpdate: false,
         },
@@ -2525,6 +2542,7 @@ function ComposerPromptEditorTiptapInner(
     expandEditorCursor,
     initialExpandedCursor,
     literalText,
+    fileMentions,
     richText,
     skillLabelFor,
     isKnownModel,
@@ -2845,6 +2863,7 @@ function insertMarkdownParagraphs(
     literalText?: boolean;
     literalLength?: number;
     isKnownModel?: IsKnownModel;
+    fileMentions?: boolean;
   },
   insertContent: (content: JSONContent[] | JSONContent) => void,
 ): void {

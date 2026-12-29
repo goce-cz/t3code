@@ -162,6 +162,20 @@ describe("connectedPairingEndpoints", () => {
     ]);
   });
 
+  it("points at the environment itself when there is no hosted app to go through", () => {
+    const endpoints = connectedPairingEndpoints({
+      entry: { ...bearer("https://host.tailnet.example.ts.net/"), enabled: true },
+      directEndpoints: undefined,
+      prepared: null,
+      connectHttpBaseUrl: undefined,
+    });
+    expect(
+      pairingShareOptions({ endpoints, credential: "CODE", hostedAppUrl: null }).map(
+        ({ url }) => url,
+      ),
+    ).toEqual(["https://host.tailnet.example.ts.net/pair#token=CODE"]);
+  });
+
   it("offers nothing when the environment is only known by a loopback address", () => {
     const saved = bearer("http://127.0.0.1:3773/");
     expect(

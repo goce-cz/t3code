@@ -14,6 +14,14 @@ export function configuredHostedAppUrl(): string {
   return import.meta.env.VITE_HOSTED_APP_URL?.trim() || DEFAULT_HOSTED_APP_URL;
 }
 
+/**
+ * The hosted app pairing links may go through. The fork's client is served by its own server and
+ * the default hosted app is upstream's build, without channels, so there is none unless configured.
+ */
+export function hostedPairingAppUrl(): string | null {
+  return import.meta.env.VITE_HOSTED_APP_URL?.trim() || null;
+}
+
 function configuredBackendUrl(): string {
   return import.meta.env.VITE_HTTP_URL?.trim() || import.meta.env.VITE_WS_URL?.trim() || "";
 }

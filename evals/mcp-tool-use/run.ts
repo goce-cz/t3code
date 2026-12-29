@@ -13,7 +13,13 @@ import * as NodeZlib from "node:zlib";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as PlatformNodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  ChannelId,
+  ChannelMessageId,
+  EnvironmentId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import type { ChannelMessage } from "@t3tools/contracts/channel";
 import * as SecretRequest from "@t3tools/contracts/secretRequest";
 import { ComposerContextRecord } from "@t3tools/contracts/composerContext";
 import { DeviceOperationError, DeviceSummary } from "@t3tools/contracts/device";
@@ -59,6 +65,7 @@ import * as HttpClientRequest from "effect/http/HttpClientRequest";
 
 import { SourceControlRateLimitPausedError } from "../../packages/source-control-core/src/server/SourceControlRateLimit.ts";
 import { remoteQuestionNotice } from "../../apps/server/src/peer/remoteQuestion.ts";
+import { channelDeliveryText } from "../../apps/server/src/channels/ChannelDeliveryReactor.ts";
 import { taskPrompt } from "../../apps/server/src/mcp/delegatedTaskModes.ts";
 import * as McpInvocationContext from "../../apps/server/src/mcp/McpInvocationContext.ts";
 import { advertisedJsonSchema } from "../../apps/server/src/mcp/advertisedJsonSchema.ts";
@@ -79,6 +86,7 @@ import {
   withInlineContext,
 } from "../../apps/server/src/orchestration-v2/ContextHandoffDelivery.ts";
 import { AttachmentToolkit } from "../../apps/server/src/mcp/toolkits/attachment/tools.ts";
+import { ChannelToolkit } from "../../apps/server/src/mcp/toolkits/channel/tools.ts";
 import { DeviceToolkit } from "../../apps/server/src/mcp/toolkits/device/tools.ts";
 import { FeedbackToolkit } from "../../apps/server/src/mcp/toolkits/feedback/tools.ts";
 import {
@@ -443,6 +451,31 @@ export const McpToolUseCase = Schema.Struct({
         requestId: Schema.String,
       }),
     ),
+    /** The prompt is T3's delivery of these channel messages to the thread under test, `self`. */
+    channelDelivery: Schema.optional(
+      Schema.Struct({
+        self: Schema.String,
+        channels: Schema.Array(
+          Schema.Struct({
+            channelId: Schema.String,
+            name: Schema.String,
+            members: Schema.Array(Schema.Struct({ threadId: Schema.String, title: Schema.String })),
+            /**
+             * `from` is "user" or a member's thread id; `replyTo` the seq of its thread's root;
+             * `via` the outside app that posted a user message.
+             */
+            messages: Schema.Array(
+              Schema.Struct({
+                from: Schema.String,
+                text: Schema.String,
+                replyTo: Schema.optional(Schema.Number),
+                via: Schema.optional(Schema.String),
+              }),
+            ),
+          }),
+        ),
+      }),
+    ),
     priorTurns: Schema.optional(
       Schema.Array(
         Schema.Struct({
@@ -601,6 +634,7 @@ const t3SourceTools: ReadonlyArray<Tool.Any> = [
   DeviceToolkit,
   HtmlToolkit,
   MessageToolkit,
+  ChannelToolkit,
 ].flatMap((toolkit): ReadonlyArray<Tool.Any> => Object.values(toolkit.tools));
 // McpHttpServer decodes arguments with each tool's JSON codec, which drops undeclared keys.
 const t3InputDecoders = new Map(
@@ -1490,6 +1524,73 @@ export const buildMessages = (sample: Sample) => {
     push("user", reminder(`SubagentStart hook additional context: ${base.subagentContext}`));
   }
   return messages;
+};
+
+/** The text T3 delivers for `delivery`, every message new to the thread under test. */
+const channelDeliveryPrompt = (
+  delivery: NonNullable<McpToolUseCase["setup"]["channelDelivery"]>,
+): string => {
+  const environmentId = EnvironmentId.make("environment-eval");
+  const self = { environmentId, threadId: ThreadId.make(delivery.self) };
+  const channels = delivery.channels.map((channel) => {
+    const idAt = (seq: number) =>
+      ChannelMessageId.make(`channel-message:eval-${channel.name}-${seq}`);
+    const messages = channel.messages.map((message, index): ChannelMessage => ({
+      id: idAt(index + 1),
+      seq: index + 1,
+      ...(message.replyTo === undefined
+        ? {}
+        : { replyTo: { id: idAt(message.replyTo), seq: message.replyTo } }),
+      author:
+        message.from === "user"
+          ? { kind: "user" }
+          : { kind: "agent", environmentId, threadId: ThreadId.make(message.from) },
+      text: message.text,
+      tags: [],
+      createdAt: "2026-01-01T00:00:00.000Z",
+      ...(message.via === undefined ? {} : { via: message.via }),
+    }));
+    return {
+      pending: {
+        channel: {
+          ownerEnvironmentId: environmentId,
+          channelId: ChannelId.make(channel.channelId),
+        },
+        name: channel.name,
+        description: "",
+        deliveryHeld: false,
+        permissionLevel: "full-access" as const,
+        joinedAt: "2026-01-01T00:00:00.000Z",
+        lastReadSeq: 0,
+        invitedBy: null,
+        earlier: [],
+        earlierCount: 0,
+        members: channel.members.map((member) => ({
+          environmentId,
+          threadId: ThreadId.make(member.threadId),
+          title: member.title,
+          lastReadSeq: 0,
+        })),
+        formerMembers: [],
+        messages,
+        threads: new Map(
+          messages.map((root) => [
+            root.id,
+            [root, ...messages.filter((message) => message.replyTo?.id === root.id)],
+          ]),
+        ),
+        more: false,
+        awaitingFiles: new Map(),
+        reactionsDeliveredId: 0,
+        reactions: [],
+      },
+      messages,
+      throughSeq: messages.length,
+      invite: false,
+      reactions: [],
+    };
+  });
+  return channelDeliveryText(self, channels, false);
 };
 
 // Results for T3 tools a case does not mock. The model ids are public in this repo's catalog.
@@ -3831,17 +3932,20 @@ const main = Effect.gen(function* () {
         }),
       );
       const question = testCase.setup.remoteQuestion;
+      const delivery = testCase.setup.channelDelivery;
       return {
         ...testCase,
         prompt:
-          question === undefined
-            ? testCase.prompt
-            : remoteQuestionNotice(
-                question.taskId,
-                question.environmentId,
-                question.threadId,
-                question.requestId,
-              ),
+          delivery !== undefined
+            ? channelDeliveryPrompt(delivery)
+            : question === undefined
+              ? testCase.prompt
+              : remoteQuestionNotice(
+                  question.taskId,
+                  question.environmentId,
+                  question.threadId,
+                  question.requestId,
+                ),
         expect: flags.arm === "raw" ? (testCase.expectRaw ?? testCase.expect) : testCase.expect,
         setup: {
           ...testCase.setup,

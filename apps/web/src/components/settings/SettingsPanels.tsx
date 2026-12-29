@@ -4,6 +4,7 @@ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { useAtomValue } from "@effect/atom-react";
 import { NotificationSettings } from "./NotificationSettings";
 import { TelemetrySettings } from "./TelemetrySettings";
+import { WebPushSettings } from "./WebPushSettings";
 import { SidebarNavigationSettings } from "./SidebarNavigationSettings";
 import { useHiddenNavigationEntries } from "../../hooks/useHiddenNavigationEntries";
 import {
@@ -893,6 +894,7 @@ export function GeneralSettingsPanel() {
     <SettingsPageContainer>
       <SettingsSection {...subsection("notifications")}>
         <NotificationSettings />
+        <WebPushSettings />
         <SettingsRow
           {...setting("notifications-only-when-needed")}
           description={<T>Approvals, questions and failures. Finished turns stay quiet.</T>}
@@ -911,8 +913,8 @@ export function GeneralSettingsPanel() {
           {...setting("in-app-notifications")}
           description={
             <T>
-              Show a toast when another thread finishes, fails, or needs input or approval while
-              this app has focus.
+              Show a toast when another thread finishes, fails, or needs input or approval, or when
+              an agent mentions you in a channel, while this app has focus.
             </T>
           }
           control={

@@ -182,6 +182,8 @@ import * as NativeChildWorkQuery from "./orchestration-v2/NativeChildWorkQuery.t
 import * as ServerConfig from "./config.ts";
 import * as EnvironmentTheme from "./environmentTheme.ts";
 import * as HomeWidgets from "./homeWidgets.ts";
+import * as Channels from "./channels/ChannelService.ts";
+import * as WebPushService from "./webPush/WebPushService.ts";
 import * as Keybindings from "./keybindings.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as ThreadManagementService from "./orchestration-v2/ThreadManagementService.ts";
@@ -3490,6 +3492,8 @@ const layerWsRpc = (
         const providerSessionManager = yield* ProviderSessionManager.ProviderSessionManagerV2;
         const scheduledTasks = yield* ScheduledTasks.ScheduledTaskService;
         const homeWidgets = yield* HomeWidgets.HomeWidgetService;
+        const channels = yield* Channels.ChannelService;
+        const webPush = yield* WebPushService.WebPushService;
         const workflows = yield* Workflows.Workflows;
         const workflowDefinitions = yield* WorkflowRuntime.WorkflowDefinitions;
         // The service's messages are built from its own attributes, so they are safe to send.
@@ -4090,6 +4094,90 @@ const layerWsRpc = (
           [WS_METHODS.homeWidgetsDelete]: (input) =>
             Effect.annotateCurrentSpan({ "home_widget.id": input.id }).pipe(
               Effect.andThen(homeWidgets.delete(input.id)),
+            ),
+          [WS_METHODS.channelsSubscribe]: (_input) => channels.subscribeChannels(),
+          [WS_METHODS.channelsSubscribeChannel]: (input) =>
+            channels.subscribeChannel(input.channel),
+          [WS_METHODS.channelsHistory]: (input) =>
+            Effect.annotateCurrentSpan({ "channel.id": input.channel.channelId }).pipe(
+              Effect.andThen(channels.history(input.channel, input.before)),
+            ),
+          [WS_METHODS.channelsCreate]: (input) => channels.create({ kind: "user" }, input),
+          [WS_METHODS.channelsPost]: (input) =>
+            Effect.annotateCurrentSpan({ "channel.id": input.channel.channelId }).pipe(
+              Effect.andThen(channels.post({ kind: "user" }, input)),
+            ),
+          [WS_METHODS.channelsAmend]: (input) =>
+            Effect.annotateCurrentSpan({ "channel.id": input.channel.channelId }).pipe(
+              Effect.andThen(channels.amend({ kind: "user" }, input)),
+            ),
+          [WS_METHODS.channelsReact]: (input) =>
+            Effect.annotateCurrentSpan({ "channel.id": input.channel.channelId }).pipe(
+              Effect.andThen(
+                channels.react(
+                  { kind: "user" },
+                  {
+                    channel: input.channel,
+                    message: input.messageId,
+                    kind: input.kind,
+                    remove: input.remove,
+                  },
+                ),
+              ),
+            ),
+          [WS_METHODS.channelsPinMessage]: (input) =>
+            Effect.annotateCurrentSpan({ "channel.id": input.channel.channelId }).pipe(
+              Effect.andThen(
+                channels.pinMessage(
+                  { kind: "user" },
+                  { channel: input.channel, message: input.messageId, pinned: input.pinned },
+                ),
+              ),
+            ),
+          [WS_METHODS.channelsUpdate]: (input) =>
+            Effect.annotateCurrentSpan({ "channel.id": input.channel.channelId }).pipe(
+              Effect.andThen(channels.update({ kind: "user" }, input)),
+            ),
+          [WS_METHODS.channelsSetMuted]: (input) =>
+            Effect.annotateCurrentSpan({ "channel.id": input.channel.channelId }).pipe(
+              Effect.andThen(channels.setMuted(input.channel, input.muted)),
+            ),
+          [WS_METHODS.channelsSetPinned]: (input) =>
+            Effect.annotateCurrentSpan({ "channel.id": input.channel.channelId }).pipe(
+              Effect.andThen(channels.setPinned(input.channel, input.pinned)),
+            ),
+          [WS_METHODS.channelsSetArchived]: (input) =>
+            Effect.annotateCurrentSpan({ "channel.id": input.channel.channelId }).pipe(
+              Effect.andThen(channels.setArchived({ kind: "user" }, input)),
+            ),
+          [WS_METHODS.channelsDelete]: (input) =>
+            Effect.annotateCurrentSpan({ "channel.id": input.channel.channelId }).pipe(
+              Effect.andThen(channels.delete(input.channel)),
+            ),
+          [WS_METHODS.webPushGetPublicKey]: () =>
+            webPush.publicKey.pipe(Effect.map((publicKey) => ({ publicKey }))),
+          [WS_METHODS.webPushSubscribe]: (input) => webPush.subscribe(currentSessionId, input),
+          [WS_METHODS.webPushUnsubscribe]: (input) => webPush.unsubscribe(input.endpoint),
+          [WS_METHODS.webPushSendTest]: (input) => webPush.sendTest(input.endpoint),
+          [WS_METHODS.channelsMarkRead]: (input) =>
+            Effect.annotateCurrentSpan({ "channel.id": input.channel.channelId }).pipe(
+              Effect.andThen(channels.markRead(input)),
+            ),
+          [WS_METHODS.channelsMarkUnread]: (input) =>
+            Effect.annotateCurrentSpan({ "channel.id": input.channel.channelId }).pipe(
+              Effect.andThen(channels.markUnread(input.channel)),
+            ),
+          [WS_METHODS.channelsInviteMember]: (input) =>
+            Effect.annotateCurrentSpan({ "channel.id": input.channel.channelId }).pipe(
+              Effect.andThen(channels.inviteMember({ kind: "user" }, input)),
+            ),
+          [WS_METHODS.channelsRemoveMember]: (input) =>
+            Effect.annotateCurrentSpan({ "channel.id": input.channel.channelId }).pipe(
+              Effect.andThen(channels.removeMember({ kind: "user" }, input)),
+            ),
+          [WS_METHODS.channelsReleaseHold]: (input) =>
+            Effect.annotateCurrentSpan({ "channel.id": input.channel.channelId }).pipe(
+              Effect.andThen(channels.releaseHold(input.channel)),
             ),
           [WS_METHODS.scheduledTasksDelete]: (input) =>
             Effect.annotateCurrentSpan({ "scheduled_task.id": input.id }).pipe(

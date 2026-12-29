@@ -8,6 +8,7 @@ import type {
 } from "@t3tools/contracts/composerContext";
 import type {
   OrchestrationV2Actor,
+  OrchestrationV2ChannelDelivery,
   OrchestrationV2CreationSource,
   OrchestrationV2IdleCompaction,
   OrchestrationV2TurnItem,
@@ -145,12 +146,15 @@ export function resolveUserMessagePresentation(message: {
   readonly creationSource?: OrchestrationV2CreationSource;
   readonly scheduledTaskId?: ScheduledTaskId | undefined;
   readonly context?: { readonly guest?: GuestMessageAttribution | undefined } | undefined;
+  readonly channelDelivery?: OrchestrationV2ChannelDelivery | undefined;
 }): {
   readonly text: string;
-  readonly attribution: "automation" | "agent" | "t3code" | "guest" | null;
+  readonly attribution: "automation" | "agent" | "t3code" | "guest" | "channel" | null;
   readonly scheduledTaskId: ScheduledTaskId | undefined;
   /** Set when `attribution` is "guest". */
   readonly guestName?: string;
+  /** Set when `attribution` is "channel": the delivered channels' names, as the text heads them. */
+  readonly channelNames?: ReadonlyArray<string>;
 } {
   if (message.role !== "user") {
     return { text: message.text, attribution: null, scheduledTaskId: undefined };
@@ -163,6 +167,20 @@ export function resolveUserMessagePresentation(message: {
       attribution: "guest",
       scheduledTaskId: undefined,
       guestName: guest.name,
+    };
+  }
+  if (message.channelDelivery !== undefined) {
+    // The text is written for the model; each channel's section starts with `#name (channelId)`.
+    const lines = message.text.split("\n");
+    return {
+      text: message.text,
+      attribution: "channel",
+      scheduledTaskId: undefined,
+      channelNames: message.channelDelivery.channels.flatMap(({ channelId }) => {
+        const suffix = ` (${channelId})`;
+        const line = lines.find((text) => text.startsWith("#") && text.endsWith(suffix));
+        return line === undefined ? [] : [line.slice(1, -suffix.length)];
+      }),
     };
   }
   if (message.scheduledTaskId !== undefined) {

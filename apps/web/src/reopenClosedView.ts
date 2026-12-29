@@ -174,6 +174,9 @@ function reopenPanelTab(
     case "linked-thread":
       panels.openLinkedThread(ref, surface);
       break;
+    case "channel":
+      panels.openChannel(ref, surface);
+      break;
     case "workflow-run":
       return false;
     default:

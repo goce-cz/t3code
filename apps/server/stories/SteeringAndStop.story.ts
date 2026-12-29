@@ -1,5 +1,10 @@
 import { assert, describe, it } from "@effect/vitest";
-import { EnvironmentId, RuntimeRequestId, ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
+import {
+  ChannelId,
+  EnvironmentId,
+  RuntimeRequestId,
+  ScheduledTaskId,
+} from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
@@ -393,6 +398,43 @@ describe("Spec: Steering & Completion Races", () => {
       );
     },
   );
+
+  it.effect("a channel delivery queues instead of restarting a turn that cannot be steered", () => {
+    const restartStory = Story.make({
+      name: "channel-delivery-no-restart",
+      providers: {
+        codex: {
+          driver: "codex",
+          capabilities: {
+            turns: { supportsActiveSteering: false, supportsSteeringByInterruptRestart: true },
+          },
+        },
+      },
+    });
+    const t = Thread.ref("channel-member");
+    const delivery = {
+      createdBy: "agent",
+      creationSource: "server",
+      deliveryIntent: "auto",
+      channelDelivery: {
+        channels: [
+          {
+            ownerEnvironmentId: EnvironmentId.make("environment-local"),
+            channelId: ChannelId.make("channel:release"),
+            throughSeq: 3,
+          },
+        ],
+      },
+    } as const;
+    return restartStory(
+      Story.runningTurn(t, "first"),
+      Story.when(Thread.send(t, "tagged", delivery)),
+      Story.runs(t, ["running", "queued"]),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.turnStarts(t, /channel messages[^\n]*\n\ntagged$/),
+      Story.runs(t, ["completed", "running"]),
+    );
+  });
 
   it.effect("drains queued messages in FIFO order after each turn completes", () => {
     const t1 = Thread.ref("fifo-queue");

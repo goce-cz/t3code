@@ -1941,6 +1941,8 @@ function ThreadAutomationMessageRow(props: {
   readonly text: string;
   readonly context?: OrchestrationMessageContext;
   readonly scheduledTaskId: ScheduledTaskId | undefined;
+  /** Set for a channel delivery, whose text is written for the model. */
+  readonly channelNames?: ReadonlyArray<string> | undefined;
   readonly timestampLabel: string;
   readonly expanded: boolean;
   readonly onToggle: () => void;
@@ -1964,7 +1966,10 @@ function ThreadAutomationMessageRow(props: {
       : null,
   );
   const taskTitle = tasks.data?.tasks.find((task) => task.id === props.scheduledTaskId)?.title;
-  const summary = taskTitle ?? props.text.trim().split(/\r?\n/, 1)[0] ?? "";
+  const channel = props.channelNames !== undefined;
+  const summary = channel
+    ? props.channelNames.map((name) => `#${name}`).join(", ")
+    : (taskTitle ?? props.text.trim().split(/\r?\n/, 1)[0] ?? "");
 
   return (
     <View className="mb-2 items-end">
@@ -1978,7 +1983,9 @@ function ThreadAutomationMessageRow(props: {
       >
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={gt`Automation: ${{ summary }}`}
+          accessibilityLabel={
+            channel ? gt`Channel messages: ${{ summary }}` : gt`Automation: ${{ summary }}`
+          }
           accessibilityHint={
             props.expanded ? gt`Double tap to hide the prompt.` : gt`Double tap to show the prompt.`
           }
@@ -1991,14 +1998,14 @@ function ThreadAutomationMessageRow(props: {
           }}
         >
           <SymbolView
-            name="calendar.badge.clock"
+            name={channel ? "text.bubble" : "calendar.badge.clock"}
             size={14}
             weight="medium"
             tintColorClassName="accent-user-bubble-foreground-muted"
             type="monochrome"
           />
           <Text className="font-t3-medium text-sm text-user-bubble-foreground-muted">
-            <T>Automation</T>
+            {channel ? <T>Channel messages</T> : <T>Automation</T>}
           </Text>
           <Text numberOfLines={1} className="min-w-0 shrink text-sm text-user-bubble-foreground">
             {summary}
@@ -2830,7 +2837,10 @@ function renderFeedEntry(
     const collapsedProblem = intentBadge?.problemLabel ? (
       <View className="mt-1 flex-row justify-end pr-0.5">{deliveryBadge}</View>
     ) : null;
-    if (isUser && presentation.attribution === "automation") {
+    if (
+      isUser &&
+      (presentation.attribution === "automation" || presentation.attribution === "channel")
+    ) {
       const rowId = `automation:${message.id}`;
       return (
         <ThreadAutomationMessageRow
@@ -2838,6 +2848,7 @@ function renderFeedEntry(
           text={presentation.text}
           context={message.context}
           scheduledTaskId={presentation.scheduledTaskId}
+          channelNames={presentation.channelNames}
           timestampLabel={props.formatMessageTime(message.createdAt)}
           expanded={props.expandedWorkRows[rowId] ?? false}
           onToggle={() => props.onToggleWorkRow(rowId, entry.id)}
@@ -5615,9 +5626,11 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
                 return "message:assistant-progress";
               }
               const { attribution } = resolveUserMessagePresentation(entry.message);
-              return attribution === "automation" || attribution === "agent"
-                ? `message:${attribution}`
-                : `message:${entry.message.role}`;
+              return attribution === "automation" || attribution === "channel"
+                ? "message:automation"
+                : attribution === "agent"
+                  ? `message:${attribution}`
+                  : `message:${entry.message.role}`;
             }}
             getFixedItemSize={getFixedItemSize}
             drawDistance={500}
