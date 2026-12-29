@@ -2,6 +2,7 @@ import { makeProviderSettingsSchema } from "@t3tools/contracts/settings";
 import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 import {
   buildCommitUrl,
+  buildCompareUrl,
   changeRequestUrlBelow,
   defineSourceControl,
   hostCredentialSettingsFields,
@@ -10,6 +11,7 @@ import {
   parseChangeRequestPath,
   parseIssuePath,
   parseCommitPath,
+  parseComparePath,
   repositoryUrlFromPagePath,
   projectChangeRequestHost,
   remoteWebOrigin,
@@ -29,6 +31,7 @@ const CHANGE_REQUEST_REFERENCE =
 const CHANGE_REQUEST_PATH = /^\/([^/]+\/[^/]+)\/pull\/(\d+)(?:\/|$)/u;
 const COMMIT_PATH =
   /^\/([^/]+\/[^/]+)\/(?:commit|pull\/\d+\/(?:commits|changes))\/([0-9a-f]+)\/?$/iu;
+const COMPARE_PATH = /^\/([^/]+\/[^/]+)\/compare\/(.+?)\/?$/u;
 const ISSUE_PATH = /^\/([^/]+\/[^/]+)\/issues\/(\d+)(?:\/|$)/u;
 // A repository is exactly two segments here, so its bare URL matches too and loses a `?tab=` suffix.
 const REPOSITORY_PAGE_PATH =
@@ -101,10 +104,18 @@ export const definition = defineSourceControl({
     }
   },
   commitUrl: (input) =>
-    isRepositoryPath(input.repository) ? buildCommitUrl(input, "commit") : null,
+    isRepositoryPath(input.repository)
+      ? (buildCommitUrl(input, "commit") ?? buildCompareUrl(input, "compare"))
+      : null,
   // A known project's host can be any GitHub Enterprise Server name.
-  parseCommitUrl: (url, known) =>
-    known || isGitHubHost(url.hostname) ? parseCommitPath(url, COMMIT_PATH) : null,
+  parseCommitUrl: (url, known) => {
+    if (!known && !isGitHubHost(url.hostname)) return null;
+    // With these a compare page is the form that opens a pull request.
+    const opensForm = url.searchParams.has("expand") || url.searchParams.has("quick_pull");
+    return (
+      parseCommitPath(url, COMMIT_PATH) ?? (opensForm ? null : parseComparePath(url, COMPARE_PATH))
+    );
+  },
   parseChangeRequestUrl: (url) => parseChangeRequestPath(url, CHANGE_REQUEST_PATH),
   // `/issues/` is too generic a path to believe from a host that is not GitHub's, unless a known
   // project's host vouches for it as a GitHub Enterprise Server.

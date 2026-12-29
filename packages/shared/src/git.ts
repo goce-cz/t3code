@@ -541,3 +541,20 @@ export function applyGitStatusStreamEvent(
       return mergeGitStatusParts(toLocalStatusPart(current), event.remote);
   }
 }
+
+/** A Git revision range, `base..head` or `base...head`. A ref name cannot contain `..`. */
+export function parseCommitRange(
+  value: string,
+): { readonly base: string; readonly separator: ".." | "..."; readonly head: string } | null {
+  const [, base, separator, head] = /^(.+?)(\.{2,3})([^.].*)$/u.exec(value) ?? [];
+  if (!base || !head || head.includes("..")) return null;
+  return { base, separator: separator === "..." ? "..." : "..", head };
+}
+
+/** A commit SHA, or each side of a range, at the length hosts show. Branch and tag names stay whole. */
+export function shortCommitLabel(value: string): string {
+  const shorten = (revision: string) =>
+    /^[0-9a-f]{7,64}$/iu.test(revision) ? revision.slice(0, 7) : revision;
+  const range = parseCommitRange(value);
+  return range ? `${shorten(range.base)}${range.separator}${shorten(range.head)}` : shorten(value);
+}

@@ -86,6 +86,27 @@ describe("GitHub commit URLs", () => {
       expect(parseCommit(url), url).toBeNull();
     }
   });
+
+  it("reads compare pages as ranges and builds their URL back", () => {
+    const compare = "https://github.com/t3tools/t3code/compare/";
+    for (const [page, sha] of [
+      ["0123abc...def4567", "0123abc...def4567"],
+      ["0123abc..def4567", "0123abc..def4567"],
+      ["v1.2.0...feature/a%23b", "v1.2.0...feature/a#b"],
+    ] as const) {
+      const link = parseCommit(`${compare}${page}#diff-1`);
+      expect(link).toEqual({ host: "github.com", repository: "t3tools/t3code", sha });
+      expect(definition.commitUrl({ ...link!, remoteUrl: "" })).toBe(`${compare}${page}`);
+    }
+    for (const page of [
+      "main",
+      "main...fork:feature",
+      // The form that opens a pull request.
+      "main...feature?expand=1",
+    ]) {
+      expect(parseCommit(`${compare}${page}`), page).toBeNull();
+    }
+  });
 });
 
 describe("GitHub CLI commands", () => {

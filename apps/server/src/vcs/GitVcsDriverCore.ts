@@ -52,7 +52,12 @@ import type {
 } from "@t3tools/contracts/review";
 import { T3_PROJECT_FILE_NAME } from "@t3tools/contracts/t3ProjectFile";
 import { createLegacyTextEncodingDetector } from "@t3tools/shared/filePreview";
-import { isOriginRefShadowedByLocal, refSearchMatcher } from "@t3tools/shared/git";
+import {
+  isOriginRefShadowedByLocal,
+  parseCommitRange,
+  refSearchMatcher,
+  shortCommitLabel,
+} from "@t3tools/shared/git";
 import { unquoteGitPatchPath } from "@t3tools/shared/gitPatchPath";
 import { RAISE_OOM_SCORE_LINE } from "@t3tools/shared/AgentScope";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -8459,10 +8464,40 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       detail,
     });
 
+  const resolveReviewRange = Effect.fn("resolveReviewRange")(function* (
+    cwd: string,
+    range: NonNullable<ReturnType<typeof parseCommitRange>>,
+  ) {
+    const readObjectId = Effect.fnUntraced(function* (args: ReadonlyArray<string>) {
+      const result = yield* executeGit("GitVcsDriver.reviewCommit.range", cwd, args, {
+        allowNonZeroExit: true,
+        env: { GIT_NO_LAZY_FETCH: "1" },
+      });
+      const objectId = result.stdout.trim();
+      return result.exitCode === 0 && objectId
+        ? objectId
+        : yield* reviewCommitError(cwd, "Selected commits are not available locally.");
+    });
+    const readCommit = (revision: string) =>
+      // The host's HEAD is its default branch, and revision operators or options name no ref.
+      /^(?!-|(?:HEAD|@)$)(?!.*@\{)[^\s\p{Cc}~^:?*[\\]+$/u.test(revision)
+        ? readObjectId(["rev-parse", "--verify", "--quiet", `${revision}^{commit}`])
+        : reviewCommitError(cwd, "Selected commit range is invalid.");
+    const [base, sha] = yield* Effect.all([readCommit(range.base), readCommit(range.head)], {
+      concurrency: 2,
+    });
+    return {
+      sha,
+      base: range.separator === "..." ? yield* readObjectId(["merge-base", base, sha]) : base,
+    };
+  });
+
   const resolveReviewCommit = Effect.fn("resolveReviewCommit")(function* (
     cwd: string,
     sha: string,
   ) {
+    const range = parseCommitRange(sha);
+    if (range) return { ...(yield* resolveReviewRange(cwd, range)), isRange: true };
     if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(sha)) {
       return yield* reviewCommitError(cwd, "Selected commit is invalid or no longer available.");
     }
@@ -8489,7 +8524,11 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         return yield* reviewCommitError(cwd, "Selected commit's parent is not available locally.");
       }
     }
-    return { sha: sha.toLowerCase(), parent: firstParent ?? (yield* readEmptyTreeHash(cwd)) };
+    return {
+      sha: sha.toLowerCase(),
+      base: firstParent ?? (yield* readEmptyTreeHash(cwd)),
+      isRange: false,
+    };
   });
 
   const readReviewCommitMessage = Effect.fn("GitVcsDriver.readReviewCommitMessage")(function* (
@@ -9696,7 +9735,9 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         return yield* reviewCommitError(cwd, "Selected commit request is invalid.");
       }
       const commit = yield* resolveReviewCommit(cwd, input.commitSha);
-      const message = yield* Effect.forkChild(readReviewCommitMessage(cwd, commit.sha));
+      const message = yield* Effect.forkChild(
+        commit.isRange ? Effect.succeed({ subject: "" }) : readReviewCommitMessage(cwd, commit.sha),
+      );
       const diffArgs = [
         ...REVIEW_DIFF_ARGS,
         "--ignore-submodules=none",
@@ -9711,7 +9752,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           "--no-abbrev",
           "--numstat",
           "-z",
-          commit.parent,
+          commit.base,
           commit.sha,
           "--",
           ...pathArgs,
@@ -9732,7 +9773,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           : yield* executeGit(
               "GitVcsDriver.getReviewDiffPreview.commitPatch",
               cwd,
-              [...diffArgs, ...patchArgs, commit.parent, commit.sha, "--", ...pathArgs],
+              [...diffArgs, ...patchArgs, commit.base, commit.sha, "--", ...pathArgs],
               { maxOutputBytes: patchLimit, appendTruncationMarker: true },
             ).pipe(Effect.map(finishPatch));
       // Attributes and config can still change what Git diffs between two fixed commits.
@@ -9747,16 +9788,17 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       const rendered = yield* renderReview(stats.parsed, files, patch);
       const { subject } = yield* Fiber.join(message);
       const diffHash = yield* hashReviewDiff(cwd, rendered.stdout, rendered.files);
+      const id = commit.isRange ? `${commit.base}..${commit.sha}` : commit.sha;
       return {
         cwd: input.cwd,
         generatedAt: yield* DateTime.now,
         sources: [
           {
-            id: commit.sha,
+            id,
             kind: "commit" as const,
-            title: `Commit ${commit.sha.slice(0, 7)}`,
+            title: `Commit ${shortCommitLabel(id)}`,
             ...(subject.trim() ? { commitSubject: subject.trim() } : {}),
-            baseRef: commit.parent,
+            baseRef: commit.base,
             headRef: commit.sha,
             diff: rendered.stdout,
             files: rendered.files,
@@ -10326,7 +10368,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         return yield* reviewDiffFileError(input, "Selected commit is no longer available.");
       }
       const commit = yield* resolveReviewCommit(input.cwd, input.headRef);
-      if (input.baseRef !== commit.parent) {
+      if (input.baseRef !== commit.base) {
         return yield* reviewDiffFileError(
           input,
           "Selected commit changed. Refresh the comparison.",
@@ -10336,7 +10378,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         [
           input.changeType === "new"
             ? Effect.succeed("")
-            : readReviewFileAtRevision(input, commit.parent, input.oldPath),
+            : readReviewFileAtRevision(input, commit.base, input.oldPath),
           input.changeType === "deleted"
             ? Effect.succeed("")
             : readReviewFileAtRevision(input, commit.sha, input.newPath),

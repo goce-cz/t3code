@@ -3500,6 +3500,78 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
       }),
     );
 
+    it.effect("previews a commit range from its merge base or directly between its sides", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        const { initialBranch } = yield* initRepoWithCommit(cwd);
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        const forkPoint = yield* git(cwd, ["rev-parse", "HEAD"]);
+        const commitFile = Effect.fnUntraced(function* (name: string, contents: string) {
+          yield* writeTextFile(cwd, name, contents);
+          yield* git(cwd, ["add", name]);
+          yield* git(cwd, ["commit", "-m", name]);
+          return yield* git(cwd, ["rev-parse", "HEAD"]);
+        });
+        yield* git(cwd, ["checkout", "-b", "feature/range"]);
+        yield* commitFile("README.md", "# first\n");
+        const head = yield* commitFile("second.txt", "second\n");
+        yield* git(cwd, ["tag", "v1"]);
+        yield* git(cwd, ["checkout", initialBranch]);
+        const base = yield* commitFile("upstream.txt", "upstream\n");
+        const readRange = (commitSha: string) =>
+          driver
+            .getReviewDiffPreview({ cwd, commitSha })
+            .pipe(Effect.map((preview) => preview.sources[0]!));
+        const paths = (source: { readonly files?: ReadonlyArray<{ readonly path: string }> }) =>
+          source.files?.map((file) => file.path);
+
+        for (const range of [
+          `${base.slice(0, 8)}...${head.slice(0, 8)}`,
+          `${initialBranch}...feature/range`,
+          `${initialBranch}...v1`,
+        ]) {
+          const source = yield* readRange(range);
+          assert.deepStrictEqual(paths(source), ["README.md", "second.txt"], range);
+          assert.deepInclude(source, { baseRef: forkPoint, headRef: head });
+        }
+        const direct = yield* readRange(`${base}..${head}`);
+        assert.deepStrictEqual(paths(direct), ["README.md", "second.txt", "upstream.txt"]);
+        assert.strictEqual(direct.baseRef, base);
+
+        // The id reads the same comparison again, for one file's patch and for its contents.
+        const ranged = yield* readRange(`${base}...${head}`);
+        const patch = yield* driver.getReviewDiffPreview({
+          cwd,
+          commitSha: ranged.id,
+          file: { path: "README.md", previousPath: null, sourceKind: "commit" },
+        });
+        assert.include(patch.sources[0]!.diff, "-# test\n+# first");
+        assert.deepStrictEqual(
+          yield* driver.getReviewDiffFileContents(
+            makeReviewDiffFileContentsInput(cwd, {
+              sourceKind: "commit",
+              baseRef: ranged.baseRef,
+              headRef: ranged.id,
+            }),
+          ),
+          { oldContents: "# test\n", newContents: "# first\n" },
+        );
+
+        yield* git(cwd, ["checkout", "--orphan", "unrelated"]);
+        const unrelated = yield* commitFile("unrelated.txt", "unrelated\n");
+        for (const range of [
+          `${base}...${"0".repeat(40)}`,
+          `missing...${head}`,
+          `${base}...HEAD`,
+          `--all..${head}`,
+          `${base}...${unrelated}`,
+        ]) {
+          const error = yield* readRange(range).pipe(Effect.flip);
+          assert.include(error.message, "Selected commit", range);
+        }
+      }),
+    );
+
     it.effect("previews one selected commit, a merge against its first parent", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();

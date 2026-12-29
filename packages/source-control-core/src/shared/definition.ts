@@ -14,6 +14,7 @@ import {
 import {
   canonicalRepositoryPath,
   normalizeGitRemoteUrl,
+  parseCommitRange,
   parseGitRemoteRepository,
 } from "@t3tools/shared/git";
 import { userlessScpRemoteHost } from "@t3tools/shared/sourceControl";
@@ -54,6 +55,7 @@ export interface ParsedChangeRequestUrl extends ChangeRequestLink {
 export interface CommitLink {
   readonly host: string;
   readonly repository: string;
+  /** A full commit SHA, or the `base..head` / `base...head` range of a compare page. */
   readonly sha: string;
   readonly authority?: string;
 }
@@ -474,30 +476,66 @@ export type SourceControlHostSettingsSchema = {
 
 const FULL_COMMIT_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/iu;
 
+function commitLink(url: URL, repository: string, sha: string): CommitLink {
+  return {
+    host: url.hostname.toLowerCase(),
+    repository: canonicalRepositoryPath(repository),
+    sha,
+    ...(url.port ? { authority: url.host.toLowerCase() } : {}),
+  };
+}
+
 export function parseCommitPath(url: URL, route: RegExp): CommitLink | null {
   if (url.protocol !== "https:" && url.protocol !== "http:") return null;
   const match = route.exec(url.pathname);
   const repository = match?.[1];
   const sha = match?.[2];
   return repository && sha && FULL_COMMIT_SHA.test(sha)
-    ? {
-        host: url.hostname.toLowerCase(),
-        repository: canonicalRepositoryPath(repository),
-        sha: sha.toLowerCase(),
-        ...(url.port ? { authority: url.host.toLowerCase() } : {}),
-      }
+    ? commitLink(url, repository, sha.toLowerCase())
     : null;
 }
 
-export function buildCommitUrl(
-  { host, repository, sha, remoteUrl, webUrl }: CommitUrlInput,
-  route: string,
+/** Reads a compare page from `url` with `route`, whose groups are the repository path and range. */
+export function parseComparePath(url: URL, route: RegExp): CommitLink | null {
+  if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+  const match = route.exec(url.pathname);
+  const repository = match?.[1];
+  if (!repository || !match?.[2]) return null;
+  try {
+    const range = decodeURIComponent(match[2]);
+    // `owner:branch` names another repository's branch.
+    return parseCommitRange(range) && !range.includes(":")
+      ? commitLink(url, repository, range)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+export function buildCommitUrl(input: CommitUrlInput, route: string): string | null {
+  return FULL_COMMIT_SHA.test(input.sha)
+    ? buildRepositoryPageUrl(input, `${route}/${input.sha.toLowerCase()}`)
+    : null;
+}
+
+export function buildCompareUrl(input: CommitUrlInput, route: string): string | null {
+  return parseCommitRange(input.sha)
+    ? buildRepositoryPageUrl(
+        input,
+        `${route}/${input.sha.split("/").map(encodeURIComponent).join("/")}`,
+      )
+    : null;
+}
+
+function buildRepositoryPageUrl(
+  { host, repository, remoteUrl, webUrl }: CommitUrlInput,
+  page: string,
 ): string | null {
-  if (!repository || !FULL_COMMIT_SHA.test(sha)) return null;
+  if (!repository) return null;
   try {
     const url = new URL(webUrl || `${remoteWebOrigin(host, remoteUrl)}/${repository}`);
     if (url.protocol !== "http:" && url.protocol !== "https:") return null;
-    url.pathname = changeRequestUrlBelow(url.pathname, `${route}/${sha.toLowerCase()}`);
+    url.pathname = changeRequestUrlBelow(url.pathname, page);
     url.username = "";
     url.password = "";
     url.search = "";

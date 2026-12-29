@@ -104,15 +104,17 @@ function setup() {
   useRightPanelStore.setState({ byThreadKey: {}, userActionRevisionByThreadKey: {} });
 }
 
-it("opens an available commit in the closed Diff pane without the pane resetting it", async () => {
+it.each([
+  { url: commitUrl, sha: "a".repeat(40) },
+  { url: "https://github.com/Effect-TS/effect/compare/1234567...main", sha: "1234567...main" },
+])("opens $sha in the closed Diff pane without the pane resetting it", async ({ url, sha }) => {
   setup();
-  const sha = "a".repeat(40);
   state.preview.mockResolvedValue(
-    AsyncResult.success({ sources: [{ kind: "commit", headRef: sha }] }),
+    AsyncResult.success({ sources: [{ kind: "commit", headRef: "a".repeat(40) }] }),
   );
   await using screen = await render(
     <AppAtomRegistryProvider>
-      <CommitLink />
+      <CommitLink url={url} />
     </AppAtomRegistryProvider>,
   );
   await screen.getByRole("link", { name: "Commit" }).click();

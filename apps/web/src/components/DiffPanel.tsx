@@ -60,7 +60,7 @@ import {
 } from "../diffPanelStore";
 import { useLocalStorage } from "../hooks/useLocalStorage";
 import { isTestChangedFile } from "@t3tools/shared/changedFileKind";
-import { sanitizeNewRefName } from "@t3tools/shared/git";
+import { parseCommitRange, sanitizeNewRefName, shortCommitLabel } from "@t3tools/shared/git";
 import { workspaceRelativeFilePath } from "@t3tools/shared/path";
 import { isWorkspaceImagePreviewPath } from "@t3tools/shared/mediaPreview";
 import { ChatMarkdownAssetImage } from "./chat/ChatMarkdownMedia";
@@ -548,6 +548,7 @@ export default function DiffPanel({
       ? diffSelection.kind
       : "branch";
   const selectedCommitSha = diffSelection.kind === "commit" ? diffSelection.sha : null;
+  const isCommitRange = selectedCommitSha !== null && parseCommitRange(selectedCommitSha) !== null;
   const selectedBaseRef =
     diffSelection.kind === "branch" || diffSelection.kind === "commit"
       ? diffSelection.baseRef
@@ -720,7 +721,9 @@ export default function DiffPanel({
       : undefined;
   const selectedGitScopeLabel =
     selectedCommitSha !== null
-      ? (selectedCommitSubject ?? gt`Commit ${{ sha: selectedCommitSha.slice(0, 7) }}`)
+      ? isCommitRange
+        ? shortCommitLabel(selectedCommitSha)
+        : (selectedCommitSubject ?? gt`Commit ${{ sha: selectedCommitSha.slice(0, 7) }}`)
       : selectedGitScope === "unstaged"
         ? gt`Uncommitted`
         : gt`Changes`;
@@ -729,7 +732,9 @@ export default function DiffPanel({
     ? gt`Tool call`
     : selectedRunId === null
       ? selectedCommitSha !== null
-        ? (selectedCommitSubject ?? gt({ context: "a git commit" })`Commit`)
+        ? isCommitRange
+          ? gt({ context: "a range of git commits" })`Commits`
+          : (selectedCommitSubject ?? gt({ context: "a git commit" })`Commit`)
         : selectedGitScopeLabel
       : selectedTurn?.runId === latestTurn?.runId
         ? gt`Latest turn`
@@ -824,7 +829,9 @@ export default function DiffPanel({
       : selectedGitScope === "unstaged"
         ? gt`Loading uncommitted changes...`
         : selectedGitScope === "commit"
-          ? gt`Loading commit...`
+          ? isCommitRange
+            ? gt`Loading commits...`
+            : gt`Loading commit...`
           : gt`Loading changes...`;
   const hasResolvedPatch = typeof selectedPatch === "string";
   const hasNoNetChanges =
@@ -882,7 +889,8 @@ export default function DiffPanel({
           cwd: preview.cwd,
           sourceKind: selectedGitSource.kind,
           baseRef: selectedGitSource.baseRef,
-          headRef: selectedGitSource.headRef,
+          // A range's base is not its head's parent, so the read names both sides.
+          headRef: isCommitRange ? selectedGitSource.id : selectedGitSource.headRef,
           cacheKey: selectedGitSource.diffHash,
         })
       : undefined;
@@ -1384,17 +1392,25 @@ export default function DiffPanel({
                     href={selectedCommitUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="shrink-0 font-mono text-xs text-muted-foreground underline underline-offset-4"
+                    className={cn(
+                      "font-mono text-xs text-muted-foreground underline underline-offset-4",
+                      isCommitRange ? "min-w-0 truncate" : "shrink-0",
+                    )}
                     onClick={(event) => openCommitUrl(event, selectedCommitUrl)}
                   />
                 }
                 label={selectedCommitUrl}
               >
-                {headerCommitSha.slice(0, 7)}
+                {shortCommitLabel(headerCommitSha)}
               </SharedTooltipTrigger>
             ) : (
-              <span className="shrink-0 font-mono text-xs text-muted-foreground">
-                {headerCommitSha.slice(0, 7)}
+              <span
+                className={cn(
+                  "font-mono text-xs text-muted-foreground",
+                  isCommitRange ? "min-w-0 truncate" : "shrink-0",
+                )}
+              >
+                {shortCommitLabel(headerCommitSha)}
               </span>
             )
           ) : null}

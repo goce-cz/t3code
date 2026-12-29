@@ -26,6 +26,7 @@ export type DiffPanelSelection =
   | { kind: "unstaged" }
   /** Follows the thread's newest turn, falling back to the branch while it has none. */
   | { kind: "latest-turn" }
+  /** `sha` is one commit, or a compare link's `base..head` / `base...head` range as written. */
   | { kind: "commit"; sha: string; baseRef: string | null }
   | {
       kind: "turn";

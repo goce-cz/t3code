@@ -1,5 +1,6 @@
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { parseCommitRange } from "@t3tools/shared/git";
 import { parsePullRequestAnchor } from "@t3tools/shared/pullRequestAnchor";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
@@ -206,6 +207,7 @@ export function useOpenChangeRequestLink(
       parsedCommit.definition.isChangeRequestInRepository(identity, parsedCommit.link)
     ) {
       const commit = parsedCommit.link;
+      const isRange = parseCommitRange(commit.sha) !== null;
       event.preventDefault();
       event.stopPropagation();
       const hostKey = scopedThreadKey(resolvedThreadRef);
@@ -244,7 +246,7 @@ export function useOpenChangeRequestLink(
           if (
             result._tag === "Success" &&
             result.value.sources.some(
-              (source) => source.kind === "commit" && source.headRef === commit.sha,
+              (source) => source.kind === "commit" && (isRange || source.headRef === commit.sha),
             )
           ) {
             useDiffPanelStore.getState().selectCommit(resolvedThreadRef, commit.sha, null);
@@ -261,7 +263,9 @@ export function useOpenChangeRequestLink(
             const toastId = toastManager.add(
               stackedThreadToast({
                 type: "info",
-                title: m(msg("This commit is not in the thread's workspace")),
+                title: isRange
+                  ? m(msg("These commits are not in the thread's workspace"))
+                  : m(msg("This commit is not in the thread's workspace")),
                 actionProps: {
                   children: m(msg("Open link")),
                   onClick: () => {

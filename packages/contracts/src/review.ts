@@ -33,6 +33,8 @@ export const ReviewDiffPreviewInput = Schema.Struct({
   baseRef: Schema.optional(GitRefName),
   // A branch-range file read reuses its preview's merge base instead of resolving it again.
   mergeBase: Schema.optionalKey(ReviewMergeBase),
+  // A full object id, or a `base..head` / `base...head` range as Git reads it. A range shares the
+  // field so that a server without range support refuses it instead of diffing one of its sides.
   commitSha: Schema.optional(TrimmedNonEmptyString),
   ignoreWhitespace: Schema.optionalKey(Schema.Boolean),
   sourceKind: Schema.optionalKey(Schema.Literals(["working-tree", "branch-range"])),
@@ -97,6 +99,8 @@ export const ReviewDiffFileStat = Schema.Struct({
 export type ReviewDiffFileStat = typeof ReviewDiffFileStat.Type;
 
 export const ReviewDiffPreviewSource = Schema.Struct({
+  // A commit source's id is the `commitSha` that reads the same diff again: a range's has both
+  // sides resolved, so its files stay on one comparison when a branch moves.
   id: TrimmedNonEmptyString,
   kind: ReviewDiffPreviewSourceKind,
   title: TrimmedNonEmptyString,
