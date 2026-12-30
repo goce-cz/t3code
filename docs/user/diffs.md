@@ -27,7 +27,7 @@ On web and desktop, a file link in the chat opens in a dialog, so the right pane
 
 ## Inline review comments
 
-Select lines in any diff or workspace file to leave a review comment. Comments attach to your composer as inline context chips so you can collect feedback across multiple files and send it to the agent in one message.
+Select lines in any diff or workspace file to leave a review comment. In a diff, hold Option (Alt) while selecting lines to open the comment at once, or Command (Ctrl) to dictate it. Comments attach to your composer as inline context chips so you can collect feedback across multiple files and send it to the agent in one message.
 
 ## Diff settings
 

@@ -1,3 +1,4 @@
+import { isMacPlatform } from "~/lib/utils";
 export const SELECTION_MULTI_CLICK_INTERVAL_MS = 500;
 const SELECTION_SCROLL_SETTLE_MS = 150;
 // A click can move this far, and still releases over whatever was selected before it.
@@ -337,4 +338,10 @@ export function observeSelectionActions({
       view.removeEventListener("resize", dismiss);
     },
   };
+}
+
+/** Option (Alt) held as a selection is released comments on it; Command (Ctrl) also starts dictation. */
+export function selectionReleaseAction(event: MouseEvent): "comment" | "dictate" | null {
+  if (isMacPlatform(navigator.platform) ? event.metaKey : event.ctrlKey) return "dictate";
+  return event.altKey ? "comment" : null;
 }

@@ -11,11 +11,12 @@ import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useGT } from "gt-react";
 import { QuoteIcon } from "lucide-react";
-import { useEffect, useState, type ReactNode, type Ref } from "react";
+import { useEffect, useRef, useState, type ReactNode, type Ref } from "react";
 
 import { type DraftId, useComposerDraftStore } from "~/composerDraftStore";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { fnv1a32, resolveFileDiffPath, resolveFileDiffPreviousPath } from "~/lib/diffRendering";
+import { selectionReleaseAction } from "~/lib/selectionActions";
 import {
   buildDiffReviewComment,
   diffSelectionBottom,
@@ -78,6 +79,7 @@ interface DiffCommentDraftComposerProps {
   readonly projectId?: ProjectId | null | undefined;
   readonly ownerKey: string;
   readonly rangeLabel: string;
+  readonly dictateOnMount: boolean;
   readonly onCancel: (entryId: string) => void;
   readonly onSubmit: (entryId: string, text: string) => void;
 }
@@ -89,6 +91,7 @@ function DiffCommentDraftComposer({
   projectId,
   ownerKey,
   rangeLabel,
+  dictateOnMount,
   onCancel,
   onSubmit,
 }: DiffCommentDraftComposerProps) {
@@ -105,6 +108,7 @@ function DiffCommentDraftComposer({
       ownerKey={ownerKey}
       kind="draft"
       rangeLabel={rangeLabel}
+      dictateOnMount={dictateOnMount}
       text={text}
       onTextChange={handleTextChange}
       onCancel={() => onCancel(entryId)}
@@ -234,8 +238,19 @@ export function AnnotatableCodeView({
     previousFilePath: string;
     fileVersion: number;
     comment: ReviewCommentContext;
+    dictate: boolean;
   } | null>(null);
   const [draftTextStore] = useState(createDraftTextStore);
+  // Pierre ends a selection on the document's pointerup without the event, so it is read on the way down.
+  const releaseActionRef = useRef<ReturnType<typeof selectionReleaseAction>>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- holds a window pointerup listener until unmount; it records the modifier keys of the release that ends a line selection
+  useEffect(() => {
+    const readRelease = (event: PointerEvent) => {
+      releaseActionRef.current = selectionReleaseAction(event);
+    };
+    window.addEventListener("pointerup", readRelease, true);
+    return () => window.removeEventListener("pointerup", readRelease, true);
+  }, []);
 
   const filesByKey = new Map(files.map((file) => [file.fileKey, file]));
   const selectedFileDiff = selectedLines ? filesByKey.get(selectedLines.id)?.fileDiff : undefined;
@@ -394,7 +409,11 @@ export function AnnotatableCodeView({
   };
   const submitEntryStable = useStableCallback(submitEntry);
 
-  const beginComment = (range: SelectedLineRange | null, context: DiffSelectionContext) => {
+  const beginComment = (
+    range: SelectedLineRange | null,
+    context: DiffSelectionContext,
+    dictate = false,
+  ) => {
     if (!range) return;
     const item = context.item;
     const file = filesByKey.get(item.id);
@@ -418,7 +437,14 @@ export function AnnotatableCodeView({
       previousFilePath: resolveFileDiffPreviousPath(item.fileDiff),
       fileVersion: file.fileVersion,
       comment,
+      dictate,
     });
+  };
+  // Lines selected with Option open the comment at once; with Command it is dictated.
+  const commentOnRelease = (range: SelectedLineRange | null, context: DiffSelectionContext) => {
+    const action = releaseActionRef.current;
+    releaseActionRef.current = null;
+    if (action) beginComment(range, context, action === "dictate");
   };
 
   return (
@@ -442,7 +468,9 @@ export function AnnotatableCodeView({
         ...options,
         enableGutterUtility: draft === null,
         enableLineSelection: draft === null,
-        onGutterUtilityClick: beginComment,
+        onGutterUtilityClick: (range: SelectedLineRange | null, context: DiffSelectionContext) =>
+          beginComment(range, context),
+        onLineSelectionEnd: commentOnRelease,
         onItemCollapsedChange: (_item, nextItem) =>
           onFileCollapsedChange(nextItem.id, nextItem.collapsed === true),
       }}
@@ -480,6 +508,7 @@ export function AnnotatableCodeView({
                     projectId={projectId}
                     ownerKey={ownerKey}
                     rangeLabel={entry.rangeLabel}
+                    dictateOnMount={draft?.comment.id === entry.id && draft.dictate}
                     onCancel={removeEntryStable}
                     onSubmit={submitEntryStable}
                   />

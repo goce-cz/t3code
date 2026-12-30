@@ -11,6 +11,7 @@ import {
   type PullRequestCompletionScope,
 } from "~/components/pullRequest/PullRequestMarkdownTextarea";
 import {
+  DictateOnMount,
   SpeechTextField,
   TextFieldDictationCover,
   TextFieldSpeechControls,
@@ -46,6 +47,8 @@ interface DiffCommentAnnotationProps {
   pending?: boolean;
   secondaryAction?: DiffCommentSecondaryAction;
   focusOnMount?: boolean;
+  /** Start dictating into the draft as it opens, where voice input is available. */
+  dictateOnMount?: boolean;
   /** Set only for pull request comments, where `@` completes the repository's users. */
   completionScope?: PullRequestCompletionScope | null;
 }
@@ -67,6 +70,7 @@ export function DiffCommentAnnotation({
   pending = false,
   secondaryAction,
   focusOnMount = true,
+  dictateOnMount = false,
   completionScope = null,
 }: DiffCommentAnnotationProps) {
   const gt = useGT();
@@ -152,6 +156,7 @@ export function DiffCommentAnnotation({
         else onCancel();
       }}
     >
+      {speech && dictateOnMount ? <DictateOnMount speech={speech} /> : null}
       <TextFieldDictationCover speech={speech}>
         <PullRequestMarkdownTextarea
           ref={textareaRef}

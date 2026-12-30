@@ -29,10 +29,10 @@ import {
   resolveSelectionToolbarMaxWidth,
   resolveSelectionToolbarPosition,
   selectionClipRects,
+  selectionReleaseAction,
   type SelectionPoint,
 } from "~/lib/selectionActions";
 import { useOwnerWindow } from "~/lib/ownerWindow";
-import { isMacPlatform } from "~/lib/utils";
 import { primaryServerKeybindingsAtom } from "~/state/server";
 import { AssistantSelectionMenu } from "./AssistantSelectionMenu";
 import { usePortalContainer } from "../ui/portal-container";
@@ -46,12 +46,6 @@ type CapturedSelection = {
   >;
   sourceAnchor: AssistantCitationSourceAnchor & { range: Range };
 };
-
-/** Option (Alt) held as a selection is released cites it; Command (Ctrl) also starts dictation. */
-function releaseCiteAction(event: MouseEvent): "comment" | "dictate" | null {
-  if (isMacPlatform(navigator.platform) ? event.metaKey : event.ctrlKey) return "dictate";
-  return event.altKey ? "comment" : null;
-}
 
 const isTooLongToCite = (text: string) => text.length > ASSISTANT_CITATION_MAX_TEXT_LENGTH;
 
@@ -132,7 +126,7 @@ export function AssistantSelectionToolbar({
     return true;
   };
   const citeOnRelease = useEffectEvent((captured: CapturedSelection, mouseUp: MouseEvent) => {
-    const action = releaseCiteAction(mouseUp);
+    const action = selectionReleaseAction(mouseUp);
     if (!action) return false;
     const { bounds, release } = captured.placement;
     // A drag can let go outside the timeline, where the editor could not sit at the pointer.
@@ -148,7 +142,7 @@ export function AssistantSelectionToolbar({
   // A drag or double-click inside one link ends in a click on it, which would open or download it.
   const blockCitedLinkClick = useEffectEvent((event: MouseEvent) => {
     const mouseUp = actionsRef.current?.pendingMouseUp;
-    if (!viewport || !onCite || !mouseUp || !releaseCiteAction(mouseUp)) return;
+    if (!viewport || !onCite || !mouseUp || !selectionReleaseAction(mouseUp)) return;
     const captured = captureAssistantTextSelection(viewport, view.getSelection());
     if (!captured || isTooLongToCite(captured.selector.text)) return;
     event.preventDefault();

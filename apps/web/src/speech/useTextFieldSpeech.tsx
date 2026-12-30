@@ -183,6 +183,29 @@ export function TextFieldDictationCover({
 }
 
 /** Render-prop form for editors that only sometimes have an environment to dictate on. */
+const DICTATE_ON_MOUNT_WINDOW_MS = 5_000;
+
+/** Starts dictation once, when the field mounts already asked to dictate and voice input is ready. */
+export function DictateOnMount({ speech }: { speech: TextFieldSpeech }) {
+  const pendingRef = useRef(true);
+  const { available, start } = speech;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- starts the requested dictation once the mount's speech status probe reports voice input available
+  useEffect(() => {
+    if (!pendingRef.current) return;
+    // The timer lets StrictMode's mount replay, which cancels a recording, pass first.
+    const timer = window.setTimeout(
+      () => {
+        if (!pendingRef.current) return;
+        pendingRef.current = false;
+        if (available) void start();
+      },
+      available ? 0 : DICTATE_ON_MOUNT_WINDOW_MS,
+    );
+    return () => window.clearTimeout(timer);
+  }, [available, start]);
+  return null;
+}
+
 export function SpeechTextField({
   children,
   ...input
