@@ -25,6 +25,10 @@ On web and desktop, a file link in the chat opens in a dialog, so the right pane
 - Files outside the workspace open read-only.
 - Edits save on their own. If an agent changes the same file while you edit it, T3 Code keeps both texts and asks which one to use.
 
+## Open a changed file
+
+Right-click a file name in a diff, including a pull request's diff, to open the file from your workspace, reveal it, or open it in an editor. Right-click a line number to open the file in an editor at that line. The file opens as it is in your workspace now, which may be a different branch than the diff.
+
 ## Inline review comments
 
 Select lines in any diff or workspace file to leave a review comment. In a diff, hold Option (Alt) while selecting lines to open the comment at once, or Command (Ctrl) to dictate it. Comments attach to your composer as inline context chips so you can collect feedback across multiple files and send it to the agent in one message.

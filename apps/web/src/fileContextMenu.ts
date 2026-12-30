@@ -42,6 +42,8 @@ export interface FileContextMenuTarget {
   readonly workspaceRoot: string | undefined;
   readonly repositoryRoot?: string | undefined;
   readonly isDirectory?: boolean;
+  /** An editor opens the file at this line; the file manager and remote links ignore it. */
+  readonly line?: number | undefined;
 }
 
 function resolveFileContextMenuAbsolutePath(target: FileContextMenuTarget): string | null {
@@ -180,7 +182,13 @@ export function useFileContextMenu(environmentId: EnvironmentId | null) {
 
     const result = await openInEditor({
       environmentId,
-      input: { cwd: absolutePath, editor, position: {}, ...(reveal ? { reveal: true } : {}) },
+      input: {
+        cwd: absolutePath,
+        editor,
+        position:
+          target.line === undefined || editor === "file-manager" ? {} : { line: target.line },
+        ...(reveal ? { reveal: true } : {}),
+      },
     });
     if (result._tag !== "Failure") return;
     toastManager.add({

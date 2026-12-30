@@ -120,7 +120,8 @@ import { DiffPanelLoadingState } from "../DiffPanelShell";
 import { useDiffWorkerPool, useDiffWorkerPoolReady } from "../DiffWorkerPoolProvider";
 import { DiffCommentAnnotation } from "../diffs/DiffCommentAnnotation";
 import { DiffFileTree } from "../diffs/DiffFileTree";
-import { getDiffHeaderFileKey } from "../diffs/diffHeaderClick";
+import { getDiffFileContextTarget, getDiffHeaderFileKey } from "../diffs/diffHeaderClick";
+import { useFileContextMenuHandler } from "~/fileContextMenu";
 import { FileExplorerPane } from "../files/FileExplorerPane";
 import { useCodeViewFileReveal } from "../diffs/useCodeViewFileReveal";
 import { useCodeViewScrollRestore } from "../diffs/useCodeViewScrollRestore";
@@ -566,6 +567,7 @@ function PullRequestCodeTab({
     readonly slices: ReadonlyArray<DiffSlice>;
   }>({ key: "", cursor: null, slices: NO_SLICES });
 
+  const onFileContextMenu = useFileContextMenuHandler(environmentId);
   const referenceKey = pullRequestReviewKey(reference);
   // A commit opened from the timeline or left selected across a force-push may no longer be
   // part of the pull request; read it as "All commits" instead of requesting its diff.
@@ -2187,6 +2189,15 @@ function PullRequestCodeTab({
                 return;
               }
             }
+          }}
+          onContextMenuCapture={(event) => {
+            const target = getDiffFileContextTarget(event.nativeEvent);
+            if (!target) return;
+            event.preventDefault();
+            onFileContextMenu(
+              { environmentId, ...target, workspaceRoot: detail.workspaceRoot },
+              event,
+            );
           }}
         >
           {/* The viewer must own its scroll element to position virtual rows within it. */}

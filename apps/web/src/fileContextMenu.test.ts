@@ -95,8 +95,9 @@ describe("useFileContextMenu", () => {
       "reveal-in-folder",
       "open-with",
     ]);
-    await menu.activate("open", BASE_TARGET);
-    await menu.activate("editor:cursor", { ...BASE_TARGET, filePath: "report.txt:12" });
+    // A line from a diff goes to an editor; the file manager opens the file as it is.
+    await menu.activate("open", { ...BASE_TARGET, line: 7 });
+    await menu.activate("editor:cursor", { ...BASE_TARGET, filePath: "report.txt:12", line: 7 });
     expect(state.openInEditor.mock.calls).toEqual([
       [
         {
@@ -107,7 +108,11 @@ describe("useFileContextMenu", () => {
       [
         {
           environmentId: BASE_TARGET.environmentId,
-          input: { cwd: "/workspace/project/report.txt:12", editor: "cursor", position: {} },
+          input: {
+            cwd: "/workspace/project/report.txt:12",
+            editor: "cursor",
+            position: { line: 7 },
+          },
         },
       ],
     ]);
